@@ -1553,22 +1553,22 @@ class Detector {
     Estimate Refine(const Cell& cell, const Estimate& coarse) {
         if (coarse.certified_dark || !cell.IntersectsSupport()) return coarse;
         const bool terminal = cell.depth >= policy_.maximum_depth;
-        if (terminal && terminal_zero_bound_) {
-            const auto bound = QueryCatalogueBound([&](std::size_t& remaining) {
-                return (*terminal_zero_bound_)(cell.lower, cell.upper, remaining);
-            });
-            if (bound && *bound == Rgb{}) {
-                Estimate result;
-                result.certified_dark = true;
-                return result;
-            }
-        }
         if (terminal && dark_cell_ && coarse.has_hidden_probe) {
             // Refine the enclosure, without requesting a deeper detector
             // sample or extending any of the detector's work limits.
             const bool certified = dark_cell_(cell.lower, cell.upper, 4);
             CheckCancellation();
             if (certified) {
+                Estimate result;
+                result.certified_dark = true;
+                return result;
+            }
+        }
+        if (terminal && terminal_zero_bound_) {
+            const auto bound = QueryCatalogueBound([&](std::size_t& remaining) {
+                return (*terminal_zero_bound_)(cell.lower, cell.upper, remaining);
+            });
+            if (bound && *bound == Rgb{}) {
                 Estimate result;
                 result.certified_dark = true;
                 return result;
