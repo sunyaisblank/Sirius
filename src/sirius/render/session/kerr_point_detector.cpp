@@ -908,7 +908,24 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
         }
         return true;
     };
-    if (containing_sources.empty()) {
+    // Count the indexed windows by their endpoints before choosing a search.
+    // A complete parent set can be larger than a child's indexed window.
+    const auto smaller_window = [&]() -> std::optional<std::size_t> {
+        std::size_t count = 0;
+        for (const bool hemisphere : {north, !north}) {
+            if (!hemisphere_reachable(hemisphere)) continue;
+            for (const auto& row : angular->Rows(hemisphere)) {
+                if (row.entries.empty() || disjoint(latitude, row.latitude)) continue;
+                const auto size = row.Count(azimuth);
+                if (!size || *size > containing_sources.size() - count) return {};
+                count += *size;
+            }
+        }
+        return count;
+    };
+    const auto indexed_count = containing_sources.empty() ? std::nullopt : smaller_window();
+    if (indexed_count && *indexed_count == 0) return candidates;
+    if (containing_sources.empty() || indexed_count) {
         if (!search(north) || (sky->crosses_quarter && !search(!north))) return {};
     } else {
         for (const auto index : containing_sources) {

@@ -90,6 +90,16 @@ class AngularCatalogue {
             return QueryEntries(entries, longitude_error, unwrapped, std::identity{}, visit);
         }
 
+        std::optional<std::size_t> Count(Range unwrapped) const {
+            std::size_t count = 0;
+            const bool valid = QuerySlices(entries, longitude_error, unwrapped, std::identity{},
+                                           [&](auto first, auto last) {
+                                               count += static_cast<std::size_t>(last - first);
+                                               return true;
+                                           });
+            return valid ? std::optional(count) : std::nullopt;
+        }
+
         std::optional<Range> QueryWeight(Range unwrapped) const {
             Range total;
             const bool valid = QuerySlices(
