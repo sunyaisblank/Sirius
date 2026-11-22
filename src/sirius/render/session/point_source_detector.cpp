@@ -276,8 +276,17 @@ struct CertifiedImages {
     auto Values() const { return std::span(images).first(count); }
 };
 
+struct ContainingCandidates {
+    // Complete candidate set for this rectangle in the detector's chart.
+    PointDetectorCell cell{};
+    std::array<std::uint32_t, kPointDetectorProbeBatchSize> indices{};
+    std::size_t count = 0;
+};
+
+using DiscoveryCandidateQuery = std::function<std::optional<PointDetectorCandidates>(
+    const PointDetectorCell&, std::size_t&, const ContainingCandidates&)>;
 using TerminalProof = std::function<std::optional<CertifiedImages>(
-    const Coordinate&, const Coordinate&, std::size_t&)>;
+    const Coordinate&, const Coordinate&, std::size_t&, const ContainingCandidates&)>;
 
 bool FilmContains(const PointDetectorCell& outer, const PointDetectorCell& inner) {
     return outer.lower[0] <= inner.lower[0] && inner.upper[0] <= outer.upper[0] &&
@@ -431,6 +440,7 @@ struct Estimate {
     bool whole_sky_query = false;
     unsigned occupied_children = 0b1111;
     std::optional<CertifiedImages> certificates;
+    ContainingCandidates containing_sources;
 };
 
 std::optional<PointDetectorCell> EncloseFilmCell(const PointDetectorFootprint& footprint,
@@ -447,6 +457,16 @@ std::optional<PointDetectorCell> EncloseFilmCell(const PointDetectorFootprint& f
         result.upper[axis] = region.hi;
     }
     return result;
+}
+
+std::span<const std::uint32_t> ContainedSources(const PointDetectorFootprint& footprint,
+                                                const PointDetectorCell& film,
+                                                const ContainingCandidates& containing) {
+    if (containing.count == 0) return {};
+    // Use the same outward transform as the original catalogue query.
+    const auto domain = EncloseFilmCell(footprint, containing.cell);
+    if (!domain || !FilmContains(*domain, film)) return {};
+    return std::span(containing.indices).first(containing.count);
 }
 
 std::optional<PointDetectorCell> EncloseDetectorRoot(const PointDetectorFootprint& footprint,
@@ -532,10 +552,12 @@ std::vector<OriginalBeamSupport> EncloseOriginalSupport(
 
 std::optional<PointDetectorCandidates> QueryTransformedSources(
     const PointDetectorFootprint& footprint, const PointDetectorCell& cell,
-    const PointDetectorCandidateQuery& query, std::size_t& remaining) {
+    const PointDetectorCandidateQuery& query, std::size_t& remaining,
+    const ContainingCandidates& containing) {
     const auto region = EncloseFilmCell(footprint, cell);
     if (!region) return {};
-    auto sources = query(*region, remaining, PointDetectorQueryMode::Discovery, {});
+    auto sources = query(*region, remaining, PointDetectorQueryMode::Discovery,
+                         ContainedSources(footprint, *region, containing));
     if (!sources) return sources;
     if (sources->regular_roots) {
         if (sources->count > sources->regular_roots->size()) return {};
@@ -571,7 +593,7 @@ class Detector {
              const PointDetectorDarkCell& dark_cell, unsigned minimum_invisible_depth = 0,
              const ScalarCellBound* cell_bound = nullptr,
              const GroupedCellBound* grouped_cell_bound = nullptr,
-             const PointDetectorCandidateQuery* candidate_query = nullptr,
+             const DiscoveryCandidateQuery* candidate_query = nullptr,
              std::span<const OriginalBeamSupport> original_support = {},
              const TerminalProof* terminal_proof = nullptr)
         : catalogue_(catalogue),
@@ -1206,7 +1228,8 @@ class Detector {
         return true;
     }
 
-    Estimate Measure(const Cell& cell, const std::optional<CertifiedImages>& inherited = {}) {
+    Estimate Measure(const Cell& cell, const std::optional<CertifiedImages>& inherited = {},
+                     const ContainingCandidates& containing = {}) {
         Estimate result;
         if (!cell.IntersectsSupport()) {
             result.certified_dark = true;
@@ -1238,10 +1261,10 @@ class Detector {
             result.regular = false;
             return result;
         }
+        result.containing_sources = containing;
         const auto certified_sources =
             candidate_query_ ? QueryCatalogueBound([&](std::size_t& remaining) {
-                return (*candidate_query_)({cell.lower, cell.upper}, remaining,
-                                           PointDetectorQueryMode::Discovery, {});
+                return (*candidate_query_)({cell.lower, cell.upper}, remaining, containing);
             })
                              : std::nullopt;
         if (certified_sources && certified_sources->count > certified_sources->indices.size())
@@ -1260,6 +1283,8 @@ class Detector {
                                               (*certified_sources->regular_roots)[i]};
                 if (MeasureCertified(cell, certificates, result)) return result;
             }
+            result.containing_sources = {
+                {cell.lower, cell.upper}, certified_sources->indices, certified_sources->count};
             result.occupied_children = certified_sources->occupied_children;
             if (result.occupied_children == 0) {
                 result.certified_dark = true;
@@ -1612,7 +1637,7 @@ class Detector {
                 estimates[i].certified_dark = true;
                 continue;
             }
-            estimates[i] = Measure(child, parent.certificates);
+            estimates[i] = Measure(child, parent.certificates, parent.containing_sources);
         }
         return estimates;
     }
@@ -1634,7 +1659,8 @@ class Detector {
         if (terminal && terminal_proof_) {
             if (coarse.certificates && WithinCellAllowance(cell, coarse)) return coarse;
             const auto proof = QueryCatalogueBound([&](std::size_t& remaining) {
-                return (*terminal_proof_)(cell.lower, cell.upper, remaining);
+                return (*terminal_proof_)(cell.lower, cell.upper, remaining,
+                                          coarse.containing_sources);
             });
             if (proof) {
                 Estimate result;
@@ -1694,7 +1720,7 @@ class Detector {
     unsigned minimum_invisible_depth_;
     const ScalarCellBound* cell_bound_;
     const GroupedCellBound* grouped_cell_bound_;
-    const PointDetectorCandidateQuery* candidate_query_;
+    const DiscoveryCandidateQuery* candidate_query_;
     std::span<const OriginalBeamSupport> original_support_;
     const TerminalProof* terminal_proof_;
     PointDetectorStatistics statistics_;
@@ -1813,16 +1839,19 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                 const auto region = EncloseFilmCell(discovery_chart, {box_lower, box_upper});
                 return region && dark_cell(region->lower, region->upper, splits);
             };
-        PointDetectorCandidateQuery normalized_candidates;
+        DiscoveryCandidateQuery normalized_candidates;
         if (candidate_query)
             normalized_candidates = [&](const PointDetectorCell& cell, std::size_t& remaining,
-                                        PointDetectorQueryMode, std::span<const std::uint32_t>) {
-                return QueryTransformedSources(discovery_chart, cell, candidate_query, remaining);
+                                        const ContainingCandidates& containing) {
+                return QueryTransformedSources(discovery_chart, cell, candidate_query, remaining,
+                                               containing);
             };
         TerminalProof terminal_proof;
         if (!sector_work.empty() && grouped_cell_bound && finite_tail::RoundingEnvironment())
-            terminal_proof = [&](const Coordinate& box_lower, const Coordinate& box_upper,
-                                 std::size_t& remaining) -> std::optional<CertifiedImages> {
+            terminal_proof =
+                [&](const Coordinate& box_lower, const Coordinate& box_upper,
+                    std::size_t& remaining,
+                    const ContainingCandidates& containing) -> std::optional<CertifiedImages> {
                 const auto film = EncloseFilmCell(discovery_chart, {box_lower, box_upper});
                 if (!film) return {};
                 // The artificial Gaussian can see a root with no contribution
@@ -1882,7 +1911,9 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                     }
                     return true;
                 };
-                if (!collect(collect, {film->lower, film->upper, 0}, {})) return {};
+                if (!collect(collect, {film->lower, film->upper, 0},
+                             ContainedSources(discovery_chart, *film, containing)))
+                    return {};
                 return complete;
             };
         const auto support =
@@ -2245,12 +2276,13 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                             const auto region = EncloseFilmCell(footprint, {lower, upper});
                             return region && dark_cell(region->lower, region->upper, splits);
                         };
-                    PointDetectorCandidateQuery original_candidates;
+                    DiscoveryCandidateQuery original_candidates;
                     if (query)
                         original_candidates = [&](const PointDetectorCell& cell,
-                                                  std::size_t& remaining, PointDetectorQueryMode,
-                                                  std::span<const std::uint32_t>) {
-                            return QueryTransformedSources(footprint, cell, query, remaining);
+                                                  std::size_t& remaining,
+                                                  const ContainingCandidates& containing) {
+                            return QueryTransformedSources(footprint, cell, query, remaining,
+                                                           containing);
                         };
                     ScalarCellBound original_bound;
                     if (cell_bound)
