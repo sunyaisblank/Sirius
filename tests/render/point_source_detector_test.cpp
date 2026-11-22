@@ -890,6 +890,22 @@ TEST(PointSourceDetector, AdjacentFourByFourBeamsShareOneImageDiscovery) {
         EXPECT_TRUE(proved_all);
         EXPECT_LT(widest_query, 3.0);
         EXPECT_EQ(result->statistics.probes, 2 * count);
+        PointDetectorPolicy terminal_policy;
+        terminal_policy.minimum_depth = terminal_policy.maximum_depth = 2;
+        const PointDetectorGroupedCellBound inconclusive =
+            [](const PointDetectorFootprint&, std::span<const PointDetectorCell>,
+               std::size_t&) -> std::optional<std::array<double, 3>> { return {}; };
+        const PointDetectorCandidateQuery finer_query = [&](const PointDetectorCell& cell,
+                                                            std::size_t& remaining) {
+            auto sources = query(cell, remaining);
+            if (sources && cell.upper[0] - cell.lower[0] > 1.3) sources->regular_roots.reset();
+            return sources;
+        };
+        const auto terminal =
+            EvaluatePointDetectorGroup(catalogue, 1, footprints, sample, {}, terminal_policy, {},
+                                       {}, {}, inconclusive, finer_query);
+        ASSERT_TRUE(terminal) << static_cast<int>(terminal.error().reason);
+        ASSERT_EQ(terminal->samples.size(), footprints.size());
         for (std::size_t i = 0; i < footprints.size(); ++i) {
             const auto& centre = footprints[i].centre;
             std::array<double, 3> expected{};
@@ -901,9 +917,12 @@ TEST(PointSourceDetector, AdjacentFourByFourBeamsShareOneImageDiscovery) {
                 for (unsigned channel = 0; channel < expected.size(); ++channel)
                     expected[channel] += contribution[channel];
             }
-            for (unsigned channel = 0; channel < expected.size(); ++channel)
+            for (unsigned channel = 0; channel < expected.size(); ++channel) {
                 EXPECT_NEAR(result->samples[i].rgb[channel], expected[channel],
                             2e-6 * expected[channel]);
+                EXPECT_NEAR(terminal->samples[i].rgb[channel], expected[channel],
+                            2e-6 * expected[channel]);
+            }
         }
     }
 }

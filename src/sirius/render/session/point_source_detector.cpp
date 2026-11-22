@@ -275,6 +275,9 @@ struct CertifiedImages {
     auto Values() const { return std::span(images).first(count); }
 };
 
+using TerminalProof = std::function<std::optional<CertifiedImages>(
+    const Coordinate&, const Coordinate&, std::size_t&)>;
+
 bool FilmContains(const PointDetectorCell& outer, const PointDetectorCell& inner) {
     return outer.lower[0] <= inner.lower[0] && inner.upper[0] <= outer.upper[0] &&
            outer.lower[1] <= inner.lower[1] && inner.upper[1] <= outer.upper[1];
@@ -544,7 +547,7 @@ class Detector {
              const GroupedCellBound* grouped_cell_bound = nullptr,
              const PointDetectorCandidateQuery* candidate_query = nullptr,
              std::span<const OriginalBeamSupport> original_support = {},
-             const ScalarCellBound* terminal_zero_bound = nullptr)
+             const TerminalProof* terminal_proof = nullptr)
         : catalogue_(catalogue),
           brightness_(brightness),
           sampler_(sampler),
@@ -557,7 +560,7 @@ class Detector {
           grouped_cell_bound_(grouped_cell_bound),
           candidate_query_(candidate_query),
           original_support_(original_support),
-          terminal_zero_bound_(terminal_zero_bound) {}
+          terminal_proof_(terminal_proof) {}
 
     std::expected<PointDetectorResult, PointDetectorError> Run(
         std::vector<std::size_t>* images = nullptr, const Cell& support = Cell{{-4, -4}, {4, 4}, 0},
@@ -1491,9 +1494,7 @@ class Detector {
         std::sort(result.images.begin(), result.images.end());
         return result;
     }
-    bool Agrees(const Cell& cell, const Estimate& coarse, Estimate& fine) const {
-        if (!coarse.regular || !fine.regular || coarse.images != fine.images) return false;
-        bool accepted = true;
+    bool WithinCellAllowance(const Cell& cell, const Estimate& estimate) const {
         // A LOWER Gaussian-mass bound allocates no more than the original
         // packet allowance across disjoint leaves. Boundary cells retain the
         // relative allowance; they do not gain a fresh absolute allowance.
@@ -1504,14 +1505,18 @@ class Detector {
                                                         std::exp(-.5 * far_radius * far_radius) /
                                                         (2 * std::numbers::pi * -std::expm1(-8.0))
                                                   : 0;
-        for (int channel = 0; channel < 3; ++channel) {
+        for (int channel = 0; channel < 3; ++channel)
+            if (estimate.error[channel] > policy_.absolute_rgb_error * mass_bound +
+                                              policy_.relative_rgb_error * estimate.rgb[channel])
+                return false;
+        return true;
+    }
+    bool Agrees(const Cell& cell, const Estimate& coarse, Estimate& fine) const {
+        if (!coarse.regular || !fine.regular || coarse.images != fine.images) return false;
+        for (int channel = 0; channel < 3; ++channel)
             fine.error[channel] =
                 std::max(fine.error[channel], std::abs(fine.rgb[channel] - coarse.rgb[channel]));
-            if (fine.error[channel] > policy_.absolute_rgb_error * mass_bound +
-                                          policy_.relative_rgb_error * fine.rgb[channel])
-                accepted = false;
-        }
-        return accepted;
+        return WithinCellAllowance(cell, fine);
     }
     template <class Bound>
     auto QueryCatalogueBound(const Bound& bound_cell)
@@ -1599,14 +1604,15 @@ class Detector {
                 return result;
             }
         }
-        if (terminal && terminal_zero_bound_) {
-            const auto bound = QueryCatalogueBound([&](std::size_t& remaining) {
-                return (*terminal_zero_bound_)(cell.lower, cell.upper, remaining);
+        if (terminal && terminal_proof_) {
+            if (coarse.certificates && WithinCellAllowance(cell, coarse)) return coarse;
+            const auto proof = QueryCatalogueBound([&](std::size_t& remaining) {
+                return (*terminal_proof_)(cell.lower, cell.upper, remaining);
             });
-            if (bound && *bound == Rgb{}) {
+            if (proof) {
                 Estimate result;
-                result.certified_dark = true;
-                return result;
+                if (MeasureCertified(cell, *proof, result) && WithinCellAllowance(cell, result))
+                    return result;
             }
         }
         // At the last split a whole-sky cell can use a single continuous
@@ -1663,7 +1669,7 @@ class Detector {
     const GroupedCellBound* grouped_cell_bound_;
     const PointDetectorCandidateQuery* candidate_query_;
     std::span<const OriginalBeamSupport> original_support_;
-    const ScalarCellBound* terminal_zero_bound_;
+    const TerminalProof* terminal_proof_;
     PointDetectorStatistics statistics_;
     std::vector<CachedProbe> probes_;
     std::vector<std::size_t> probe_slots_;
@@ -1785,10 +1791,10 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
             normalized_candidates = [&](const PointDetectorCell& cell, std::size_t& remaining) {
                 return QueryTransformedSources(discovery_chart, cell, candidate_query, remaining);
             };
-        ScalarCellBound terminal_zero_bound;
+        TerminalProof terminal_proof;
         if (!sector_work.empty() && grouped_cell_bound && finite_tail::RoundingEnvironment())
-            terminal_zero_bound = [&](const Coordinate& box_lower, const Coordinate& box_upper,
-                                      std::size_t& remaining) -> std::optional<Rgb> {
+            terminal_proof = [&](const Coordinate& box_lower, const Coordinate& box_upper,
+                                 std::size_t& remaining) -> std::optional<CertifiedImages> {
                 const auto film = EncloseFilmCell(discovery_chart, {box_lower, box_upper});
                 if (!film) return {};
                 // The artificial Gaussian can see a root with no contribution
@@ -1801,18 +1807,31 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                         grouped_cell_bound(footprint, std::span(&*original, 1), remaining);
                     return bound && *bound == Rgb{};
                 });
-                if (all_zero) return Rgb{};
-                // A finer continuous proof needs no deeper physical probes.
+                if (all_zero) return CertifiedImages{};
+                if (!candidate_query) return {};
                 // The four closed rectangles cover the outward film box.
-                if (candidate_query) {
-                    const auto children = Cell{film->lower, film->upper, 0}.Children();
-                    const bool empty = std::ranges::all_of(children, [&](const Cell& child) {
-                        const auto sources = candidate_query({child.lower, child.upper}, remaining);
-                        return sources && sources->count == 0;
-                    });
-                    if (empty) return Rgb{};
+                // Complete image lists here need no deeper physical stencil.
+                CertifiedImages complete;
+                for (const auto& child : Cell{film->lower, film->upper, 0}.Children()) {
+                    const auto sources = candidate_query({child.lower, child.upper}, remaining);
+                    if (!sources) return {};
+                    if (sources->count == 0) continue;
+                    if (!sources->regular_roots ||
+                        sources->count > complete.images.size() - complete.count)
+                        return {};
+                    for (std::size_t i = 0; i < sources->count; ++i) {
+                        const auto source = sources->indices[i];
+                        if (std::ranges::any_of(complete.Values(), [&](const auto& image) {
+                                return image.source == source;
+                            }))
+                            return {};
+                        const auto root =
+                            EncloseDetectorRoot(discovery_chart, (*sources->regular_roots)[i]);
+                        if (!root) return {};
+                        complete.images[complete.count++] = {source, *root};
+                    }
                 }
-                return {};
+                return complete;
             };
         const auto support =
             candidate_query ? EncloseOriginalSupport(footprints, centre, scale, policy.root_error)
@@ -1856,7 +1875,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                             normalized_batch, normalized_dark, policy.minimum_depth + extra_depth,
                             nullptr, nullptr,
                             normalized_candidates ? &normalized_candidates : nullptr, support,
-                            terminal_zero_bound ? &terminal_zero_bound : nullptr);
+                            terminal_proof ? &terminal_proof : nullptr);
             const auto discovery = engine.Run(&images, regions[region], policy.maximum_probes);
             const auto& work = discovery ? discovery->statistics : discovery.error().statistics;
             AccountDiscovery(statistics, work,

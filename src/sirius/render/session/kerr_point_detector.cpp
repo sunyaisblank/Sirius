@@ -748,33 +748,26 @@ RegularImageProof ProveRegularImage(core::LensType lens, const core::CameraConfi
         return {};
     const FilmJet x(box[0], {Range(1.0), Range{}}), y(box[1], {Range{}, Range(1.0)});
     const auto state = EvaluateFilmLaunch(lens, camera, metric, launch, origin, {}, x, y);
-    const auto matrix =
-        state ? EncloseForwardDerivative(metric.M, metric.a, *state, *enclosed) : std::nullopt;
+    if (!state) return {};
+    const auto matrix = EncloseForwardDerivative(metric.M, metric.a, *state, *enclosed);
     if (!matrix) return {};
-
-    const auto midpoint = [](Range a) { return std::midpoint(a.lo, a.hi); };
-    const auto& j = *matrix;
-    const double a = midpoint(j[0][0]), b = midpoint(j[0][1]);
-    const double c = midpoint(j[1][0]), d = midpoint(j[1][1]);
-    const double determinant = std::fma(a, d, -b * c);
-    if (!std::isfinite(determinant) || determinant == 0.0) return {};
-    const FilmMatrix inverse{FilmVector{Range(d / determinant), Range(-b / determinant)},
-                             FilmVector{Range(-c / determinant), Range(a / determinant)}};
+    auto contraction = ProveInjectiveChart(*matrix);
+    // A narrow source patch can still have a wide derivative enclosure from
+    // quadrature. Refine its analytic intervals once without moving the pupil
+    // or adding physical sampling depth.
+    if (!contraction && std::max(extent(support[0]), extent(support[1])) <= 0x1p-19) {
+        const auto refined = EncloseForwardDerivative(metric.M, metric.a, *state, *enclosed, 512);
+        if (refined) contraction = ProveInjectiveChart(*refined);
+    }
+    if (!contraction) return {};
+    const auto& [inverse, departure, _] = *contraction;
     if (!(Abs(inverse[0][0] * inverse[1][1] - inverse[0][1] * inverse[1][0]).lo > 0.0)) return {};
     const FilmVector value{anchor->latitude.Bounds() - target[0],
                            anchor->azimuth.Bounds() - target[1]};
     FilmVector fixed;
-    FilmMatrix departure;
     for (unsigned axis = 0; axis < 2; ++axis) {
         fixed[axis] =
             Range(centre[axis]) - (inverse[axis][0] * value[0] + inverse[axis][1] * value[1]);
-        Range norm;
-        for (unsigned k = 0; k < 2; ++k) {
-            departure[axis][k] = Range(axis == k ? 1.0 : 0.0) -
-                                 (inverse[axis][0] * j[0][k] + inverse[axis][1] * j[1][k]);
-            norm = norm + Abs(departure[axis][k]);
-        }
-        if (!(norm.hi < 1.0)) return {};
     }
 
     const auto advance = [&](const FilmVector& domain) {
@@ -874,12 +867,22 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
             PointDetectorCandidates certified;
             auto& roots = certified.regular_roots.emplace();
             std::optional<FilmVector> enclosed_support;
-            for (const auto& source : sources) {
+            for (std::size_t i = 0; i < sources.size(); ++i) {
+                const auto& source = sources[i];
                 const auto image =
                     ProveRegularImage(lens, camera, metric, launch, origin, bounds,
                                       clip(source.film), *sky, *source.entry, cancelled);
                 if (image.empty) continue;
-                if (!image.root) return candidates;
+                if (!image.root) {
+                    // Proven exclusions remain valid when a later source
+                    // needs the ordinary sampling path.
+                    candidates.count = certified.count;
+                    std::copy_n(certified.indices.begin(), certified.count,
+                                candidates.indices.begin());
+                    for (const auto& unresolved : sources.subspan(i))
+                        candidates.indices[candidates.count++] = unresolved.entry->source_index;
+                    return candidates;
+                }
                 for (const auto& prior : std::span(roots).first(certified.count))
                     if (!disjoint((*image.root)[0], Range(prior.lower[0], prior.upper[0])) &&
                         !disjoint((*image.root)[1], Range(prior.lower[1], prior.upper[1])))

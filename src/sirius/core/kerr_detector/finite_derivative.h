@@ -10,7 +10,8 @@ using FilmPhase = std::array<FilmJet, 2>;
 inline std::optional<FilmPhase> EncloseForwardRadialDerivative(double mass, double spin,
                                                                const StationaryChart& chart,
                                                                const FilmJet& momentum,
-                                                               const FilmJet& carter) {
+                                                               const FilmJet& carter,
+                                                               unsigned panels) {
     using namespace core::relativity::kerr_infinity_detail;
     const auto coefficients =
         RadialCoefficients(mass, spin, FilmJet(-1.0), FilmJet(0.0) - momentum, carter);
@@ -51,7 +52,6 @@ inline std::optional<FilmPhase> EncloseForwardRadialDerivative(double mass, doub
     const auto drag_linear = (FilmJet{} - two_mass) * FilmJet(spin);
     // Composite interval quadrature of the regularized radial integrands.
     // Differentiate the normalized leg length as well as the potential.
-    constexpr unsigned panels = 128;
     const FilmJet stride(1.0 / panels);
     for (const auto& limit : {sqrt(turn - FilmJet(chart.inverse_start)), sqrt(turn)}) {
         for (unsigned i = 0; i < panels; ++i) {
@@ -70,7 +70,8 @@ inline std::optional<FilmPhase> EncloseForwardRadialDerivative(double mass, doub
 
 inline std::optional<FilmMatrix> EncloseForwardDerivative(double mass, double spin,
                                                           const FilmRadialState& state,
-                                                          const AffineSkyWindow& enclosure) {
+                                                          const AffineSkyWindow& enclosure,
+                                                          unsigned panels = 128) {
     const auto chart = MakeStationaryChart(state, spin);
     if (!chart || !(chart->initial_mu.lo > 0.0) ||
         !(chart->mu_rate.hi < 0.0 || chart->mu_rate.lo > 0.0) ||
@@ -80,7 +81,7 @@ inline std::optional<FilmMatrix> EncloseForwardDerivative(double mass, double sp
     const auto lambda = (FilmJet{} - state.angular) / (FilmJet{} - state.energy);
     const auto carter = state.carter / Square(state.energy);
     const auto eta = carter - Square(lambda - FilmJet(spin));
-    const auto radial = EncloseForwardRadialDerivative(mass, spin, *chart, lambda, carter);
+    const auto radial = EncloseForwardRadialDerivative(mass, spin, *chart, lambda, carter, panels);
     if (!radial) return {};
     const FilmJet a2(Square(Range(spin)));
     const auto b = FilmJet(2.0) * a2 - carter - FilmJet(2.0) * FilmJet(spin) * lambda;
@@ -100,10 +101,9 @@ inline std::optional<FilmMatrix> EncloseForwardDerivative(double mass, double sp
         // Integrate the parameter derivative with a fixed endpoint. The
         // endpoint derivative is added separately via the local density.
         FilmPhase result;
-        constexpr unsigned count = 128;
-        const FilmJet stride(angle / Range(count));
-        for (unsigned i = 0; i < count; ++i) {
-            const auto position = angle * Range(double(i) / count, double(i + 1) / count);
+        const FilmJet stride(angle / Range(panels));
+        for (unsigned i = 0; i < panels; ++i) {
+            const auto position = angle * Range(double(i) / panels, double(i + 1) / panels);
             const auto sample = density(position);
             for (unsigned j = 0; j < result.size(); ++j) result[j] = result[j] + stride * sample[j];
         }
