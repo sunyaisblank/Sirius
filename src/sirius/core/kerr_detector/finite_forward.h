@@ -147,7 +147,7 @@ inline PupilAffine AffineAsin(const PupilAffine& x) {
 
 inline PupilAffine AffineAtan(const PupilAffine& x) {
     const auto a = x.Bounds();
-    if (!a.Finite() || a.lo < 0.0 || a.hi > 1.0) return PupilAffine(InvalidRange());
+    if (!a.Finite() || Magnitude(a) > 1.0) return PupilAffine(InvalidRange());
     const Range c = Range(1.0) + Square(a);
     return ApplyAffineFunction(x, AtanUnit(x.centre), Range(1.0) / (Range(1.0) + Square(x.centre)),
                                (Range(-2.0) * a) / Square(c));
@@ -225,10 +225,19 @@ struct PolarCorrections {
     PupilAffine LeadingAzimuth(const PupilAffine& angle) const {
         const auto y = complement_root * AffineSine(angle);
         const auto x = AffineCosine(angle);
-        if (y.Bounds().hi <= x.Bounds().lo) return AffineAtan(y / x);
-        if (x.Bounds().hi <= y.Bounds().lo)
-            return PupilAffine(kPiBounds * Range(.5)) - AffineAtan(x / y);
-        return PupilAffine(InvalidRange());
+        const auto y_bound = y.Bounds(), x_bound = x.Bounds();
+        if (y_bound.hi <= x_bound.lo) {
+            const auto direct = AffineAtan(y / x);
+            if (direct.Bounds().Finite()) return direct;
+        }
+        if (x_bound.hi <= y_bound.lo) {
+            const auto direct = AffineAtan(x / y);
+            if (direct.Bounds().Finite()) return PupilAffine(kPiBounds * Range(.5)) - direct;
+        }
+        if (!(x_bound.lo > 0.0 && y_bound.lo > 0.0)) return PupilAffine(InvalidRange());
+        // In the first quadrant, rotate the ratio by pi/4. This retains
+        // one smooth enclosure when the film box includes x == y.
+        return PupilAffine(kPiBounds * Range(.25)) + AffineAtan((y - x) / (x + y));
     }
 };
 
