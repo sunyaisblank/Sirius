@@ -437,6 +437,7 @@ struct Estimate {
     bool has_hidden_probe = false;
     bool certified_dark = false;
     bool bounded_omission = false;
+    bool terminal_proof_attempted = false;
     bool whole_sky_query = false;
     unsigned occupied_children = 0b1111;
     std::optional<CertifiedImages> certificates;
@@ -1228,6 +1229,19 @@ class Detector {
         return true;
     }
 
+    std::optional<Estimate> TryTerminalProof(const Cell& cell,
+                                             const ContainingCandidates& containing) {
+        const auto proof = QueryCatalogueBound([&](std::size_t& remaining) {
+            return (*terminal_proof_)(cell.lower, cell.upper, remaining, containing);
+        });
+        if (proof) {
+            Estimate result;
+            if (MeasureCertified(cell, *proof, result) && WithinCellAllowance(cell, result))
+                return result;
+        }
+        return {};
+    }
+
     Estimate Measure(const Cell& cell, const std::optional<CertifiedImages>& inherited = {},
                      const ContainingCandidates& containing = {}) {
         Estimate result;
@@ -1295,6 +1309,12 @@ class Detector {
                 result.regular = false;
                 return result;
             }
+        }
+        // A conclusive terminal proof can avoid the full ray stencil.
+        if (terminal_proof_ && cell.depth >= policy_.maximum_depth) {
+            if (auto proof = TryTerminalProof(cell, result.containing_sources))
+                return std::move(*proof);
+            result.terminal_proof_attempted = true;
         }
         const auto centre = cell.Centre();
         const double half = cell.Width() * .5;
@@ -1658,15 +1678,9 @@ class Detector {
         }
         if (terminal && terminal_proof_) {
             if (coarse.certificates && WithinCellAllowance(cell, coarse)) return coarse;
-            const auto proof = QueryCatalogueBound([&](std::size_t& remaining) {
-                return (*terminal_proof_)(cell.lower, cell.upper, remaining,
-                                          coarse.containing_sources);
-            });
-            if (proof) {
-                Estimate result;
-                if (MeasureCertified(cell, *proof, result) && WithinCellAllowance(cell, result))
-                    return result;
-            }
+            if (!coarse.terminal_proof_attempted)
+                if (auto result = TryTerminalProof(cell, coarse.containing_sources))
+                    return std::move(*result);
         }
         // At the last split a whole-sky cell can use a single continuous
         // proof for its four children. Its full error is still charged to
