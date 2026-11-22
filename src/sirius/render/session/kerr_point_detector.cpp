@@ -561,6 +561,11 @@ class KerrDetectorCatalogue {
   public:
     explicit KerrDetectorCatalogue(std::span<const core::StarEntry> entries) : stars_(entries) {}
 
+    std::optional<AngularCatalogue::Direction> EncloseSourceDirection(std::uint32_t index) const {
+        if (index >= stars_.size()) return {};
+        return AngularCatalogue::EncloseDirection(stars_[index]);
+    }
+
     const AngularCatalogue* Get(const std::function<bool()>& cancelled) const {
         std::call_once(prepare_, [&] {
             try {
@@ -682,14 +687,11 @@ struct RegularImageProof {
     bool empty = false;
 };
 
-RegularImageProof ProveRegularImage(core::LensType lens, const core::CameraConfig& camera,
-                                    const core::KerrSchildParams& metric,
-                                    const backend::DetectorLaunchFrame& launch,
-                                    const DetectorCoordinate& origin, const FilmVector& outer,
-                                    FilmVector support, const AffineFilmMap& outer_sky,
-                                    const AngularCatalogue::Entry& entry,
-                                    const std::function<bool()>& cancelled,
-                                    bool use_source_phase = false) {
+RegularImageProof ProveRegularImage(
+    core::LensType lens, const core::CameraConfig& camera, const core::KerrSchildParams& metric,
+    const backend::DetectorLaunchFrame& launch, const DetectorCoordinate& origin,
+    const FilmVector& outer, FilmVector support, const AffineFilmMap& outer_sky, Range latitude,
+    Range azimuth, const std::function<bool()>& cancelled, bool use_source_phase = false) {
     const auto extent = [](Range range) { return range.hi - range.lo; };
     const double width = std::max(extent(outer[0]), extent(outer[1]));
     // Try one tight source exclusion on a regular subdivision cell.
@@ -697,12 +699,11 @@ RegularImageProof ProveRegularImage(core::LensType lens, const core::CameraConfi
     if (!(width <= .125)) return {};
 
     const Range period = Range(2.0) * kPiBounds;
-    const auto wraps = (outer_sky.coordinates[1].Bounds() - entry.azimuth) / period;
+    const auto wraps = (outer_sky.coordinates[1].Bounds() - azimuth) / period;
     if (!wraps.Finite() || Magnitude(wraps) > 1000000.0 ||
         std::ceil(wraps.lo) != std::floor(wraps.hi))
         return {};
-    const Range latitude = outer_sky.quarter % 4 < 2 ? entry.latitude : Range{} - entry.latitude;
-    const FilmVector target{latitude, entry.azimuth + Range(std::ceil(wraps.lo)) * period};
+    const FilmVector target{latitude, azimuth + Range(std::ceil(wraps.lo)) * period};
 
     const auto patch = [&](const FilmVector& box, const FilmVector* source = nullptr) {
         if (cancelled && cancelled()) return std::optional<AffineFilmMap>{};
@@ -731,7 +732,7 @@ RegularImageProof ProveRegularImage(core::LensType lens, const core::CameraConfi
         const std::array projection{SourceProjection::PerpendicularTo(*sky, 0),
                                     SourceProjection::PerpendicularTo(*sky, 1)};
         const auto root =
-            SourceFilmSupport(projection, sky->coordinates[1].Bounds(), latitude, entry.azimuth);
+            SourceFilmSupport(projection, sky->coordinates[1].Bounds(), latitude, azimuth);
         if (!root) return {.empty = true};
         if (!restrict_film(*root)) return {};
         if (!std::ranges::all_of(support, &Range::Finite)) return {.empty = true};
@@ -830,7 +831,7 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
     const KerrDetectorCatalogue& catalogue, core::LensType lens, const core::CameraConfig& camera,
     const backend::DetectorLaunchFrame& launch, const DetectorCoordinate& origin,
     const PointDetectorCell& cell, const std::function<bool()>& cancelled, std::size_t& remaining,
-    PointDetectorQueryMode mode) {
+    PointDetectorQueryMode mode, std::span<const std::uint32_t> containing_sources) {
     const auto& [mass, spin, charge, cosmological_constant] = launch.metric;
     if (!(mass > spin && spin > 0.0) || charge != 0.0 || cosmological_constant != 0.0 ||
         !RoundingEnvironment() || !core::camera_detail::SupportsFixedPupilFilm(lens, camera) ||
@@ -869,36 +870,56 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
     const auto disjoint = [](Range a, Range b) { return a.hi < b.lo || b.hi < a.lo; };
     PointDetectorCandidates candidates;
     struct SourceSupport {
-        const AngularCatalogue::Entry* entry;
+        std::uint32_t index;
+        AngularCatalogue::Direction direction;
         FilmVector film;
     };
     std::array<SourceSupport, kPointDetectorProbeBatchSize> proofs{};
+    const auto debit = [&] {
+        if (remaining == 0 || (cancelled && cancelled())) return false;
+        --remaining;
+        return true;
+    };
+    const auto offer = [&](std::uint32_t index, const AngularCatalogue::Direction& direction) {
+        if (disjoint(latitude, Abs(direction.signed_latitude))) return true;
+        const auto source =
+            SourceFilmSupport(projection, azimuth, direction.signed_latitude, direction.azimuth);
+        if (!source) return true;
+        if (candidates.count == candidates.indices.size()) return false;
+        IncludeFilm(support, *source);
+        proofs[candidates.count] = {index, direction, *source};
+        candidates.indices[candidates.count++] = index;
+        return true;
+    };
+    const auto hemisphere_reachable = [&](bool hemisphere) {
+        if (!sky->crosses_quarter) return north == hemisphere;
+        return hemisphere ? signed_latitude.hi >= 0.0 : signed_latitude.lo <= 0.0;
+    };
     const auto search = [&](bool hemisphere) {
-        if (sky->crosses_quarter &&
-            (hemisphere ? signed_latitude.hi < 0.0 : signed_latitude.lo > 0.0))
-            return true;
+        if (!hemisphere_reachable(hemisphere)) return true;
         for (const auto& row : angular->Rows(hemisphere)) {
             if (row.entries.empty() || disjoint(latitude, row.latitude)) continue;
             if (!row.Query(azimuth, [&](const AngularCatalogue::Entry& entry) {
-                    if (remaining == 0 || (cancelled && cancelled())) return false;
-                    --remaining;
-                    if (disjoint(latitude, entry.latitude)) return true;
-                    const Range star_latitude =
-                        hemisphere ? entry.latitude : Range{} - entry.latitude;
-                    const auto source =
-                        SourceFilmSupport(projection, azimuth, star_latitude, entry.azimuth);
-                    if (!source) return true;
-                    IncludeFilm(support, *source);
-                    if (candidates.count == candidates.indices.size()) return false;
-                    proofs[candidates.count] = {&entry, *source};
-                    candidates.indices[candidates.count++] = entry.source_index;
-                    return true;
+                    return debit() && offer(entry.source_index,
+                                            {hemisphere ? entry.latitude : Range{} - entry.latitude,
+                                             entry.azimuth});
                 }))
                 return false;
         }
         return true;
     };
-    if (!search(north) || (sky->crosses_quarter && !search(!north))) return {};
+    if (containing_sources.empty()) {
+        if (!search(north) || (sky->crosses_quarter && !search(!north))) return {};
+    } else {
+        for (const auto index : containing_sources) {
+            if (!debit()) return {};
+            const auto direction = catalogue.EncloseSourceDirection(index);
+            if (!direction) return {};
+            if (hemisphere_reachable(direction->signed_latitude.lo > 0.0) &&
+                !offer(index, *direction))
+                return {};
+        }
+    }
     std::ranges::sort(std::span(candidates.indices).first(candidates.count));
     if (support) {
         const FilmVector bounds{Range(cell.lower[0], cell.upper[0]),
@@ -919,8 +940,7 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
             if (!terminal && candidates.count > kPointDetectorRegularImageCapacity)
                 return candidates;
             auto sources = std::span(proofs).first(candidates.count);
-            std::ranges::sort(sources, {},
-                              [](const auto& source) { return source.entry->source_index; });
+            std::ranges::sort(sources, {}, &SourceSupport::index);
             PointDetectorCandidates certified;
             auto& roots = certified.regular_roots.emplace();
             std::optional<FilmVector> enclosed_support;
@@ -929,20 +949,22 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
             for (std::size_t i = 0; i < sources.size(); ++i) {
                 const auto& source = sources[i];
                 if (terminal && cancelled && cancelled()) return {};
-                auto image = ProveRegularImage(lens, camera, metric, launch, origin, bounds,
-                                               clip(source.film), *sky, *source.entry, cancelled);
+                auto image = ProveRegularImage(
+                    lens, camera, metric, launch, origin, bounds, clip(source.film), *sky,
+                    source.direction.signed_latitude, source.direction.azimuth, cancelled);
                 if (!image.empty && !image.root && terminal)
                     image =
                         ProveRegularImage(lens, camera, metric, launch, origin, bounds,
-                                          clip(source.film), *sky, *source.entry, cancelled, true);
+                                          clip(source.film), *sky, source.direction.signed_latitude,
+                                          source.direction.azimuth, cancelled, true);
                 if (image.empty) continue;
-                retained[retained_count++] = source.entry->source_index;
+                retained[retained_count++] = source.index;
                 if (!image.root) {
                     if (terminal) continue;
                     // Proven exclusions remain valid when a later source
                     // needs the ordinary sampling path.
                     for (const auto& unresolved : sources.subspan(i + 1))
-                        retained[retained_count++] = unresolved.entry->source_index;
+                        retained[retained_count++] = unresolved.index;
                     candidates.indices = retained;
                     candidates.count = retained_count;
                     return candidates;
@@ -960,7 +982,7 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
                 }
                 IncludeFilm(enclosed_support, *image.root);
                 roots[certified.count] = FilmCell(*image.root);
-                certified.indices[certified.count++] = source.entry->source_index;
+                certified.indices[certified.count++] = source.index;
             }
             if (terminal && cancelled && cancelled()) return {};
             if (retained_count != certified.count) {

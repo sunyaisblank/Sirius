@@ -14,6 +14,7 @@
 #include <numeric>
 #include <optional>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace sirius::render {
@@ -300,7 +301,8 @@ class FilmCertificateCache {
         return slots_.capacity() * sizeof(Slot) + scales_.capacity() * sizeof(int);
     }
 
-    std::optional<PointDetectorCandidates> Find(const PointDetectorCell& cell) const {
+    std::optional<PointDetectorCandidates> Find(
+        const PointDetectorCell& cell, std::span<const std::uint32_t>& containing_sources) const {
         const auto scale = GridScale(cell);
         if (!scale) return {};
         const Coordinate centre{std::midpoint(cell.lower[0], cell.upper[0]),
@@ -313,7 +315,13 @@ class FilmCertificateCache {
             if (!slot.proof || slot.position != *position || slot.level != level ||
                 !FilmContains(slot.proof->domain, cell))
                 continue;
-            const auto& image = slot.proof->image;
+            const auto& evidence = slot.proof->evidence;
+            if (const auto* hint = std::get_if<SourceHint>(&evidence)) {
+                if (containing_sources.empty() || hint->count < containing_sources.size())
+                    containing_sources = std::span(hint->indices).first(hint->count);
+                continue;
+            }
+            const auto* image = std::get_if<CertifiedImage>(&evidence);
             if (!image || FilmDisjoint(cell, image->root)) return PointDetectorCandidates{};
             if (!FilmContains(cell, image->root)) continue;
             PointDetectorCandidates result;
@@ -327,13 +335,19 @@ class FilmCertificateCache {
     }
 
     void Remember(const PointDetectorCell& domain, const PointDetectorCandidates& candidates) {
-        std::optional<CertifiedImage> image;
-        if (candidates.count != 0) {
-            if (candidates.count != 1 || !candidates.regular_roots) return;
+        Evidence evidence;
+        if (candidates.count == 1 && candidates.regular_roots) {
             const auto& root = candidates.regular_roots->front();
             if (!FilmContains(domain, root) || !GridScale(root)) return;
-            image = CertifiedImage{candidates.indices[0], root};
+            evidence = CertifiedImage{candidates.indices[0], root};
+        } else if (candidates.count != 0) {
+            SourceHint hint{};
+            if (candidates.count > hint.indices.size()) return;
+            hint.count = candidates.count;
+            std::copy_n(candidates.indices.begin(), hint.count, hint.indices.begin());
+            evidence = hint;
         }
+        const bool hint = std::holds_alternative<SourceHint>(evidence);
         const auto level = GridScale(domain);
         if (!level) return;
         const auto first = GridPosition(domain.lower, *level);
@@ -346,17 +360,29 @@ class FilmCertificateCache {
                 auto& slot = slots_[SlotIndex(position, *level)];
                 // Prefer the containing certificate. A collision can
                 // only cause a miss, since lookup also checks containment.
-                if (slot.proof && slot.position == position && slot.level == *level &&
-                    FilmContains(slot.proof->domain, domain))
-                    continue;
-                slot = {position, *level, Proof{domain, image}};
+                if (slot.proof) {
+                    const bool existing_hint =
+                        std::holds_alternative<SourceHint>(slot.proof->evidence);
+                    if (hint && !existing_hint) continue;
+                    if (hint == existing_hint && slot.position == position &&
+                        slot.level == *level && FilmContains(slot.proof->domain, domain))
+                        continue;
+                }
+                slot = {position, *level, Proof{domain, evidence}};
             }
     }
 
   private:
+    struct SourceHint {
+        std::array<std::uint32_t, 8> indices;
+        std::size_t count;
+    };
+    using Evidence = std::variant<std::monostate, CertifiedImage, SourceHint>;
+    static_assert(sizeof(Evidence) <= sizeof(std::optional<CertifiedImage>));
+
     struct Proof {
         PointDetectorCell domain;
-        std::optional<CertifiedImage> image;
+        Evidence evidence;
     };
     struct Slot {
         Coordinate position{};
@@ -509,7 +535,7 @@ std::optional<PointDetectorCandidates> QueryTransformedSources(
     const PointDetectorCandidateQuery& query, std::size_t& remaining) {
     const auto region = EncloseFilmCell(footprint, cell);
     if (!region) return {};
-    auto sources = query(*region, remaining, PointDetectorQueryMode::Discovery);
+    auto sources = query(*region, remaining, PointDetectorQueryMode::Discovery, {});
     if (!sources) return sources;
     if (sources->regular_roots) {
         if (sources->count > sources->regular_roots->size()) return {};
@@ -1215,7 +1241,7 @@ class Detector {
         const auto certified_sources =
             candidate_query_ ? QueryCatalogueBound([&](std::size_t& remaining) {
                 return (*candidate_query_)({cell.lower, cell.upper}, remaining,
-                                           PointDetectorQueryMode::Discovery);
+                                           PointDetectorQueryMode::Discovery, {});
             })
                              : std::nullopt;
         if (certified_sources && certified_sources->count > certified_sources->indices.size())
@@ -1790,7 +1816,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
         PointDetectorCandidateQuery normalized_candidates;
         if (candidate_query)
             normalized_candidates = [&](const PointDetectorCell& cell, std::size_t& remaining,
-                                        PointDetectorQueryMode) {
+                                        PointDetectorQueryMode, std::span<const std::uint32_t>) {
                 return QueryTransformedSources(discovery_chart, cell, candidate_query, remaining);
             };
         TerminalProof terminal_proof;
@@ -1820,7 +1846,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                     if (queries_remaining == 0) return false;
                     --queries_remaining;
                     const auto sources = candidate_query({child.lower, child.upper}, remaining,
-                                                         PointDetectorQueryMode::Terminal);
+                                                         PointDetectorQueryMode::Terminal, {});
                     if (sources && sources->count == 0) return true;
                     if (!sources || !sources->regular_roots) {
                         if (child.depth >= maximum_proof_depth || remaining == 0) return false;
@@ -2092,12 +2118,13 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
         if (candidate_query) {
             certificates.emplace(policy);
             query = [&](const PointDetectorCell& cell, std::size_t& remaining,
-                        PointDetectorQueryMode mode) {
-                if (auto proof = certificates->Find(cell)) {
+                        PointDetectorQueryMode mode, std::span<const std::uint32_t>) {
+                std::span<const std::uint32_t> containing_sources;
+                if (auto proof = certificates->Find(cell, containing_sources)) {
                     ++statistics.reused_film_certificates;
                     return proof;
                 }
-                auto proof = candidate_query(cell, remaining, mode);
+                auto proof = candidate_query(cell, remaining, mode, containing_sources);
                 if (proof) certificates->Remember(cell, *proof);
                 return proof;
             };
@@ -2213,7 +2240,8 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                     PointDetectorCandidateQuery original_candidates;
                     if (query)
                         original_candidates = [&](const PointDetectorCell& cell,
-                                                  std::size_t& remaining, PointDetectorQueryMode) {
+                                                  std::size_t& remaining, PointDetectorQueryMode,
+                                                  std::span<const std::uint32_t>) {
                             return QueryTransformedSources(footprint, cell, query, remaining);
                         };
                     ScalarCellBound original_bound;

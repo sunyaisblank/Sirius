@@ -57,6 +57,20 @@ class AngularCatalogue {
   public:
     static constexpr unsigned kLatitudeRows = 512;
 
+    struct Direction {
+        Range signed_latitude, azimuth;
+    };
+
+    static std::optional<Direction> EncloseDirection(const StarEntry& star) {
+        const Range x(star.direction_x), y(star.direction_y), z(star.direction_z);
+        const Range normalized = z / sqrt(Square(x) + Square(y) + Square(z));
+        // An equatorial source belongs to both adjacent winding charts.
+        if (!normalized.Finite() || !(normalized.lo > 0.0 || normalized.hi < 0.0)) return {};
+        Range azimuth = CatalogueAzimuth(x.lo, y.lo);
+        if (!azimuth.Finite()) azimuth = Range(-kPiBounds.hi, kPiBounds.hi);
+        return Direction{normalized, azimuth};
+    }
+
     struct Entry {
         Range latitude, azimuth;
         Range weighted_temperature;
@@ -152,15 +166,10 @@ class AngularCatalogue {
             const Range normalizer(std::max({colour->r, colour->g, colour->b, .001f}));
             const Range weighted = Range(star.Intensity()) * Range(star.temperature_K) / normalizer;
             if (!weighted.Finite()) return {};
-            const Range x(star.direction_x), y(star.direction_y), z(star.direction_z);
-            const Range normalized = z / sqrt(Square(x) + Square(y) + Square(z));
-            // An equatorial source belongs to both adjacent winding
-            // charts. This continuous fixed-pupil proof declines it.
-            if (!normalized.Finite() || !(normalized.lo > 0.0 || normalized.hi < 0.0)) return {};
-            const Range latitude = Abs(normalized);
-            Range azimuth = CatalogueAzimuth(x.lo, y.lo);
-            if (!azimuth.Finite()) azimuth = Range(-kPiBounds.hi, kPiBounds.hi);
-            const unsigned hemisphere = normalized.lo > 0.0 ? 1 : 0;
+            const auto direction = EncloseDirection(star);
+            if (!direction) return {};
+            const Range latitude = Abs(direction->signed_latitude), azimuth = direction->azimuth;
+            const unsigned hemisphere = direction->signed_latitude.lo > 0.0 ? 1 : 0;
             const unsigned band =
                 std::min(kLatitudeRows - 1,
                          unsigned(std::midpoint(latitude.lo, latitude.hi) * kLatitudeRows));

@@ -32,7 +32,7 @@ class KerrDetectorCatalogue;
     const KerrDetectorCatalogue& catalogue, core::LensType lens, const core::CameraConfig& camera,
     const backend::DetectorLaunchFrame& launch, const DetectorCoordinate& film_origin,
     const PointDetectorCell& cell, const std::function<bool()>& cancelled, std::size_t& remaining,
-    PointDetectorQueryMode mode);
+    PointDetectorQueryMode mode, std::span<const std::uint32_t> containing_sources = {});
 
 // Bound one or more cells of the same original Gaussian using a single
 // inverse chart and catalogue search. Cells must be interior-disjoint.

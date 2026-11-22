@@ -131,9 +131,11 @@ struct PointDetectorCandidates {
 // Return every possible source in the continuous film rectangle, including
 // a complete empty set. An unavailable or oversized set leaves the regular
 // catalogue traversal in charge. Each examined entry is debited immediately.
+// A nonempty input list is a complete superset from a containing film region.
 enum class PointDetectorQueryMode { Discovery, Terminal };
 using PointDetectorCandidateQuery = std::function<std::optional<PointDetectorCandidates>(
-    const PointDetectorCell&, std::size_t&, PointDetectorQueryMode)>;
+    const PointDetectorCell&, std::size_t&, PointDetectorQueryMode,
+    std::span<const std::uint32_t>)>;
 
 // A terminal cell of an original footprint may be enclosed by an absolute
 // RGB bound. The callback debits every catalogue visit from the remaining

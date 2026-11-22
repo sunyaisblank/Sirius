@@ -859,7 +859,8 @@ TEST(PointSourceDetector, AdjacentFourByFourBeamsShareOneImageDiscovery) {
         double widest_query = 0;
         bool proved_all = false;
         const PointDetectorCandidateQuery query = [&](const PointDetectorCell& cell, std::size_t&,
-                                                      PointDetectorQueryMode) {
+                                                      PointDetectorQueryMode,
+                                                      std::span<const std::uint32_t> containing) {
             widest_query = std::max(widest_query, cell.upper[0] - cell.lower[0]);
             PointDetectorCandidates result;
             std::array<PointDetectorCell, kPointDetectorRegularImageCapacity> roots{};
@@ -875,6 +876,9 @@ TEST(PointSourceDetector, AdjacentFourByFourBeamsShareOneImageDiscovery) {
                         cell.lower[axis] < root.lower[axis] && root.upper[axis] < cell.upper[axis];
                 }
                 if (disjoint) continue;
+                if (!containing.empty()) {
+                    EXPECT_NE(std::ranges::find(containing, i), containing.end());
+                }
                 contained &= interior;
                 roots[result.count] = root;
                 result.indices[result.count++] = i;
@@ -896,13 +900,13 @@ TEST(PointSourceDetector, AdjacentFourByFourBeamsShareOneImageDiscovery) {
         const PointDetectorGroupedCellBound inconclusive =
             [](const PointDetectorFootprint&, std::span<const PointDetectorCell>,
                std::size_t&) -> std::optional<std::array<double, 3>> { return {}; };
-        const PointDetectorCandidateQuery finer_query = [&](const PointDetectorCell& cell,
-                                                            std::size_t& remaining,
-                                                            PointDetectorQueryMode mode) {
-            auto sources = query(cell, remaining, mode);
-            if (sources && cell.upper[0] - cell.lower[0] > .7) sources->regular_roots.reset();
-            return sources;
-        };
+        const PointDetectorCandidateQuery finer_query =
+            [&](const PointDetectorCell& cell, std::size_t& remaining, PointDetectorQueryMode mode,
+                std::span<const std::uint32_t> containing) {
+                auto sources = query(cell, remaining, mode, containing);
+                if (sources && cell.upper[0] - cell.lower[0] > .7) sources->regular_roots.reset();
+                return sources;
+            };
         const auto terminal =
             EvaluatePointDetectorGroup(catalogue, 1, footprints, sample, {}, terminal_policy, {},
                                        {}, {}, inconclusive, finer_query);
@@ -937,7 +941,8 @@ TEST(PointSourceDetector, FourByFourProbeLoanPreservesCachedRaysAndCancellation)
     PointDetectorPolicy policy;
     policy.maximum_probes = 16;
     const PointDetectorCandidateQuery query = [](const PointDetectorCell& cell, std::size_t&,
-                                                 PointDetectorQueryMode) {
+                                                 PointDetectorQueryMode,
+                                                 std::span<const std::uint32_t>) {
         // This tile needs real visibility samples at two levels. All other
         // tiles can prove that they have no catalogue sources.
         if (cell.lower[0] > -1.1 && cell.lower[1] > -1.1 && cell.upper[0] < 1.51 &&
@@ -990,7 +995,8 @@ TEST(PointSourceDetector, SharedTerminalCellRequiresZeroForEveryOriginalBeam) {
         std::size_t visits = 0;
         std::size_t terminal_queries = 0;
         const PointDetectorCandidateQuery unproved =
-            [&](const PointDetectorCell&, std::size_t& remaining, PointDetectorQueryMode mode) {
+            [&](const PointDetectorCell&, std::size_t& remaining, PointDetectorQueryMode mode,
+                std::span<const std::uint32_t>) {
                 if (mode == PointDetectorQueryMode::Terminal) {
                     ++terminal_queries;
                     ++visits;

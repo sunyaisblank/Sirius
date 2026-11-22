@@ -282,9 +282,11 @@ std::expected<PointDetectorBatchResult, PointDetectorError> SharedPointSources(
     if (prepared && kerr_catalogue) {
         const DetectorCoordinate origin{x + double(sample.image_u), y + double(sample.image_v)};
         candidate_query = [&, origin](const PointDetectorCell& cell, std::size_t& remaining,
-                                      PointDetectorQueryMode mode) {
+                                      PointDetectorQueryMode mode,
+                                      std::span<const std::uint32_t> containing_sources) {
             return QueryKerrSkyCandidates(*kerr_catalogue, *fixed_lens, camera.GetConfig(),
-                                          *prepared, origin, cell, cancelled, remaining, mode);
+                                          *prepared, origin, cell, cancelled, remaining, mode,
+                                          containing_sources);
         };
         grouped_cell_bound = [&, origin](const PointDetectorFootprint& footprint,
                                          std::span<const PointDetectorCell> cells,
