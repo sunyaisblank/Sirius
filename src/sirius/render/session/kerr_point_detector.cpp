@@ -1,9 +1,10 @@
+#include "sirius/render/session/kerr_point_detector.h"
+
 #include "sirius/backend/trace_step_executor.h"
 #include "sirius/core/camera.h"
 #include "sirius/core/kerr_detector/finite_derivative.h"
 #include "sirius/core/kerr_detector/finite_screen.h"
 #include "sirius/core/spectral/blackbody_laws.h"
-#include "sirius/render/session/kerr_point_detector.h"
 
 #include <mutex>
 #include <new>
@@ -803,7 +804,8 @@ RegularImageProof ProveRegularImage(core::LensType lens, const core::CameraConfi
 std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
     const KerrDetectorCatalogue& catalogue, core::LensType lens, const core::CameraConfig& camera,
     const backend::DetectorLaunchFrame& launch, const DetectorCoordinate& origin,
-    const PointDetectorCell& cell, const std::function<bool()>& cancelled, std::size_t& remaining) {
+    const PointDetectorCell& cell, const std::function<bool()>& cancelled, std::size_t& remaining,
+    PointDetectorQueryMode mode) {
     const auto& [mass, spin, charge, cosmological_constant] = launch.metric;
     if (!(mass > spin && spin > 0.0) || charge != 0.0 || cosmological_constant != 0.0 ||
         !RoundingEnvironment() || !core::camera_detail::SupportsFixedPupilFilm(lens, camera) ||
@@ -815,7 +817,19 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
     const auto state = EvaluateFilmLaunch(lens, camera, metric, launch, origin, {}, x, y);
     if (!state) return {};
     const auto sky = EncloseAffineSky(mass, spin, *state, cancelled);
-    if (!sky) return {};
+    if (!sky) {
+        if (mode != PointDetectorQueryMode::Terminal || (cancelled && cancelled())) return {};
+        // A closed film box can cross a polar turn. The regular chart
+        // needs one quarter, so prove emptiness over the full flight.
+        const auto chart = EvaluateFilmChart(
+            lens, camera, metric, launch, origin, {},
+            {Range(cell.lower[0], cell.upper[0]), Range(cell.lower[1], cell.upper[1])});
+        if (!chart) return {};
+        const auto* angular = catalogue.Get(cancelled);
+        if (angular && CertifyEmptyFiniteTurn(mass, spin, *chart, *angular, remaining, cancelled))
+            return PointDetectorCandidates{};
+        return {};
+    }
     const auto* angular = catalogue.Get(cancelled);
     if (!angular) return {};
     const Range latitude = Abs(sky->latitude.Bounds()), azimuth = sky->azimuth.Bounds();

@@ -31,7 +31,8 @@ class KerrDetectorCatalogue;
 [[nodiscard]] std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
     const KerrDetectorCatalogue& catalogue, core::LensType lens, const core::CameraConfig& camera,
     const backend::DetectorLaunchFrame& launch, const DetectorCoordinate& film_origin,
-    const PointDetectorCell& cell, const std::function<bool()>& cancelled, std::size_t& remaining);
+    const PointDetectorCell& cell, const std::function<bool()>& cancelled, std::size_t& remaining,
+    PointDetectorQueryMode mode);
 
 // Bound one or more cells of the same original Gaussian using a single
 // inverse chart and catalogue search. Cells must be interior-disjoint.

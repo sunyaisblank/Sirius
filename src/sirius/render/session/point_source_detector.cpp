@@ -509,7 +509,7 @@ std::optional<PointDetectorCandidates> QueryTransformedSources(
     const PointDetectorCandidateQuery& query, std::size_t& remaining) {
     const auto region = EncloseFilmCell(footprint, cell);
     if (!region) return {};
-    auto sources = query(*region, remaining);
+    auto sources = query(*region, remaining, PointDetectorQueryMode::Discovery);
     if (!sources) return sources;
     if (sources->regular_roots) {
         if (sources->count > sources->regular_roots->size()) return {};
@@ -1214,7 +1214,8 @@ class Detector {
         }
         const auto certified_sources =
             candidate_query_ ? QueryCatalogueBound([&](std::size_t& remaining) {
-                return (*candidate_query_)({cell.lower, cell.upper}, remaining);
+                return (*candidate_query_)({cell.lower, cell.upper}, remaining,
+                                           PointDetectorQueryMode::Discovery);
             })
                              : std::nullopt;
         if (certified_sources && certified_sources->count > certified_sources->indices.size())
@@ -1788,7 +1789,8 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
             };
         PointDetectorCandidateQuery normalized_candidates;
         if (candidate_query)
-            normalized_candidates = [&](const PointDetectorCell& cell, std::size_t& remaining) {
+            normalized_candidates = [&](const PointDetectorCell& cell, std::size_t& remaining,
+                                        PointDetectorQueryMode) {
                 return QueryTransformedSources(discovery_chart, cell, candidate_query, remaining);
             };
         TerminalProof terminal_proof;
@@ -1817,7 +1819,8 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                 const auto collect = [&](auto&& self, const Cell& child) -> bool {
                     if (queries_remaining == 0) return false;
                     --queries_remaining;
-                    const auto sources = candidate_query({child.lower, child.upper}, remaining);
+                    const auto sources = candidate_query({child.lower, child.upper}, remaining,
+                                                         PointDetectorQueryMode::Terminal);
                     if (sources && sources->count == 0) return true;
                     if (!sources || !sources->regular_roots) {
                         if (child.depth >= maximum_proof_depth || remaining == 0) return false;
@@ -2088,12 +2091,13 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
         PointDetectorCandidateQuery query;
         if (candidate_query) {
             certificates.emplace(policy);
-            query = [&](const PointDetectorCell& cell, std::size_t& remaining) {
+            query = [&](const PointDetectorCell& cell, std::size_t& remaining,
+                        PointDetectorQueryMode mode) {
                 if (auto proof = certificates->Find(cell)) {
                     ++statistics.reused_film_certificates;
                     return proof;
                 }
-                auto proof = candidate_query(cell, remaining);
+                auto proof = candidate_query(cell, remaining, mode);
                 if (proof) certificates->Remember(cell, *proof);
                 return proof;
             };
@@ -2209,7 +2213,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                     PointDetectorCandidateQuery original_candidates;
                     if (query)
                         original_candidates = [&](const PointDetectorCell& cell,
-                                                  std::size_t& remaining) {
+                                                  std::size_t& remaining, PointDetectorQueryMode) {
                             return QueryTransformedSources(footprint, cell, query, remaining);
                         };
                     ScalarCellBound original_bound;

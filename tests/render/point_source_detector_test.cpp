@@ -858,7 +858,8 @@ TEST(PointSourceDetector, AdjacentFourByFourBeamsShareOneImageDiscovery) {
         }
         double widest_query = 0;
         bool proved_all = false;
-        const PointDetectorCandidateQuery query = [&](const PointDetectorCell& cell, std::size_t&) {
+        const PointDetectorCandidateQuery query = [&](const PointDetectorCell& cell, std::size_t&,
+                                                      PointDetectorQueryMode) {
             widest_query = std::max(widest_query, cell.upper[0] - cell.lower[0]);
             PointDetectorCandidates result;
             std::array<PointDetectorCell, kPointDetectorRegularImageCapacity> roots{};
@@ -896,8 +897,9 @@ TEST(PointSourceDetector, AdjacentFourByFourBeamsShareOneImageDiscovery) {
             [](const PointDetectorFootprint&, std::span<const PointDetectorCell>,
                std::size_t&) -> std::optional<std::array<double, 3>> { return {}; };
         const PointDetectorCandidateQuery finer_query = [&](const PointDetectorCell& cell,
-                                                            std::size_t& remaining) {
-            auto sources = query(cell, remaining);
+                                                            std::size_t& remaining,
+                                                            PointDetectorQueryMode mode) {
+            auto sources = query(cell, remaining, mode);
             if (sources && cell.upper[0] - cell.lower[0] > .7) sources->regular_roots.reset();
             return sources;
         };
@@ -934,7 +936,8 @@ TEST(PointSourceDetector, FourByFourProbeLoanPreservesCachedRaysAndCancellation)
         footprints[i] = {{double(i % 4), double(i / 4)}, {{{.73, 0}, {0, .73}}}};
     PointDetectorPolicy policy;
     policy.maximum_probes = 16;
-    const PointDetectorCandidateQuery query = [](const PointDetectorCell& cell, std::size_t&) {
+    const PointDetectorCandidateQuery query = [](const PointDetectorCell& cell, std::size_t&,
+                                                 PointDetectorQueryMode) {
         // This tile needs real visibility samples at two levels. All other
         // tiles can prove that they have no catalogue sources.
         if (cell.lower[0] > -1.1 && cell.lower[1] > -1.1 && cell.upper[0] < 1.51 &&
@@ -979,15 +982,22 @@ TEST(PointSourceDetector, SharedTerminalCellRequiresZeroForEveryOriginalBeam) {
     const PointDetectorSampler sample = [](DetectorCoordinate q) {
         return Gnomonic(kScale * q[0], kScale * q[1], kScale, kScale);
     };
-    const PointDetectorCandidateQuery unproved = [](const PointDetectorCell&, std::size_t&) {
-        return std::optional<PointDetectorCandidates>{};
-    };
     PointDetectorPolicy policy;
     policy.minimum_depth = policy.maximum_depth = 2;
     policy.maximum_probes = kPointDetectorProbeBatchSize;
     for (const double bound : {0.0, 1e-12}) {
         std::set<DetectorCoordinate> checked;
         std::size_t visits = 0;
+        std::size_t terminal_queries = 0;
+        const PointDetectorCandidateQuery unproved =
+            [&](const PointDetectorCell&, std::size_t& remaining, PointDetectorQueryMode mode) {
+                if (mode == PointDetectorQueryMode::Terminal) {
+                    ++terminal_queries;
+                    ++visits;
+                    --remaining;
+                }
+                return std::optional<PointDetectorCandidates>{};
+            };
         const PointDetectorGroupedCellBound rgb_bound =
             [&](const PointDetectorFootprint& beam, std::span<const PointDetectorCell>,
                 std::size_t& remaining) -> std::optional<std::array<double, 3>> {
@@ -1001,6 +1011,7 @@ TEST(PointSourceDetector, SharedTerminalCellRequiresZeroForEveryOriginalBeam) {
                                        BulkSampler(sample), {}, {}, rgb_bound, unproved);
         EXPECT_EQ(checked.size(), footprints.size());
         if (bound == 0) {
+            EXPECT_EQ(terminal_queries, 0U);
             ASSERT_TRUE(result) << static_cast<int>(result.error().reason);
             EXPECT_EQ(result->statistics.candidate_visits, visits);
             EXPECT_EQ(result->samples.size(), footprints.size());
@@ -1009,6 +1020,7 @@ TEST(PointSourceDetector, SharedTerminalCellRequiresZeroForEveryOriginalBeam) {
                 EXPECT_EQ(beam.estimated_error, (std::array<double, 3>{}));
             }
         } else {
+            EXPECT_GT(terminal_queries, 0U);
             ASSERT_FALSE(result);
             EXPECT_EQ(result.error().reason, PointDetectorFailure::WorkLimit);
             EXPECT_EQ(result.error().statistics.candidate_visits, visits);
