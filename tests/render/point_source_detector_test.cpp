@@ -952,6 +952,52 @@ TEST(PointSourceDetector, FourByFourProbeLoanPreservesCachedRaysAndCancellation)
     EXPECT_EQ(cancelled.error().statistics.probes, calls);
 }
 
+TEST(PointSourceDetector, SharedTerminalCellRequiresZeroForEveryOriginalBeam) {
+    const core::StarfieldSpatialIndex catalogue(std::vector<core::StarEntry>{});
+    std::array<PointDetectorFootprint, 16> footprints;
+    for (unsigned i = 0; i < footprints.size(); ++i)
+        footprints[i].centre = {double(i % 4), double(i / 4)};
+    const PointDetectorSampler sample = [](DetectorCoordinate q) {
+        return Gnomonic(kScale * q[0], kScale * q[1], kScale, kScale);
+    };
+    const PointDetectorCandidateQuery unproved = [](const PointDetectorCell&, std::size_t&) {
+        return std::optional<PointDetectorCandidates>{};
+    };
+    PointDetectorPolicy policy;
+    policy.minimum_depth = policy.maximum_depth = 2;
+    policy.maximum_probes = kPointDetectorProbeBatchSize;
+    for (const double bound : {0.0, 1e-12}) {
+        std::set<DetectorCoordinate> checked;
+        std::size_t visits = 0;
+        const PointDetectorGroupedCellBound rgb_bound =
+            [&](const PointDetectorFootprint& beam, std::span<const PointDetectorCell>,
+                std::size_t& remaining) -> std::optional<std::array<double, 3>> {
+            checked.insert(beam.centre);
+            ++visits;
+            --remaining;
+            return std::array{beam.centre == DetectorCoordinate{3, 3} ? bound : 0.0, 0.0, 0.0};
+        };
+        const auto result =
+            EvaluatePointDetectorGroup(catalogue, 1, footprints, sample, {}, policy,
+                                       BulkSampler(sample), {}, {}, rgb_bound, unproved);
+        EXPECT_EQ(checked.size(), footprints.size());
+        if (bound == 0) {
+            ASSERT_TRUE(result) << static_cast<int>(result.error().reason);
+            EXPECT_EQ(result->statistics.candidate_visits, visits);
+            EXPECT_EQ(result->samples.size(), footprints.size());
+            for (const auto& beam : result->samples) {
+                EXPECT_EQ(beam.rgb, (std::array<double, 3>{}));
+                EXPECT_EQ(beam.estimated_error, (std::array<double, 3>{}));
+            }
+        } else {
+            ASSERT_FALSE(result);
+            EXPECT_EQ(result.error().reason, PointDetectorFailure::WorkLimit);
+            EXPECT_EQ(result.error().statistics.candidate_visits, visits);
+            EXPECT_EQ(result.error().statistics.probes, policy.maximum_probes);
+        }
+    }
+}
+
 TEST(PointSourceDetector, NewlyDetectedHiddenRegionRetainsOriginalSamplingDepth) {
     core::StarfieldSpatialIndex catalogue({Star(.1, .1)});
     std::array<PointDetectorFootprint, 2> footprints{};

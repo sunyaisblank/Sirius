@@ -508,7 +508,8 @@ class Detector {
              const ScalarCellBound* cell_bound = nullptr,
              const GroupedCellBound* grouped_cell_bound = nullptr,
              const PointDetectorCandidateQuery* candidate_query = nullptr,
-             std::span<const PointDetectorCell> original_support = {})
+             std::span<const PointDetectorCell> original_support = {},
+             const ScalarCellBound* terminal_zero_bound = nullptr)
         : catalogue_(catalogue),
           brightness_(brightness),
           sampler_(sampler),
@@ -520,7 +521,8 @@ class Detector {
           cell_bound_(cell_bound),
           grouped_cell_bound_(grouped_cell_bound),
           candidate_query_(candidate_query),
-          original_support_(original_support) {}
+          original_support_(original_support),
+          terminal_zero_bound_(terminal_zero_bound) {}
 
     std::expected<PointDetectorResult, PointDetectorError> Run(
         std::vector<std::size_t>* images = nullptr, const Cell& support = Cell{{-4, -4}, {4, 4}, 0},
@@ -1551,6 +1553,16 @@ class Detector {
     Estimate Refine(const Cell& cell, const Estimate& coarse) {
         if (coarse.certified_dark || !cell.IntersectsSupport()) return coarse;
         const bool terminal = cell.depth >= policy_.maximum_depth;
+        if (terminal && terminal_zero_bound_) {
+            const auto bound = QueryCatalogueBound([&](std::size_t& remaining) {
+                return (*terminal_zero_bound_)(cell.lower, cell.upper, remaining);
+            });
+            if (bound && *bound == Rgb{}) {
+                Estimate result;
+                result.certified_dark = true;
+                return result;
+            }
+        }
         if (terminal && dark_cell_ && coarse.has_hidden_probe) {
             // Refine the enclosure, without requesting a deeper detector
             // sample or extending any of the detector's work limits.
@@ -1616,6 +1628,7 @@ class Detector {
     const GroupedCellBound* grouped_cell_bound_;
     const PointDetectorCandidateQuery* candidate_query_;
     std::span<const PointDetectorCell> original_support_;
+    const ScalarCellBound* terminal_zero_bound_;
     PointDetectorStatistics statistics_;
     std::vector<CachedProbe> probes_;
     std::vector<std::size_t> probe_slots_;
@@ -1640,7 +1653,8 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
     const std::function<bool()>& cancelled, const PointDetectorPolicy& policy,
     const PointDetectorProbeBatchSampler& sample_batch, const PointDetectorDarkCell& dark_cell,
     const PointDetectorCandidateQuery& candidate_query,
-    std::span<PointDetectorStatistics> sector_work) {
+    std::span<PointDetectorStatistics> sector_work,
+    const PointDetectorGroupedCellBound& grouped_cell_bound = {}) {
     PointDetectorStatistics statistics;
     const auto failure = [&](PointDetectorFailure reason) {
         return std::unexpected(PointDetectorError{reason, statistics});
@@ -1736,6 +1750,24 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
             normalized_candidates = [&](const PointDetectorCell& cell, std::size_t& remaining) {
                 return QueryTransformedSources(discovery_chart, cell, candidate_query, remaining);
             };
+        ScalarCellBound terminal_zero_bound;
+        if (!sector_work.empty() && grouped_cell_bound && finite_tail::RoundingEnvironment())
+            terminal_zero_bound = [&](const Coordinate& box_lower, const Coordinate& box_upper,
+                                      std::size_t& remaining) -> std::optional<Rgb> {
+                const auto film = EncloseFilmCell(discovery_chart, {box_lower, box_upper});
+                if (!film) return {};
+                // The artificial Gaussian can see a root with no contribution
+                // to any original beam. Only a zero bound for every original
+                // beam can discard it without adding per-beam RGB error.
+                for (const auto& footprint : footprints) {
+                    const auto original = EncloseDetectorRoot(footprint, *film);
+                    if (!original) return {};
+                    const auto bound =
+                        grouped_cell_bound(footprint, std::span(&*original, 1), remaining);
+                    if (!bound || *bound != Rgb{}) return {};
+                }
+                return Rgb{};
+            };
         const auto support =
             candidate_query ? EncloseOriginalSupport(footprints, centre, scale, policy.root_error)
                             : std::vector<PointDetectorCell>{};
@@ -1777,7 +1809,8 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
             Detector engine(catalogue, brightness_scale, normalized, cancelled, region_policy,
                             normalized_batch, normalized_dark, policy.minimum_depth + extra_depth,
                             nullptr, nullptr,
-                            normalized_candidates ? &normalized_candidates : nullptr, support);
+                            normalized_candidates ? &normalized_candidates : nullptr, support,
+                            terminal_zero_bound ? &terminal_zero_bound : nullptr);
             const auto discovery = engine.Run(&images, regions[region], policy.maximum_probes);
             const auto& work = discovery ? discovery->statistics : discovery.error().statistics;
             AccountDiscovery(statistics, work,
@@ -2015,7 +2048,8 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                     sample_batch, dark_cell, query,
                     partitioned
                         ? std::span<PointDetectorStatistics>(sector_work).first(subset.size())
-                        : std::span<PointDetectorStatistics>{});
+                        : std::span<PointDetectorStatistics>{},
+                    grouped_cell_bound);
                 const auto& work = batch ? batch->statistics : batch.error().statistics;
                 account(work);
                 if (!partitioned)
