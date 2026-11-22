@@ -171,6 +171,54 @@ struct PolarCorrections {
         return answer;
     }
 
+    AffinePhase IntegrateTight(const PupilAffine& phase) const {
+        const auto integrand = [&](auto fraction) {
+            using N = decltype(fraction);
+            const auto lift = [](const PupilAffine& a) {
+                if constexpr (std::is_same_v<N, PupilAffine>)
+                    return a;
+                else
+                    return N(a.Bounds());
+            };
+            const auto angle = lift(phase) * fraction;
+            const N sin2 = [&] {
+                if constexpr (std::is_same_v<N, PupilAffine>) {
+                    return Square(AffineSine(angle));
+                } else {
+                    N sine, cosine;
+                    const auto point = angle.coefficient[0];
+                    const auto rate = angle.coefficient[1];
+                    sine.coefficient[0] = SignedSineBound(point);
+                    cosine.coefficient[0] = CosineBound(point);
+                    // The angle is linear in the independent integration
+                    // fraction. Carry its slope in every Taylor coefficient.
+                    for (unsigned n = 1; n <= 8; ++n) {
+                        const auto weight = rate / Range(n);
+                        sine.coefficient[n] = cosine.coefficient[n - 1] * weight;
+                        cosine.coefficient[n] = (Range{} - sine.coefficient[n - 1]) * weight;
+                    }
+                    return sine * sine;
+                }
+            }();
+            const N small = lift(ratio) * lift(amplitude2) * sin2;
+            const N root = sqrt(N(1.0) + small);
+            const N time = (N{} - small) / (root * (N(1.0) + root));
+            const N phi =
+                lift(complement_root) * lift(ratio) / (root * (sqrt(N(1.0) + lift(ratio)) + root));
+            return std::array{time, phi};
+        };
+        AffinePhase answer;
+        constexpr unsigned panels = 4;
+        for (unsigned i = 0; i < panels; ++i) {
+            const auto panel = PhaseGaussPanel<PupilAffine>(
+                Range(double(i) / panels), Range(double(i + 1) / panels), integrand);
+            for (unsigned axis = 0; axis < answer.size(); ++axis)
+                answer[axis] = answer[axis] + panel[axis];
+        }
+        for (auto& value : answer) value = value * phase;
+        return answer;
+    }
+
     PupilAffine LeadingAzimuth(const PupilAffine& angle) const {
         const auto y = complement_root * AffineSine(angle);
         const auto x = AffineCosine(angle);
@@ -183,7 +231,8 @@ struct PolarCorrections {
 
 inline std::optional<AffineSkyWindow> EncloseAffineSky(double mass, double spin,
                                                        const AffineLaunch& launch,
-                                                       const std::function<bool()>& cancelled) {
+                                                       const std::function<bool()>& cancelled,
+                                                       bool tight_polar = false) {
     const PupilAffine lambda = (PupilAffine{} - launch.angular) / (PupilAffine{} - launch.energy);
     const PupilAffine normalized_carter = launch.carter / Square(launch.energy);
     const bool northbound = launch.mu_rate.Bounds().lo > 0.0;
@@ -205,10 +254,13 @@ inline std::optional<AffineSkyWindow> EncloseAffineSky(double mass, double spin,
     const auto amplitude = sqrt(amplitude2);
     if (!amplitude.Bounds().Finite() || !(complement.Bounds().lo > 0.0)) return {};
     const PolarCorrections correction{a2 / omega2, amplitude2, sqrt(complement)};
+    const auto integrate = [&](const PupilAffine& angle) {
+        return tight_polar ? correction.IntegrateTight(angle) : correction.Integrate(angle);
+    };
     const PupilAffine half_pi(kPiBounds * Range(.5));
     const PupilAffine initial_angle = AffineAsin(launch.mu / amplitude);
-    const auto quarter_correction = correction.Integrate(half_pi);
-    const auto initial_correction = correction.Integrate(initial_angle);
+    const auto quarter_correction = integrate(half_pi);
+    const auto initial_correction = integrate(initial_angle);
     const auto quarter_time = half_pi + quarter_correction[0];
     const auto initial_time = initial_angle + initial_correction[0];
     const auto start_time =
@@ -226,14 +278,21 @@ inline std::optional<AffineSkyWindow> EncloseAffineSky(double mass, double spin,
     if (!(target.Bounds().lo >= 0.0 && target.Bounds().hi <= half_pi.Bounds().lo)) return {};
     // The scaled polar time is angle plus the correction. The exact
     // inverse is within -C(target)/T' on the quarter.
-    const auto first_correction = correction.Integrate(target);
+    const auto first_correction = integrate(target);
     const Range time_density =
         Range(1.0) /
         sqrt(Range(1.0) + correction.ratio.Bounds() * amplitude2.Bounds() * Range(0.0, 1.0));
     auto angle = target;
-    angle.remainder = angle.remainder + (Range{} - first_correction[0].Bounds()) / time_density;
+    if (tight_polar) {
+        angle = target - first_correction[0];
+        if (!(angle.Bounds().lo >= 0.0 && angle.Bounds().hi <= half_pi.Bounds().hi)) return {};
+        const auto residual = angle - target + integrate(angle)[0];
+        angle.remainder = angle.remainder + (Range{} - residual.Bounds()) / time_density;
+    } else {
+        angle.remainder = angle.remainder + (Range{} - first_correction[0].Bounds()) / time_density;
+    }
     if (!(angle.Bounds().lo >= 0.0 && angle.Bounds().hi <= half_pi.Bounds().hi)) return {};
-    const auto endpoint_correction = correction.Integrate(angle);
+    const auto endpoint_correction = integrate(angle);
     const auto quarter_phi = half_pi + quarter_correction[1];
     const auto initial_phi = correction.LeadingAzimuth(initial_angle) + initial_correction[1];
     const auto start_phi = northbound ? initial_phi : PupilAffine(2.0) * quarter_phi - initial_phi;

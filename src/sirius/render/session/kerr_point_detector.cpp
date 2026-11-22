@@ -2,7 +2,7 @@
 
 #include "sirius/backend/trace_step_executor.h"
 #include "sirius/core/camera.h"
-#include "sirius/core/kerr_detector/finite_forward.h"
+#include "sirius/core/kerr_detector/finite_derivative.h"
 #include "sirius/core/kerr_detector/finite_screen.h"
 #include "sirius/core/spectral/blackbody_laws.h"
 
@@ -668,6 +668,134 @@ std::optional<FilmVector> SourceFilmSupport(const std::array<SourceProjection, 2
     }
     return support;
 }
+PointDetectorCell FilmCell(const FilmVector& box) {
+    return {{box[0].lo, box[1].lo}, {box[0].hi, box[1].hi}};
+}
+
+FilmVector MapFilmSupport(const FilmVector& bounds, const FilmVector& normalized) {
+    const auto x = PupilAffine::Coordinate(bounds[0], true);
+    const auto y = PupilAffine::Coordinate(bounds[1], false);
+    return {x.centre + x.first * normalized[0], y.centre + y.second * normalized[1]};
+}
+
+std::optional<FilmVector> ProveRegularImage(
+    core::LensType lens, const core::CameraConfig& camera, const core::KerrSchildParams& metric,
+    const backend::DetectorLaunchFrame& launch, const DetectorCoordinate& origin,
+    const FilmVector& outer, FilmVector support, const AffineSkyWindow& outer_sky,
+    const AngularCatalogue::Entry& entry, const std::function<bool()>& cancelled) {
+    const auto extent = [](Range range) { return range.hi - range.lo; };
+    const double width = std::max(extent(outer[0]), extent(outer[1]));
+    // Try regular subdivision cells after the inexpensive query has already
+    // reduced the possible film support. Wide or nearly unchanged support
+    // keeps the regular detector in charge.
+    if (!(width <= .125) || std::max(extent(support[0]), extent(support[1])) >= .75 * width)
+        return {};
+
+    const Range period = Range(2.0) * kPiBounds;
+    const auto wraps = (outer_sky.azimuth.Bounds() - entry.azimuth) / period;
+    if (!wraps.Finite() || Magnitude(wraps) > 1000000.0 ||
+        std::ceil(wraps.lo) != std::floor(wraps.hi))
+        return {};
+    const Range latitude = outer_sky.quarter % 4 < 2 ? entry.latitude : Range{} - entry.latitude;
+    const FilmVector target{latitude, entry.azimuth + Range(std::ceil(wraps.lo)) * period};
+
+    const auto patch = [&](const FilmVector& box) {
+        if (cancelled && cancelled()) return std::optional<AffineSkyWindow>{};
+        const auto x = PupilAffine::Coordinate(box[0], true);
+        const auto y = PupilAffine::Coordinate(box[1], false);
+        const auto state = EvaluateFilmLaunch(lens, camera, metric, launch, origin, {}, x, y);
+        return state ? EncloseAffineSky(metric.M, metric.a, *state, cancelled, true) : std::nullopt;
+    };
+
+    // Keep every possible root when restricting the film region. Padding a
+    // subsequent test box leaves room for strict Krawczyk inclusion.
+    constexpr unsigned refinements = 3;
+    for (unsigned i = 0; i < refinements; ++i) {
+        const auto sky = patch(support);
+        if (!sky || sky->quarter != outer_sky.quarter) return {};
+        const std::array projection{SourceProjection::PerpendicularTo(*sky, 0),
+                                    SourceProjection::PerpendicularTo(*sky, 1)};
+        const auto root =
+            SourceFilmSupport(projection, sky->azimuth.Bounds(), latitude, entry.azimuth);
+        if (!root) return {};
+        const auto candidate = MapFilmSupport(support, *root);
+        for (unsigned axis = 0; axis < 2; ++axis)
+            support[axis] = Range(std::max(support[axis].lo, candidate[axis].lo),
+                                  std::min(support[axis].hi, candidate[axis].hi));
+        if (!std::ranges::all_of(support, &Range::Finite)) return {};
+    }
+
+    FilmVector box;
+    std::array<double, 2> centre;
+    for (unsigned axis = 0; axis < 2; ++axis) {
+        centre[axis] = std::midpoint(support[axis].lo, support[axis].hi);
+        const double pad = std::max(.25 * extent(support[axis]), 0x1p-24);
+        box[axis] = Range(std::max(outer[axis].lo, support[axis].lo - pad),
+                          std::min(outer[axis].hi, support[axis].hi + pad));
+        if (!box[axis].Finite() || box[axis].lo >= box[axis].hi) return {};
+    }
+    const auto enclosed = patch(box);
+    const auto anchor = patch({Range(centre[0]), Range(centre[1])});
+    if (!enclosed || !anchor || enclosed->quarter != outer_sky.quarter ||
+        anchor->quarter != outer_sky.quarter)
+        return {};
+    const FilmJet x(box[0], {Range(1.0), Range{}}), y(box[1], {Range{}, Range(1.0)});
+    const auto state = EvaluateFilmLaunch(lens, camera, metric, launch, origin, {}, x, y);
+    const auto matrix =
+        state ? EncloseForwardDerivative(metric.M, metric.a, *state, *enclosed) : std::nullopt;
+    if (!matrix) return {};
+
+    const auto midpoint = [](Range a) { return std::midpoint(a.lo, a.hi); };
+    const auto& j = *matrix;
+    const double a = midpoint(j[0][0]), b = midpoint(j[0][1]);
+    const double c = midpoint(j[1][0]), d = midpoint(j[1][1]);
+    const double determinant = std::fma(a, d, -b * c);
+    if (!std::isfinite(determinant) || determinant == 0.0) return {};
+    const FilmMatrix inverse{FilmVector{Range(d / determinant), Range(-b / determinant)},
+                             FilmVector{Range(-c / determinant), Range(a / determinant)}};
+    if (!(Abs(inverse[0][0] * inverse[1][1] - inverse[0][1] * inverse[1][0]).lo > 0.0)) return {};
+    const FilmVector value{anchor->latitude.Bounds() - target[0],
+                           anchor->azimuth.Bounds() - target[1]};
+    FilmVector fixed;
+    FilmMatrix departure;
+    for (unsigned axis = 0; axis < 2; ++axis) {
+        fixed[axis] =
+            Range(centre[axis]) - (inverse[axis][0] * value[0] + inverse[axis][1] * value[1]);
+        Range norm;
+        for (unsigned k = 0; k < 2; ++k) {
+            departure[axis][k] = Range(axis == k ? 1.0 : 0.0) -
+                                 (inverse[axis][0] * j[0][k] + inverse[axis][1] * j[1][k]);
+            norm = norm + Abs(departure[axis][k]);
+        }
+        if (!(norm.hi < 1.0)) return {};
+    }
+
+    const auto advance = [&](const FilmVector& domain) {
+        FilmVector next;
+        for (unsigned axis = 0; axis < 2; ++axis)
+            next[axis] = fixed[axis] + departure[axis][0] * (domain[0] - Range(centre[0])) +
+                         departure[axis][1] * (domain[1] - Range(centre[1]));
+        return next;
+    };
+    auto image = advance(box);
+    for (unsigned axis = 0; axis < 2; ++axis)
+        if (!image[axis].Finite() ||
+            !(box[axis].lo < image[axis].lo && image[axis].hi < box[axis].hi))
+            return {};
+
+    // The strict first inclusion establishes existence and uniqueness.
+    // Subsequent intersections use the same mean-value enclosure and cut
+    // the error radius before a physical ray may adopt the root.
+    for (unsigned i = 0; i < 8; ++i) {
+        const auto next = advance(image);
+        for (unsigned axis = 0; axis < 2; ++axis)
+            image[axis] = Range(std::max(image[axis].lo, next[axis].lo),
+                                std::min(image[axis].hi, next[axis].hi));
+        if (!std::ranges::all_of(image, &Range::Finite)) return {};
+    }
+    return image;
+}
+
 }  // namespace
 
 std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
@@ -695,6 +823,7 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
     std::optional<FilmVector> support;
     const auto disjoint = [](Range a, Range b) { return a.hi < b.lo || b.hi < a.lo; };
     PointDetectorCandidates candidates;
+    const AngularCatalogue::Entry* sole_source = nullptr;
     for (const auto& row : angular->Rows(north)) {
         if (row.entries.empty() || disjoint(latitude, row.latitude)) continue;
         if (!row.Query(azimuth, [&](const AngularCatalogue::Entry& entry) {
@@ -708,15 +837,27 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
                 IncludeFilm(support, *source);
                 if (candidates.count == candidates.indices.size()) return false;
                 candidates.indices[candidates.count++] = entry.source_index;
+                sole_source = &entry;
                 return true;
             }))
             return {};
     }
     std::ranges::sort(std::span(candidates.indices).first(candidates.count));
     if (support) {
-        const Range film_x = x.centre + x.first * (*support)[0];
-        const Range film_y = y.centre + y.second * (*support)[1];
-        candidates.source_hull = PointDetectorCell{{film_x.lo, film_y.lo}, {film_x.hi, film_y.hi}};
+        const FilmVector bounds{Range(cell.lower[0], cell.upper[0]),
+                                Range(cell.lower[1], cell.upper[1])};
+        auto film = MapFilmSupport(bounds, *support);
+        for (unsigned axis = 0; axis < 2; ++axis)
+            film[axis] = Range(std::max(film[axis].lo, bounds[axis].lo),
+                               std::min(film[axis].hi, bounds[axis].hi));
+        if (std::ranges::all_of(film, &Range::Finite)) {
+            candidates.source_hull = FilmCell(film);
+            if (candidates.count == 1) {
+                const auto root = ProveRegularImage(lens, camera, metric, launch, origin, bounds,
+                                                    film, *sky, *sole_source, cancelled);
+                if (root) candidates.unique_root = FilmCell(*root);
+            }
+        }
     }
     return candidates;
 }

@@ -238,6 +238,11 @@ using ScalarCellBound =
 using GroupedCellBound =
     std::function<std::optional<Rgb>(std::span<const PointDetectorCell>, std::size_t&)>;
 
+struct CertifiedImage {
+    std::uint32_t source;
+    PointDetectorCell root;
+};
+
 struct Estimate {
     Rgb rgb{};
     Rgb error{};
@@ -248,6 +253,7 @@ struct Estimate {
     bool bounded_omission = false;
     bool whole_sky_query = false;
     unsigned occupied_children = 0b1111;
+    std::optional<CertifiedImage> certificate;
 };
 
 std::optional<PointDetectorCell> EncloseFilmCell(const PointDetectorFootprint& footprint,
@@ -266,13 +272,34 @@ std::optional<PointDetectorCell> EncloseFilmCell(const PointDetectorFootprint& f
     return result;
 }
 
+std::optional<PointDetectorCell> EncloseDetectorRoot(const PointDetectorFootprint& footprint,
+                                                     const PointDetectorCell& root) {
+    using finite_tail::Range;
+    const auto& matrix = footprint.chart_from_standard;
+    const auto a = Range(matrix[0][0]), b = Range(matrix[0][1]);
+    const auto c = Range(matrix[1][0]), d = Range(matrix[1][1]);
+    const auto det = a * d - b * c;
+    if (!det.Finite() || !(finite_tail::Abs(det).lo > 0.0)) return {};
+    const auto x = Range(root.lower[0], root.upper[0]) - Range(footprint.centre[0]);
+    const auto y = Range(root.lower[1], root.upper[1]) - Range(footprint.centre[1]);
+    const double sign = det.lo > 0.0 ? 1.0 : -1.0;
+    const auto divisor = finite_tail::Abs(det);
+    const auto u = Range(sign) * (d * x - b * y) / divisor;
+    const auto v = Range(sign) * (a * y - c * x) / divisor;
+    if (!u.Finite() || !v.Finite()) return {};
+    return PointDetectorCell{{u.lo, v.lo}, {u.hi, v.hi}};
+}
+
 std::optional<PointDetectorCandidates> QueryTransformedSources(
     const PointDetectorFootprint& footprint, const PointDetectorCell& cell,
     const PointDetectorCandidateQuery& query, std::size_t& remaining) {
     const auto region = EncloseFilmCell(footprint, cell);
     if (!region) return {};
     auto sources = query(*region, remaining);
-    if (!sources || !sources->source_hull) return sources;
+    if (!sources) return sources;
+    if (sources->unique_root)
+        sources->unique_root = EncloseDetectorRoot(footprint, *sources->unique_root);
+    if (!sources->source_hull) return sources;
     const auto& hull = *sources->source_hull;
     const auto children = Cell{cell.lower, cell.upper, 0}.Children();
     // The shared chart is scaled, and an original Gaussian can be tilted.
@@ -759,7 +786,127 @@ class Detector {
         }
     }
 
-    Estimate Measure(const Cell& cell, bool possible_source = true) {
+    void AccumulateImage(const Cell& cell, std::uint32_t star, std::size_t image, Estimate& result,
+                         bool& unresolved) {
+        const auto& root = roots_[image];
+        const auto& point = probes_[root.probe].value;
+        const auto response = core::MakeRestrictedAffinePointResponse(
+            point.source_derivative, cell.lower, cell.upper, policy_.geometry_error);
+        if (!response) {
+            unresolved = true;
+            return;
+        }
+        const auto density = response->DensityAtOriginalRoot(root.z);
+        if (!density) Fail(PointDetectorFailure::Arithmetic);
+        if (*density == 0) return;
+        const auto& entry = catalogue_.Stars()[star];
+        const auto rgb = core::spectral::TransferPointSourceBand(
+            entry.temperature_K, point.camera_over_source_frequency,
+            static_cast<double>(entry.Intensity()) * brightness_, *density);
+        if (!rgb) Fail(PointDetectorFailure::Arithmetic);
+        const auto& previous = probes_[root.previous_probe];
+        const double correction = std::hypot(previous.z[0] - root.z[0], previous.z[1] - root.z[1]);
+        Rgb prior_rgb{};
+        if (correction > 0) {
+            const auto prior_response = core::MakeRestrictedAffinePointResponse(
+                previous.value.source_derivative, cell.lower, cell.upper, policy_.geometry_error);
+            if (!prior_response) {
+                unresolved = true;
+                return;
+            }
+            const auto prior_density = prior_response->DensityAtOriginalRoot(root.z);
+            if (!prior_density) Fail(PointDetectorFailure::Arithmetic);
+            const auto transferred = core::spectral::TransferPointSourceBand(
+                entry.temperature_K, previous.value.camera_over_source_frequency,
+                static_cast<double>(entry.Intensity()) * brightness_, *prior_density);
+            if (!transferred) Fail(PointDetectorFailure::Arithmetic);
+            for (int channel = 0; channel < 3; ++channel)
+                prior_rgb[channel] = (*transferred)[channel] * previous.value.transmission;
+        }
+        result.images.push_back(image);
+        for (int channel = 0; channel < 3; ++channel) {
+            const double contribution = (*rgb)[channel] * point.transmission;
+            result.rgb[channel] += contribution;
+            // Estimate root-location, local transfer and represented
+            // response errors separately from level differences.
+            const double smooth_error = correction > 0
+                                            ? 2 * std::abs(contribution - prior_rgb[channel]) *
+                                                  root.uncertainty / correction
+                                            : 0;
+            const double weight_error =
+                std::expm1(4 * root.uncertainty + .5 * root.uncertainty * root.uncertainty);
+            result.error[channel] +=
+                smooth_error +
+                contribution * (weight_error + response->query.arithmetic_area_bound +
+                                128 * std::numeric_limits<double>::epsilon());
+            if (!std::isfinite(result.rgb[channel]) || !std::isfinite(result.error[channel]))
+                Fail(PointDetectorFailure::Arithmetic);
+        }
+        return;
+    }
+
+    bool MeasureCertified(const Cell& cell, const CertifiedImage& certificate, Estimate& result) {
+        using finite_tail::Range;
+        bool disjoint = false, interior = true;
+        for (unsigned axis = 0; axis < 2; ++axis) {
+            const Range root(certificate.root.lower[axis], certificate.root.upper[axis]);
+            if (!root.Finite()) return false;
+            disjoint |= root.hi < cell.lower[axis] || cell.upper[axis] < root.lo;
+            interior &= cell.lower[axis] < root.lo && root.hi < cell.upper[axis];
+        }
+        if (disjoint) {
+            result.certified_dark = true;
+            return true;
+        }
+        // A root shared by child edges retains the ordinary ownership checks.
+        if (!interior || certificate.source >= catalogue_.Stars().size()) return false;
+        const auto enclosed_error = [&](const Coordinate& coordinate) {
+            const Range x =
+                Range(certificate.root.lower[0], certificate.root.upper[0]) - Range(coordinate[0]);
+            const Range y =
+                Range(certificate.root.lower[1], certificate.root.upper[1]) - Range(coordinate[1]);
+            const Range total = finite_tail::Square(x) + finite_tail::Square(y);
+            if (!total.Finite()) return std::numeric_limits<double>::infinity();
+            return finite_tail::Widen(0.0, std::sqrt(total.hi)).hi;
+        };
+        const auto consistent = [&](std::size_t image) {
+            const auto& cached = roots_[image];
+            return enclosed_error(cached.z) <= cached.uncertainty &&
+                   cached.uncertainty <= policy_.root_error;
+        };
+        auto image = ReusableImage(certificate.source, cell);
+        if (image && !consistent(*image)) return false;
+        if (!image) {
+            const Coordinate seed{
+                std::midpoint(certificate.root.lower[0], certificate.root.upper[0]),
+                std::midpoint(certificate.root.lower[1], certificate.root.upper[1])};
+            if (policy_.maximum_probes - statistics_.probes < 2 ||
+                enclosed_error(seed) >= policy_.root_error)
+                return false;
+            auto state = StartImageSearch(certificate.source, cell, Probe(seed), true);
+            const SearchWork work{statistics_, std::span(&state, 1)};
+            const auto corrected = AdvanceImageSearch(state, cell, 0.0);
+            if (!corrected || state.stage != ImageSearch::Stage::ValidationAnswer) return false;
+            state.answer = Probe(*corrected);
+            (void)AdvanceImageSearch(state, cell, 0.0);
+            if (!state.validated) return false;
+            state.uncertainty = std::max(state.uncertainty, enclosed_error(*corrected));
+            if (state.uncertainty > policy_.root_error) return false;
+            bool unresolved = false;
+            image = FinishImageSearch(state, unresolved);
+            if (!image || unresolved || !consistent(*image)) return false;
+        }
+        Estimate estimate;
+        bool unresolved = false;
+        AccumulateImage(cell, certificate.source, *image, estimate, unresolved);
+        if (unresolved) return false;
+        estimate.certificate = certificate;
+        result = std::move(estimate);
+        return true;
+    }
+
+    Estimate Measure(const Cell& cell, bool possible_source = true,
+                     const std::optional<CertifiedImage>& inherited = {}) {
         Estimate result;
         if (!cell.IntersectsSupport()) {
             result.certified_dark = true;
@@ -771,6 +918,7 @@ class Detector {
             result.certified_dark = true;
             return result;
         }
+        if (inherited && MeasureCertified(cell, *inherited, result)) return result;
         if (dark_cell_) {
             const bool certified = dark_cell_(cell.lower, cell.upper, 0);
             CheckCancellation();
@@ -797,6 +945,10 @@ class Detector {
             return result;
         }
         if (certified_sources) {
+            if (certified_sources->count == 1 && certified_sources->unique_root &&
+                MeasureCertified(
+                    cell, {certified_sources->indices[0], *certified_sources->unique_root}, result))
+                return result;
             result.occupied_children = certified_sources->occupied_children;
             if (result.occupied_children == 0) {
                 result.certified_dark = true;
@@ -938,63 +1090,7 @@ class Detector {
         const auto& n = anchor.value.direction;
         const double image_margin = 2 * residual_bound + policy_.root_error;
         const auto accumulate = [&](std::uint32_t star, std::optional<std::size_t> image) {
-            if (!image) return true;
-            const auto& root = roots_[*image];
-            const auto& point = probes_[root.probe].value;
-            const auto response = core::MakeRestrictedAffinePointResponse(
-                point.source_derivative, cell.lower, cell.upper, policy_.geometry_error);
-            if (!response) {
-                unresolved = true;
-                return true;
-            }
-            const auto density = response->DensityAtOriginalRoot(root.z);
-            if (!density) Fail(PointDetectorFailure::Arithmetic);
-            if (*density == 0) return true;
-            const auto& entry = catalogue_.Stars()[star];
-            const auto rgb = core::spectral::TransferPointSourceBand(
-                entry.temperature_K, point.camera_over_source_frequency,
-                static_cast<double>(entry.Intensity()) * brightness_, *density);
-            if (!rgb) Fail(PointDetectorFailure::Arithmetic);
-            const auto& previous = probes_[root.previous_probe];
-            const double correction =
-                std::hypot(previous.z[0] - root.z[0], previous.z[1] - root.z[1]);
-            Rgb prior_rgb{};
-            if (correction > 0) {
-                const auto prior_response = core::MakeRestrictedAffinePointResponse(
-                    previous.value.source_derivative, cell.lower, cell.upper,
-                    policy_.geometry_error);
-                if (!prior_response) {
-                    unresolved = true;
-                    return true;
-                }
-                const auto prior_density = prior_response->DensityAtOriginalRoot(root.z);
-                if (!prior_density) Fail(PointDetectorFailure::Arithmetic);
-                const auto transferred = core::spectral::TransferPointSourceBand(
-                    entry.temperature_K, previous.value.camera_over_source_frequency,
-                    static_cast<double>(entry.Intensity()) * brightness_, *prior_density);
-                if (!transferred) Fail(PointDetectorFailure::Arithmetic);
-                for (int channel = 0; channel < 3; ++channel)
-                    prior_rgb[channel] = (*transferred)[channel] * previous.value.transmission;
-            }
-            result.images.push_back(*image);
-            for (int channel = 0; channel < 3; ++channel) {
-                const double contribution = (*rgb)[channel] * point.transmission;
-                result.rgb[channel] += contribution;
-                // Estimate root-location, local transfer and represented
-                // response errors separately from level differences.
-                const double smooth_error = correction > 0
-                                                ? 2 * std::abs(contribution - prior_rgb[channel]) *
-                                                      root.uncertainty / correction
-                                                : 0;
-                const double weight_error =
-                    std::expm1(4 * root.uncertainty + .5 * root.uncertainty * root.uncertainty);
-                result.error[channel] +=
-                    smooth_error +
-                    contribution * (weight_error + response->query.arithmetic_area_bound +
-                                    128 * std::numeric_limits<double>::epsilon());
-                if (!std::isfinite(result.rgb[channel]) || !std::isfinite(result.error[channel]))
-                    Fail(PointDetectorFailure::Arithmetic);
-            }
+            if (image) AccumulateImage(cell, star, *image, result, unresolved);
             return true;
         };
         std::array<std::uint32_t, kPointDetectorProbeBatchSize> pending{};
@@ -1217,7 +1313,8 @@ class Detector {
         const auto children = cell.Children();
         std::array<Estimate, 4> estimates;
         for (unsigned i = 0; i < children.size(); ++i)
-            estimates[i] = Measure(children[i], (coarse.occupied_children & (1U << i)) != 0);
+            estimates[i] = Measure(children[i], (coarse.occupied_children & (1U << i)) != 0,
+                                   coarse.certificate);
         auto fine = Sum(estimates);
         if (fine.certified_dark) return fine;
         if (cell.depth >= policy_.minimum_depth &&
@@ -1233,8 +1330,9 @@ class Detector {
                 const auto grandchildren = children[i].Children();
                 std::array<Estimate, 4> leaves;
                 for (unsigned j = 0; j < grandchildren.size(); ++j)
-                    leaves[j] = Measure(grandchildren[j],
-                                        (estimates[i].occupied_children & (1U << j)) != 0);
+                    leaves[j] =
+                        Measure(grandchildren[j], (estimates[i].occupied_children & (1U << j)) != 0,
+                                estimates[i].certificate);
                 validation[i] = Sum(leaves);
             }
             auto checked = Sum(validation);

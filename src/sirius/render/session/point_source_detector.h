@@ -119,6 +119,8 @@ struct PointDetectorCandidates {
     // wrappers test it against outward transforms of their actual children.
     std::optional<PointDetectorCell> source_hull;
     unsigned occupied_children = 0b1111;
+    // Present for a complete single source with one regular image.
+    std::optional<PointDetectorCell> unique_root;
 };
 
 // Return every possible source in the continuous film rectangle, including

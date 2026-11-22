@@ -1,0 +1,158 @@
+#pragma once
+
+#include "sirius/core/kerr_detector/finite_forward.h"
+
+namespace sirius::core::relativity::finite_tail_detail {
+
+using FilmRadialState = core::relativity::kerr_infinity_detail::DetectorRadialBounds<FilmJet>;
+using FilmPhase = std::array<FilmJet, 2>;
+
+inline std::optional<FilmPhase> EncloseForwardRadialDerivative(double mass, double spin,
+                                                               const StationaryChart& chart,
+                                                               const FilmJet& momentum,
+                                                               const FilmJet& carter) {
+    using namespace core::relativity::kerr_infinity_detail;
+    const auto coefficients =
+        RadialCoefficients(mass, spin, FilmJet(-1.0), FilmJet(0.0) - momentum, carter);
+    std::array<Range, 5> values;
+    std::ranges::transform(coefficients, values.begin(), [](const FilmJet& x) { return x.value; });
+    const double start = chart.inverse_start.hi;
+    const double inside = std::midpoint(chart.coordinate[0].lo, chart.coordinate[0].hi);
+    if (!(start < inside && EvaluateRadial(values, Range(start)).lo > 0.0 &&
+          EvaluateRadial(values, Range(inside)).hi < 0.0))
+        return std::nullopt;
+    const auto edge = [&](bool lower) {
+        double left = start, right = inside;
+        for (unsigned i = 0; i < 40; ++i) {
+            const double middle = std::midpoint(left, right);
+            const auto sign = EvaluateRadial(values, Range(middle));
+            if (lower ? sign.lo > 0.0 : !(sign.hi < 0.0))
+                left = middle;
+            else
+                right = middle;
+        }
+        return lower ? left : right;
+    };
+    const Range bracket(edge(true), edge(false));
+    if (!(bracket.Finite() && start < bracket.lo)) return std::nullopt;
+    const auto deflated = DeflateRadialTurn(values, bracket);
+    unsigned positivity_panels = 24;
+    if (!ProvePositiveRadialPotential({deflated[0], deflated[1], deflated[2], deflated[3], {}},
+                                      Range(0.0, bracket.hi), positivity_panels))
+        return std::nullopt;
+    const auto slope = EvaluateRadial(deflated, bracket);
+    if (!(slope.lo > 0.0)) return std::nullopt;
+    const auto numerator = EvaluateRadial(coefficients, FilmJet(bracket));
+    // H(u_turn)=0 and H'(u_turn)=-G(u_turn).
+    const FilmJet turn{bracket, {numerator.derivative[0] / slope, numerator.derivative[1] / slope}};
+    const auto factor = DeflateRadialTurn(coefficients, turn);
+    FilmPhase result;
+    const FilmJet two_mass(Range(2.0) * Range(mass)), a2(Square(Range(spin)));
+    const auto drag_linear = (FilmJet{} - two_mass) * FilmJet(spin);
+    // Composite interval quadrature of the regularized radial integrands.
+    // Differentiate the normalized leg length as well as the potential.
+    constexpr unsigned panels = 128;
+    const FilmJet stride(1.0 / panels);
+    for (const auto& limit : {sqrt(turn - FilmJet(chart.inverse_start)), sqrt(turn)}) {
+        for (unsigned i = 0; i < panels; ++i) {
+            const auto q = limit * FilmJet(Range(double(i) / panels, double(i + 1) / panels));
+            const auto u = turn - Square(q), u2 = Square(u);
+            const auto h = EvaluateRadial(factor, u);
+            const auto time = FilmJet(2.0) * limit / sqrt(h);
+            const auto drag =
+                (drag_linear * u + momentum * a2 * u2) / (FilmJet(1.0) - two_mass * u + a2 * u2);
+            result[0] = result[0] + stride * time;
+            result[1] = result[1] + stride * time * drag;
+        }
+    }
+    return result;
+}
+
+inline std::optional<FilmMatrix> EncloseForwardDerivative(double mass, double spin,
+                                                          const FilmRadialState& state,
+                                                          const AffineSkyWindow& enclosure) {
+    const auto chart = MakeStationaryChart(state, spin);
+    if (!chart || !(chart->initial_mu.lo > 0.0) ||
+        !(chart->mu_rate.hi < 0.0 || chart->mu_rate.lo > 0.0) ||
+        !(chart->lambda.hi < 0.0 || chart->lambda.lo > 0.0))
+        return {};
+    const bool positive_lambda = chart->lambda.lo > 0.0;
+    const auto lambda = (FilmJet{} - state.angular) / (FilmJet{} - state.energy);
+    const auto carter = state.carter / Square(state.energy);
+    const auto eta = carter - Square(lambda - FilmJet(spin));
+    const auto radial = EncloseForwardRadialDerivative(mass, spin, *chart, lambda, carter);
+    if (!radial) return {};
+    const FilmJet a2(Square(Range(spin)));
+    const auto b = FilmJet(2.0) * a2 - carter - FilmJet(2.0) * FilmJet(spin) * lambda;
+    const auto omega2 = (sqrt(Square(b) + FilmJet(4.0) * a2 * eta) - b) * FilmJet(.5);
+    const auto amplitude2 = FilmJet(1.0) - Square(lambda) / (omega2 + a2);
+    const auto amplitude = sqrt(amplitude2);
+    const auto modulation = a2 * amplitude2;
+    if (!amplitude.value.Finite() || !(amplitude2.value.hi < 1.0)) return {};
+    const auto angular = positive_lambda ? lambda : FilmJet{} - lambda;
+
+    const auto density = [&](Range argument) {
+        const FilmJet sine2(PolarSineSquared(argument));
+        const auto time = FilmJet(1.0) / sqrt(omega2 + modulation * sine2);
+        return FilmPhase{time, time * angular / (FilmJet(1.0) - amplitude2 * sine2)};
+    };
+    const auto integrate = [&](Range angle) {
+        // Integrate the parameter derivative with a fixed endpoint. The
+        // endpoint derivative is added separately via the local density.
+        FilmPhase result;
+        constexpr unsigned count = 128;
+        const FilmJet stride(angle / Range(count));
+        for (unsigned i = 0; i < count; ++i) {
+            const auto position = angle * Range(double(i) / count, double(i + 1) / count);
+            const auto sample = density(position);
+            for (unsigned j = 0; j < result.size(); ++j) result[j] = result[j] + stride * sample[j];
+        }
+        return result;
+    };
+
+    const auto ratio = state.mu / amplitude;
+    const Range initial = AsinBounds(ratio.value);
+    const Range quarter = kPiBounds * Range(.5);
+    const Range endpoint = AsinBounds(Abs(enclosure.latitude.Bounds()) / amplitude.value);
+    if (!initial.Finite() || !endpoint.Finite()) return {};
+    const auto initial_partial = integrate(initial), quarter_partial = integrate(quarter);
+    const auto final_fixed = integrate(endpoint);
+    const auto initial_density = density(initial), endpoint_density = density(endpoint);
+    const auto start_angle_divisor = sqrt(Range(1.0) - Square(ratio.value));
+    const auto polar_delta = [&](unsigned component, unsigned axis) {
+        const auto from_start =
+            initial_partial[component].derivative[axis] +
+            initial_density[component].value * ratio.derivative[axis] / start_angle_divisor;
+        return chart->mu_rate.lo > 0.0
+                   ? from_start
+                   : Range(2.0) * quarter_partial[component].derivative[axis] - from_start;
+    };
+
+    const auto k = enclosure.quarter;
+    const bool increasing = k % 2 == 0, north = k % 4 < 2;
+    FilmMatrix derivative;
+    for (unsigned axis = 0; axis < 2; ++axis) {
+        const auto elapsed = polar_delta(0, axis) + (*radial)[0].derivative[axis];
+        const auto endpoint_time =
+            increasing ? elapsed - Range(k) * quarter_partial[0].derivative[axis]
+                       : Range(k + 1) * quarter_partial[0].derivative[axis] - elapsed;
+        const auto endpoint_angle =
+            (endpoint_time - final_fixed[0].derivative[axis]) / endpoint_density[0].value;
+        const auto end_azimuth =
+            final_fixed[1].derivative[axis] + endpoint_angle * endpoint_density[1].value;
+        const auto polar_azimuth =
+            (increasing ? Range(k) * quarter_partial[1].derivative[axis] + end_azimuth
+                        : Range(k + 1) * quarter_partial[1].derivative[axis] - end_azimuth) -
+            polar_delta(1, axis);
+        const auto cos_endpoint = Range(CosPoint(endpoint.hi).lo, CosPoint(endpoint.lo).hi);
+        const auto latitude = amplitude.derivative[axis] * SineLobe(endpoint) +
+                              amplitude.value * cos_endpoint * endpoint_angle;
+        derivative[0][axis] = north ? latitude : Range{} - latitude;
+        derivative[1][axis] = (*radial)[1].derivative[axis] +
+                              (positive_lambda ? Range{} - polar_azimuth : polar_azimuth);
+        if (!derivative[0][axis].Finite() || !derivative[1][axis].Finite()) return {};
+    }
+    return derivative;
+}
+
+}  // namespace sirius::core::relativity::finite_tail_detail
