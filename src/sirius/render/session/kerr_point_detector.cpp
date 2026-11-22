@@ -619,6 +619,17 @@ struct SourceProjection {
                 {a * first.first + b * second.first, a * first.second + b * second.second}};
     }
 
+    // Solve the projected sky bound for unwrapped longitude across
+    // the full film rectangle and the catalogue row's latitude band.
+    Range LongitudeReach(Range source_mu) const {
+        const Range unit(-1.0, 1.0);
+        const Range reachable = offset + coefficient[0] * unit + coefficient[1] * unit;
+        const Range delta = reachable - latitude * source_mu;
+        if (azimuth.lo > 0.0) return delta / azimuth;
+        if (azimuth.hi < 0.0) return (Range{} - delta) / (Range{} - azimuth);
+        return InvalidRange();
+    }
+
     bool Constrain(Range source_mu, Range source_phi, unsigned axis, FilmVector& film) const {
         const Range target = latitude * source_mu + azimuth * source_phi;
         const Range fixed = offset + coefficient[1 - axis] * film[1 - axis];
@@ -902,11 +913,27 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
         if (!sky->crosses_quarter) return north == hemisphere;
         return hemisphere ? signed_latitude.hi >= 0.0 : signed_latitude.lo <= 0.0;
     };
+    const auto row_window = [&](const AngularCatalogue::Row& row,
+                                bool hemisphere) -> std::optional<Range> {
+        if (row.entries.empty() || disjoint(latitude, row.latitude)) return {};
+        Range window = azimuth;
+        const Range band(std::max(latitude.lo, row.latitude.lo),
+                         std::min(latitude.hi, row.latitude.hi));
+        const Range signed_band = hemisphere ? band : Range{} - band;
+        for (const auto& direction : projection) {
+            const Range reachable = direction.LongitudeReach(signed_band);
+            if (!reachable.Finite()) continue;
+            if (disjoint(window, reachable)) return {};
+            window = Range(std::max(window.lo, reachable.lo), std::min(window.hi, reachable.hi));
+        }
+        return window;
+    };
     const auto search = [&](bool hemisphere) {
         if (!hemisphere_reachable(hemisphere)) return true;
         for (const auto& row : angular->Rows(hemisphere)) {
-            if (row.entries.empty() || disjoint(latitude, row.latitude)) continue;
-            if (!row.Query(azimuth, [&](const AngularCatalogue::Entry& entry) {
+            const auto window = row_window(row, hemisphere);
+            if (!window) continue;
+            if (!row.Query(*window, [&](const AngularCatalogue::Entry& entry) {
                     return debit() && offer(entry.source_index,
                                             {hemisphere ? entry.latitude : Range{} - entry.latitude,
                                              entry.azimuth});
@@ -922,8 +949,9 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
         for (const bool hemisphere : {north, !north}) {
             if (!hemisphere_reachable(hemisphere)) continue;
             for (const auto& row : angular->Rows(hemisphere)) {
-                if (row.entries.empty() || disjoint(latitude, row.latitude)) continue;
-                const auto size = row.Count(azimuth);
+                const auto window = row_window(row, hemisphere);
+                if (!window) continue;
+                const auto size = row.Count(*window);
                 if (!size || *size > containing_sources.size() - count) return {};
                 count += *size;
             }
