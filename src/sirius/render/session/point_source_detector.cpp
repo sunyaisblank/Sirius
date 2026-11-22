@@ -1812,25 +1812,32 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                 // The four closed rectangles cover the outward film box.
                 // Complete image lists here need no deeper physical stencil.
                 CertifiedImages complete;
-                for (const auto& child : Cell{film->lower, film->upper, 0}.Children()) {
+                const auto collect = [&](auto&& self, const Cell& child) -> bool {
                     const auto sources = candidate_query({child.lower, child.upper}, remaining);
-                    if (!sources) return {};
-                    if (sources->count == 0) continue;
-                    if (!sources->regular_roots ||
-                        sources->count > complete.images.size() - complete.count)
-                        return {};
+                    if (sources && sources->count == 0) return true;
+                    if (!sources || !sources->regular_roots) {
+                        if (child.depth >= 2 || remaining == 0) return false;
+                        return std::ranges::all_of(
+                            child.Children(), [&](const Cell& finer) { return self(self, finer); });
+                    }
+                    if (sources->count > complete.images.size() - complete.count) return false;
                     for (std::size_t i = 0; i < sources->count; ++i) {
                         const auto source = sources->indices[i];
                         if (std::ranges::any_of(complete.Values(), [&](const auto& image) {
                                 return image.source == source;
                             }))
-                            return {};
+                            return false;
                         const auto root =
                             EncloseDetectorRoot(discovery_chart, (*sources->regular_roots)[i]);
-                        if (!root) return {};
+                        if (!root) return false;
                         complete.images[complete.count++] = {source, *root};
                     }
-                }
+                    return true;
+                };
+                if (!std::ranges::all_of(
+                        Cell{film->lower, film->upper, 0}.Children(),
+                        [&](const Cell& child) { return collect(collect, child); }))
+                    return {};
                 return complete;
             };
         const auto support =

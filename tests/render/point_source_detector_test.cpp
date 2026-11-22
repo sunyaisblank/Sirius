@@ -898,7 +898,7 @@ TEST(PointSourceDetector, AdjacentFourByFourBeamsShareOneImageDiscovery) {
         const PointDetectorCandidateQuery finer_query = [&](const PointDetectorCell& cell,
                                                             std::size_t& remaining) {
             auto sources = query(cell, remaining);
-            if (sources && cell.upper[0] - cell.lower[0] > 1.3) sources->regular_roots.reset();
+            if (sources && cell.upper[0] - cell.lower[0] > .7) sources->regular_roots.reset();
             return sources;
         };
         const auto terminal =
