@@ -840,9 +840,10 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
     const auto y = PupilAffine::Coordinate(Range(cell.lower[1], cell.upper[1]), false);
     const auto state = EvaluateFilmLaunch(lens, camera, metric, launch, origin, {}, x, y);
     if (!state) return {};
-    const auto sky = EncloseAffineFilmMap(mass, spin, *state, cancelled);
+    const bool terminal = mode == PointDetectorQueryMode::Terminal;
+    const auto sky = EncloseAffineFilmMap(mass, spin, *state, cancelled, terminal);
     if (!sky) {
-        if (mode != PointDetectorQueryMode::Terminal || (cancelled && cancelled())) return {};
+        if (!terminal || (cancelled && cancelled())) return {};
         // A closed film box can cross a polar turn. The regular chart
         // needs one quarter, so prove emptiness over the full flight.
         const auto chart = EvaluateFilmChart(
@@ -868,7 +869,7 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
         const AngularCatalogue::Entry* entry;
         FilmVector film;
     };
-    std::array<SourceSupport, kPointDetectorRegularImageCapacity> proofs{};
+    std::array<SourceSupport, kPointDetectorProbeBatchSize> proofs{};
     for (const auto& row : angular->Rows(north)) {
         if (row.entries.empty() || disjoint(latitude, row.latitude)) continue;
         if (!row.Query(azimuth, [&](const AngularCatalogue::Entry& entry) {
@@ -881,7 +882,7 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
                 if (!source) return true;
                 IncludeFilm(support, *source);
                 if (candidates.count == candidates.indices.size()) return false;
-                if (candidates.count < proofs.size()) proofs[candidates.count] = {&entry, *source};
+                proofs[candidates.count] = {&entry, *source};
                 candidates.indices[candidates.count++] = entry.source_index;
                 return true;
             }))
@@ -901,39 +902,57 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
         const auto film = clip(*support);
         if (std::ranges::all_of(film, &Range::Finite)) {
             candidates.source_hull = FilmCell(film);
-            if (candidates.count > proofs.size()) return candidates;
+            if (!terminal && candidates.count > kPointDetectorRegularImageCapacity)
+                return candidates;
             auto sources = std::span(proofs).first(candidates.count);
             std::ranges::sort(sources, {},
                               [](const auto& source) { return source.entry->source_index; });
             PointDetectorCandidates certified;
             auto& roots = certified.regular_roots.emplace();
             std::optional<FilmVector> enclosed_support;
+            auto retained = candidates.indices;
+            std::size_t retained_count = 0;
             for (std::size_t i = 0; i < sources.size(); ++i) {
                 const auto& source = sources[i];
+                if (terminal && cancelled && cancelled()) return {};
                 auto image = ProveRegularImage(lens, camera, metric, launch, origin, bounds,
                                                clip(source.film), *sky, *source.entry, cancelled);
-                if (!image.empty && !image.root && mode == PointDetectorQueryMode::Terminal)
+                if (!image.empty && !image.root && terminal)
                     image =
                         ProveRegularImage(lens, camera, metric, launch, origin, bounds,
                                           clip(source.film), *sky, *source.entry, cancelled, true);
                 if (image.empty) continue;
+                retained[retained_count++] = source.entry->source_index;
                 if (!image.root) {
+                    if (terminal) continue;
                     // Proven exclusions remain valid when a later source
                     // needs the ordinary sampling path.
-                    candidates.count = certified.count;
-                    std::copy_n(certified.indices.begin(), certified.count,
-                                candidates.indices.begin());
-                    for (const auto& unresolved : sources.subspan(i))
-                        candidates.indices[candidates.count++] = unresolved.entry->source_index;
+                    for (const auto& unresolved : sources.subspan(i + 1))
+                        retained[retained_count++] = unresolved.entry->source_index;
+                    candidates.indices = retained;
+                    candidates.count = retained_count;
                     return candidates;
                 }
-                for (const auto& prior : std::span(roots).first(certified.count))
-                    if (!disjoint((*image.root)[0], Range(prior.lower[0], prior.upper[0])) &&
-                        !disjoint((*image.root)[1], Range(prior.lower[1], prior.upper[1])))
-                        return candidates;
+                // Screen every terminal candidate even when the complete
+                // image list will not fit or its ownership is inconclusive.
+                const bool overlap = std::ranges::any_of(
+                    std::span(roots).first(certified.count), [&](const auto& prior) {
+                        return !disjoint((*image.root)[0], Range(prior.lower[0], prior.upper[0])) &&
+                               !disjoint((*image.root)[1], Range(prior.lower[1], prior.upper[1]));
+                    });
+                if (certified.count == roots.size() || overlap) {
+                    if (terminal) continue;
+                    return candidates;
+                }
                 IncludeFilm(enclosed_support, *image.root);
                 roots[certified.count] = FilmCell(*image.root);
                 certified.indices[certified.count++] = source.entry->source_index;
+            }
+            if (terminal && cancelled && cancelled()) return {};
+            if (retained_count != certified.count) {
+                candidates.indices = retained;
+                candidates.count = retained_count;
+                return candidates;
             }
             if (!enclosed_support) return PointDetectorCandidates{};
             certified.source_hull = candidates.count == 1
