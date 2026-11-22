@@ -1590,6 +1590,12 @@ class Detector {
                 std::max(fine.error[channel], std::abs(fine.rgb[channel] - coarse.rgb[channel]));
         return WithinCellAllowance(cell, fine);
     }
+    bool AcceptCertifiedCell(const Cell& cell, const Estimate& estimate) const {
+        // A complete image list with verified physical response and error
+        // can close its region at the required sampling depth.
+        return terminal_proof_ && estimate.certificates && cell.depth >= policy_.minimum_depth &&
+               WithinCellAllowance(cell, estimate);
+    }
     template <class Bound>
     auto QueryCatalogueBound(const Bound& bound_cell)
         -> decltype(bound_cell(std::declval<std::size_t&>())) {
@@ -1664,6 +1670,7 @@ class Detector {
 
     Estimate Refine(const Cell& cell, const Estimate& coarse) {
         if (coarse.certified_dark || !cell.IntersectsSupport()) return coarse;
+        if (AcceptCertifiedCell(cell, coarse)) return coarse;
         const bool terminal = cell.depth >= policy_.maximum_depth;
         if (terminal && dark_cell_ && coarse.has_hidden_probe) {
             // Refine the enclosure, without requesting a deeper detector
@@ -1677,7 +1684,6 @@ class Detector {
             }
         }
         if (terminal && terminal_proof_) {
-            if (coarse.certificates && WithinCellAllowance(cell, coarse)) return coarse;
             if (!coarse.terminal_proof_attempted)
                 if (auto result = TryTerminalProof(cell, coarse.containing_sources))
                     return std::move(*result);
@@ -1706,7 +1712,7 @@ class Detector {
             cell.depth + 2 <= policy_.maximum_depth && Agrees(cell, coarse, fine)) {
             std::array<Estimate, 4> validation;
             for (unsigned i = 0; i < children.size(); ++i) {
-                if (estimates[i].certified_dark) {
+                if (estimates[i].certified_dark || AcceptCertifiedCell(children[i], estimates[i])) {
                     validation[i] = estimates[i];
                     continue;
                 }
