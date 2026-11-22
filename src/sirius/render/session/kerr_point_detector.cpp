@@ -843,9 +843,13 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
     const auto state = EvaluateFilmLaunch(lens, camera, metric, launch, origin, {}, x, y);
     if (!state) return {};
     const bool terminal = mode == PointDetectorQueryMode::Terminal;
-    const auto sky =
-        EncloseAffineFilmMap(mass, spin, *state, cancelled,
-                             terminal ? FilmMapMode::CoverAdjacentQuarter : FilmMapMode::Fast);
+    // Use tighter discovery enclosures once the visit ledger is low.
+    // They can avoid broader nearest-source searches late in a tile.
+    const auto sky = EncloseAffineFilmMap(
+        mass, spin, *state, cancelled,
+        (terminal || remaining < PointDetectorPolicy{}.maximum_candidate_visits / 4)
+            ? FilmMapMode::CoverAdjacentQuarter
+            : FilmMapMode::Fast);
     if (!sky) {
         if (!terminal || (cancelled && cancelled())) return {};
         // A closed film box can cross a polar turn. The regular chart
