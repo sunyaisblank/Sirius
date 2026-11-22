@@ -1809,16 +1809,27 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                 });
                 if (all_zero) return CertifiedImages{};
                 if (!candidate_query) return {};
-                // The four closed rectangles cover the outward film box.
+                // A bounded binary cover refines only the inconclusive boxes.
                 // Complete image lists here need no deeper physical stencil.
+                constexpr unsigned maximum_proof_depth = 8;
+                std::size_t queries_remaining = 64;
                 CertifiedImages complete;
                 const auto collect = [&](auto&& self, const Cell& child) -> bool {
+                    if (queries_remaining == 0) return false;
+                    --queries_remaining;
                     const auto sources = candidate_query({child.lower, child.upper}, remaining);
                     if (sources && sources->count == 0) return true;
                     if (!sources || !sources->regular_roots) {
-                        if (child.depth >= 2 || remaining == 0) return false;
-                        return std::ranges::all_of(
-                            child.Children(), [&](const Cell& finer) { return self(self, finer); });
+                        if (child.depth >= maximum_proof_depth || remaining == 0) return false;
+                        const unsigned axis = child.upper[1] - child.lower[1] > child.Width();
+                        const double cut = std::midpoint(child.lower[axis], child.upper[axis]);
+                        if (!(child.lower[axis] < cut && cut < child.upper[axis])) return false;
+                        Cell first = child, second = child;
+                        ++first.depth;
+                        ++second.depth;
+                        first.upper[axis] = cut;
+                        second.lower[axis] = cut;
+                        return self(self, first) && self(self, second);
                     }
                     if (sources->count > complete.images.size() - complete.count) return false;
                     for (std::size_t i = 0; i < sources->count; ++i) {
@@ -1834,10 +1845,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                     }
                     return true;
                 };
-                if (!std::ranges::all_of(
-                        Cell{film->lower, film->upper, 0}.Children(),
-                        [&](const Cell& child) { return collect(collect, child); }))
-                    return {};
+                if (!collect(collect, {film->lower, film->upper, 0})) return {};
                 return complete;
             };
         const auto support =
