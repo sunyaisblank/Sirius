@@ -955,6 +955,8 @@ class Detector {
         };
         std::array<std::uint32_t, kPointDetectorProbeBatchSize> pending{};
         std::size_t pending_count = 0;
+        const bool refine_dense_cell =
+            minimum_invisible_depth_ != 0 && dark_cell_ && cell.depth + 2 <= policy_.maximum_depth;
         const auto flush = [&] {
             std::size_t completed = 0;
             while (completed < pending_count) {
@@ -1016,8 +1018,18 @@ class Detector {
                 if (!sample_batch_)
                     return accumulate(star,
                                       FindImage(star, cell, *seed, true, image_margin, unresolved));
+                if (refine_dense_cell && pending_count == pending.size()) {
+                    // A shared cell with more candidates than one probe
+                    // cohort can contain many images from a broad query.
+                    // Discover them in the smaller children before spending
+                    // root probes on this envelope. No partial estimate
+                    // enters convergence.
+                    pending_count = 0;
+                    result.regular = false;
+                    return false;
+                }
                 pending[pending_count++] = star;
-                if (pending_count == pending.size()) flush();
+                if (!refine_dense_cell && pending_count == pending.size()) flush();
                 return true;
             });
         flush();
