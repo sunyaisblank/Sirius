@@ -783,60 +783,96 @@ RegularImageProof ProveRegularImage(
         if (!box[axis].Finite() || box[axis].lo >= box[axis].hi) return {};
     }
     const auto* source = use_source_phase ? &target : nullptr;
-    const auto enclosed = patch(box, source);
     const auto anchor = patch({Range(centre[0]), Range(centre[1])}, source);
-    if (!enclosed || !anchor || enclosed->quarter != outer_sky.quarter ||
-        anchor->quarter != outer_sky.quarter)
-        return {};
-    const FilmJet x(box[0], {Range(1.0), Range{}}), y(box[1], {Range{}, Range(1.0)});
-    const auto state = EvaluateFilmLaunch(lens, camera, metric, launch, origin, {}, x, y);
-    if (!state) return {};
-    const auto matrix = EncloseForwardDerivative(metric.M, metric.a, *state, *enclosed);
-    if (!matrix) return {};
-    auto contraction = ProveForwardImageChart(*matrix);
-    // A narrow source patch can still have a wide derivative enclosure from
-    // quadrature. Refine its analytic intervals once without moving the pupil
-    // or adding physical sampling depth.
-    if (!contraction && std::max(extent(support[0]), extent(support[1])) <= 0x1p-19) {
-        const auto refined = EncloseForwardDerivative(metric.M, metric.a, *state, *enclosed, 512);
-        if (refined) contraction = ProveForwardImageChart(*refined);
-    }
-    if (!contraction) return {};
-    const auto& [inverse, departure, _] = *contraction;
-    if (!(Abs(inverse[0][0] * inverse[1][1] - inverse[0][1] * inverse[1][0]).lo > 0.0)) return {};
+    if (!anchor || anchor->quarter != outer_sky.quarter) return {};
     FilmVector value{anchor->coordinates[0].Bounds(), anchor->coordinates[1].Bounds()};
     if (!use_source_phase)
         for (unsigned axis = 0; axis < 2; ++axis) value[axis] = value[axis] - target[axis];
-    FilmVector fixed;
-    for (unsigned axis = 0; axis < 2; ++axis) {
-        fixed[axis] =
-            Range(centre[axis]) - (inverse[axis][0] * value[0] + inverse[axis][1] * value[1]);
-    }
 
-    const auto advance = [&](const FilmVector& domain) {
-        FilmVector next;
-        for (unsigned axis = 0; axis < 2; ++axis)
-            next[axis] = fixed[axis] + departure[axis][0] * (domain[0] - Range(centre[0])) +
-                         departure[axis][1] * (domain[1] - Range(centre[1]));
-        return next;
+    const auto bound_chart = [&](const FilmVector& domain) -> std::optional<ChartProof> {
+        const auto enclosed = patch(domain, source);
+        if (!enclosed || enclosed->quarter != outer_sky.quarter) return {};
+        const FilmJet x(domain[0], {Range(1.0), Range{}}), y(domain[1], {Range{}, Range(1.0)});
+        const auto state = EvaluateFilmLaunch(lens, camera, metric, launch, origin, {}, x, y);
+        if (!state) return {};
+        const auto matrix = EncloseForwardDerivative(metric.M, metric.a, *state, *enclosed);
+        if (!matrix) return {};
+        if (auto chart = ProveForwardImageChart(*matrix)) return chart;
+        // Refine a narrow source's derivative enclosure without adding film samples.
+        if (std::max(extent(support[0]), extent(support[1])) > 0x1p-19) return {};
+        const auto refined = EncloseForwardDerivative(metric.M, metric.a, *state, *enclosed, 512);
+        return refined ? ProveForwardImageChart(*refined) : std::nullopt;
     };
-    auto image = advance(box);
-    for (unsigned axis = 0; axis < 2; ++axis)
-        if (!image[axis].Finite() ||
-            !(box[axis].lo < image[axis].lo && image[axis].hi < box[axis].hi))
-            return {};
 
-    // The strict first inclusion establishes existence and uniqueness.
-    // Subsequent intersections use the same mean-value enclosure and cut
-    // the error radius before a physical ray may adopt the root.
-    for (unsigned i = 0; i < 8; ++i) {
-        const auto next = advance(image);
-        for (unsigned axis = 0; axis < 2; ++axis)
-            image[axis] = Range(std::max(image[axis].lo, next[axis].lo),
-                                std::min(image[axis].hi, next[axis].hi));
+    const auto enlarged_box = [&](const FilmVector& correction,
+                                  const FilmMatrix& departure) -> std::optional<FilmVector> {
+        const Range a = Range(1.0) - Range(Magnitude(departure[0][0]));
+        const Range b(Magnitude(departure[0][1]));
+        const Range c(Magnitude(departure[1][0]));
+        const Range d = Range(1.0) - Range(Magnitude(departure[1][1]));
+        const Range determinant = a * d - b * c;
+        if (!(determinant.lo > 0.0)) return {};
+        const Range x(Magnitude(correction[0])), y(Magnitude(correction[1]));
+        // Solve r >= |C F(centre)| + |I - C J| r for a proposed box.
+        // The derivative will be enclosed again over the resulting box.
+        const FilmVector radius{Range(1.125) * (d * x + b * y) / determinant,
+                                Range(1.125) * (a * y + c * x) / determinant};
+        if (!std::ranges::all_of(radius, &Range::Finite)) return {};
+        FilmVector result;
+        bool expanded = false;
+        for (unsigned axis = 0; axis < 2; ++axis) {
+            const auto symmetric = Range(centre[axis]) + Range(-radius[axis].hi, radius[axis].hi);
+            result[axis] = Range(std::max(outer[axis].lo, std::min(box[axis].lo, symmetric.lo)),
+                                 std::min(outer[axis].hi, std::max(box[axis].hi, symmetric.hi)));
+            expanded |= result[axis].lo < box[axis].lo || box[axis].hi < result[axis].hi;
+        }
+        return expanded ? std::optional(result) : std::nullopt;
+    };
+
+    constexpr unsigned maximum_expansions = 2;
+    for (unsigned i = 0; i <= maximum_expansions; ++i) {
+        const auto contraction = bound_chart(box);
+        if (!contraction) return {};
+        const auto& [inverse, departure, _] = *contraction;
+        if (!(Abs(inverse[0][0] * inverse[1][1] - inverse[0][1] * inverse[1][0]).lo > 0.0))
+            return {};
+        FilmVector correction, fixed;
+        for (unsigned axis = 0; axis < 2; ++axis) {
+            correction[axis] = inverse[axis][0] * value[0] + inverse[axis][1] * value[1];
+            fixed[axis] = Range(centre[axis]) - correction[axis];
+        }
+        const auto advance = [&](const FilmVector& domain) {
+            FilmVector next;
+            for (unsigned axis = 0; axis < 2; ++axis)
+                next[axis] = fixed[axis] + departure[axis][0] * (domain[0] - Range(centre[0])) +
+                             departure[axis][1] * (domain[1] - Range(centre[1]));
+            return next;
+        };
+
+        auto image = advance(box);
         if (!std::ranges::all_of(image, &Range::Finite)) return {};
+        const bool included = box[0].lo < image[0].lo && image[0].hi < box[0].hi &&
+                              box[1].lo < image[1].lo && image[1].hi < box[1].hi;
+        if (!included) {
+            if (!use_source_phase || i == maximum_expansions) return {};
+            const auto proposal = enlarged_box(correction, departure);
+            if (!proposal) return {};
+            box = *proposal;
+            continue;
+        }
+
+        // Strict inclusion establishes existence and uniqueness. Intersect
+        // successive images to cut the uncertainty of the physical root.
+        for (unsigned refinement = 0; refinement < 8; ++refinement) {
+            const auto next = advance(image);
+            for (unsigned axis = 0; axis < 2; ++axis)
+                image[axis] = Range(std::max(image[axis].lo, next[axis].lo),
+                                    std::min(image[axis].hi, next[axis].hi));
+            if (!std::ranges::all_of(image, &Range::Finite)) return {};
+        }
+        return {.root = image};
     }
-    return {.root = image};
+    return {};
 }
 
 }  // namespace
