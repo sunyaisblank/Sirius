@@ -1,10 +1,9 @@
-#include "sirius/render/session/kerr_point_detector.h"
-
 #include "sirius/backend/trace_step_executor.h"
 #include "sirius/core/camera.h"
 #include "sirius/core/kerr_detector/finite_derivative.h"
 #include "sirius/core/kerr_detector/finite_screen.h"
 #include "sirius/core/spectral/blackbody_laws.h"
+#include "sirius/render/session/kerr_point_detector.h"
 
 #include <mutex>
 #include <new>
@@ -678,18 +677,23 @@ FilmVector MapFilmSupport(const FilmVector& bounds, const FilmVector& normalized
     return {x.centre + x.first * normalized[0], y.centre + y.second * normalized[1]};
 }
 
-std::optional<FilmVector> ProveRegularImage(
-    core::LensType lens, const core::CameraConfig& camera, const core::KerrSchildParams& metric,
-    const backend::DetectorLaunchFrame& launch, const DetectorCoordinate& origin,
-    const FilmVector& outer, FilmVector support, const AffineSkyWindow& outer_sky,
-    const AngularCatalogue::Entry& entry, const std::function<bool()>& cancelled) {
+struct RegularImageProof {
+    std::optional<FilmVector> root{};
+    bool empty = false;
+};
+
+RegularImageProof ProveRegularImage(core::LensType lens, const core::CameraConfig& camera,
+                                    const core::KerrSchildParams& metric,
+                                    const backend::DetectorLaunchFrame& launch,
+                                    const DetectorCoordinate& origin, const FilmVector& outer,
+                                    FilmVector support, const AffineSkyWindow& outer_sky,
+                                    const AngularCatalogue::Entry& entry,
+                                    const std::function<bool()>& cancelled) {
     const auto extent = [](Range range) { return range.hi - range.lo; };
     const double width = std::max(extent(outer[0]), extent(outer[1]));
-    // Try regular subdivision cells after the inexpensive query has already
-    // reduced the possible film support. Wide or nearly unchanged support
-    // keeps the regular detector in charge.
-    if (!(width <= .125) || std::max(extent(support[0]), extent(support[1])) >= .75 * width)
-        return {};
+    // Try one tight source exclusion on a regular subdivision cell.
+    // More expensive ownership work needs a sufficiently narrow support.
+    if (!(width <= .125)) return {};
 
     const Range period = Range(2.0) * kPiBounds;
     const auto wraps = (outer_sky.azimuth.Bounds() - entry.azimuth) / period;
@@ -717,12 +721,15 @@ std::optional<FilmVector> ProveRegularImage(
                                     SourceProjection::PerpendicularTo(*sky, 1)};
         const auto root =
             SourceFilmSupport(projection, sky->azimuth.Bounds(), latitude, entry.azimuth);
-        if (!root) return {};
+        if (!root) return {.empty = true};
         const auto candidate = MapFilmSupport(support, *root);
-        for (unsigned axis = 0; axis < 2; ++axis)
+        for (unsigned axis = 0; axis < 2; ++axis) {
+            if (!candidate[axis].Finite()) return {};
             support[axis] = Range(std::max(support[axis].lo, candidate[axis].lo),
                                   std::min(support[axis].hi, candidate[axis].hi));
-        if (!std::ranges::all_of(support, &Range::Finite)) return {};
+            if (support[axis].hi < support[axis].lo) return {.empty = true};
+        }
+        if (i == 0 && std::max(extent(support[0]), extent(support[1])) >= .75 * width) return {};
     }
 
     FilmVector box;
@@ -793,7 +800,7 @@ std::optional<FilmVector> ProveRegularImage(
                                 std::min(image[axis].hi, next[axis].hi));
         if (!std::ranges::all_of(image, &Range::Finite)) return {};
     }
-    return image;
+    return {.root = image};
 }
 
 }  // namespace
@@ -855,7 +862,8 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
             if (candidates.count == 1) {
                 const auto root = ProveRegularImage(lens, camera, metric, launch, origin, bounds,
                                                     film, *sky, *sole_source, cancelled);
-                if (root) candidates.unique_root = FilmCell(*root);
+                if (root.empty) return PointDetectorCandidates{};
+                if (root.root) candidates.unique_root = FilmCell(*root.root);
             }
         }
     }
