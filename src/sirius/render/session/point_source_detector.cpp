@@ -438,16 +438,35 @@ std::optional<PointDetectorCell> EncloseDetectorRoot(const PointDetectorFootprin
     return PointDetectorCell{{u.lo, v.lo}, {u.hi, v.hi}};
 }
 
-std::vector<PointDetectorCell> EncloseOriginalSupport(
+struct OriginalBeamSupport {
+    using Range = finite_tail::Range;
+    PointDetectorCell bounds;
+    std::array<Range, 2> offset{};
+    std::array<std::array<Range, 2>, 2> inverse{};
+    Range radius_squared{};
+    bool has_inverse = false;
+
+    bool Excludes(const PointDetectorCell& cell) const {
+        if (FilmDisjoint(bounds, cell)) return true;
+        if (!has_inverse) return false;
+        const Range x(cell.lower[0], cell.upper[0]), y(cell.lower[1], cell.upper[1]);
+        const Range u = offset[0] + (inverse[0][0] * x + inverse[0][1] * y);
+        const Range v = offset[1] + (inverse[1][0] * x + inverse[1][1] * y);
+        const Range distance_squared = finite_tail::Square(u) + finite_tail::Square(v);
+        return distance_squared.Finite() && distance_squared.lo > radius_squared.hi;
+    }
+};
+
+std::vector<OriginalBeamSupport> EncloseOriginalSupport(
     std::span<const PointDetectorFootprint> footprints, Coordinate centre, double scale,
     double root_error) {
     using finite_tail::Range;
-    std::vector<PointDetectorCell> support;
+    std::vector<OriginalBeamSupport> support;
     if (!finite_tail::RoundingEnvironment()) return support;
     support.reserve(footprints.size());
     const Range radius = Range(4.0) + Range(root_error);
     for (const auto& footprint : footprints) {
-        PointDetectorCell cell;
+        OriginalBeamSupport beam;
         for (unsigned axis = 0; axis < 2; ++axis) {
             const auto& row = footprint.chart_from_standard[axis];
             // The largest coordinate of Mz on the original disk is the
@@ -458,10 +477,26 @@ std::vector<PointDetectorCell> EncloseOriginalSupport(
                                     Range(-extent.hi, extent.hi)) /
                                    Range(scale);
             if (!position.Finite()) return {};
-            cell.lower[axis] = position.lo;
-            cell.upper[axis] = position.hi;
+            beam.bounds.lower[axis] = position.lo;
+            beam.bounds.upper[axis] = position.hi;
         }
-        support.push_back(cell);
+        // Precompute the outward map from the shared chart back to the
+        // original Gaussian. Its disk excludes the corners of the AABB.
+        const auto& matrix = footprint.chart_from_standard;
+        const Range a(matrix[0][0]), b(matrix[0][1]), c(matrix[1][0]), d(matrix[1][1]);
+        const Range determinant = a * d - b * c;
+        const Range divisor = finite_tail::Abs(determinant);
+        if (divisor.Finite() && divisor.lo > 0) {
+            const Range factor = Range(determinant.lo > 0 ? 1.0 : -1.0) / divisor;
+            const Range dx = Range(centre[0]) - Range(footprint.centre[0]);
+            const Range dy = Range(centre[1]) - Range(footprint.centre[1]);
+            const Range gain = factor * Range(scale);
+            beam.offset = {factor * (d * dx - b * dy), factor * (a * dy - c * dx)};
+            beam.inverse = {{{d * gain, (Range{} - b) * gain}, {(Range{} - c) * gain, a * gain}}};
+            beam.radius_squared = finite_tail::Square(radius);
+            beam.has_inverse = true;
+        }
+        support.push_back(beam);
     }
     return support;
 }
@@ -508,7 +543,7 @@ class Detector {
              const ScalarCellBound* cell_bound = nullptr,
              const GroupedCellBound* grouped_cell_bound = nullptr,
              const PointDetectorCandidateQuery* candidate_query = nullptr,
-             std::span<const PointDetectorCell> original_support = {},
+             std::span<const OriginalBeamSupport> original_support = {},
              const ScalarCellBound* terminal_zero_bound = nullptr)
         : catalogue_(catalogue),
           brightness_(brightness),
@@ -1149,8 +1184,8 @@ class Detector {
             return result;
         }
         if (!original_support_.empty() &&
-            std::ranges::none_of(original_support_, [&](const PointDetectorCell& support) {
-                return !FilmDisjoint({cell.lower, cell.upper}, support);
+            std::ranges::all_of(original_support_, [&](const OriginalBeamSupport& support) {
+                return support.Excludes({cell.lower, cell.upper});
             })) {
             CheckCancellation();
             ++statistics_.outside_original_support;
@@ -1627,7 +1662,7 @@ class Detector {
     const ScalarCellBound* cell_bound_;
     const GroupedCellBound* grouped_cell_bound_;
     const PointDetectorCandidateQuery* candidate_query_;
-    std::span<const PointDetectorCell> original_support_;
+    std::span<const OriginalBeamSupport> original_support_;
     const ScalarCellBound* terminal_zero_bound_;
     PointDetectorStatistics statistics_;
     std::vector<CachedProbe> probes_;
@@ -1770,7 +1805,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
             };
         const auto support =
             candidate_query ? EncloseOriginalSupport(footprints, centre, scale, policy.root_error)
-                            : std::vector<PointDetectorCell>{};
+                            : std::vector<OriginalBeamSupport>{};
         const Cell whole{{-4, -4}, {4, 4}, 0};
         const auto quadrants = whole.Children();
         std::array<Cell, kFourByFourFilmRegions> tiles{};
