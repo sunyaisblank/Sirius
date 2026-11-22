@@ -24,6 +24,8 @@ using Rgb = std::array<double, 3>;
 using Direction = std::array<double, 3>;
 namespace finite_tail = core::relativity::finite_tail_detail;
 
+inline constexpr std::size_t kFourByFourFilmRegions = 16;
+
 bool Positive(double value) { return std::isfinite(value) && value > 0; }
 
 bool ValidPolicy(const PointDetectorPolicy& policy) {
@@ -1680,8 +1682,18 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                             : std::vector<PointDetectorCell>{};
         const Cell whole{{-4, -4}, {4, 4}, 0};
         const auto quadrants = whole.Children();
-        const auto regions =
-            sector_work.empty() ? std::span(&whole, 1) : std::span<const Cell>(quadrants);
+        std::array<Cell, kFourByFourFilmRegions> tiles{};
+        std::span<const Cell> regions(&whole, 1);
+        if (!sector_work.empty()) regions = quadrants;
+        if (sector_work.size() == tiles.size()) {
+            // Discover each film tile once for all original beams. In a
+            // group of adjacent quadrants their Gaussian supports overlap.
+            for (std::size_t i = 0; i < quadrants.size(); ++i) {
+                const auto children = quadrants[i].Children();
+                std::ranges::copy(children, tiles.begin() + i * children.size());
+            }
+            regions = tiles;
+        }
         PointDetectorBatchResult result;
         result.samples.resize(footprints.size());
         for (std::size_t region = 0; region < regions.size(); ++region) {
@@ -1701,7 +1713,8 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                             normalized_candidates ? &normalized_candidates : nullptr, support);
             const auto discovery = engine.Run(&images, regions[region]);
             const auto& work = discovery ? discovery->statistics : discovery.error().statistics;
-            AccountDiscovery(statistics, work);
+            AccountDiscovery(statistics, work,
+                             sector_work.size() == tiles.size() ? sizeof(tiles) : 0);
             if (!sector_work.empty()) {
                 sector_work[region] = work;
                 // Attribute only evaluated cells to the donor quadrants. A
@@ -1721,12 +1734,16 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                     const auto image = engine.Image(index);
                     // A root whose uncertainty reaches an internal face
                     // cannot select a unique region owner.
-                    for (unsigned axis = 0; axis < 2; ++axis)
-                        if ((regions[region].lower[axis] == 0 &&
-                             !(image.z[axis] > image.uncertainty)) ||
-                            (regions[region].upper[axis] == 0 &&
-                             !(image.z[axis] < -image.uncertainty)))
+                    for (unsigned axis = 0; axis < 2; ++axis) {
+                        using finite_tail::Range;
+                        const Range root =
+                            Range(image.z[axis]) + Range(-image.uncertainty, image.uncertainty);
+                        if ((regions[region].lower[axis] != whole.lower[axis] &&
+                             !(root.lo > regions[region].lower[axis])) ||
+                            (regions[region].upper[axis] != whole.upper[axis] &&
+                             !(root.hi < regions[region].upper[axis])))
                             return failure(PointDetectorFailure::Unresolved);
+                    }
                 }
             }
             for (std::size_t packet = 0; packet < footprints.size(); ++packet) {
@@ -1819,25 +1836,24 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
     }
 }
 
-bool FourAdjacentFootprints(std::span<const PointDetectorFootprint> footprints,
-                            std::span<const std::size_t> indices) {
-    if (indices.size() != 4) return false;
+bool AdjacentFootprintGrid(std::span<const PointDetectorFootprint> footprints,
+                           std::span<const std::size_t> indices, unsigned edge) {
+    if (indices.size() != edge * edge) return false;
     Coordinate lower = footprints[indices.front()].centre, upper = lower;
     for (const auto index : indices)
         for (unsigned axis = 0; axis < 2; ++axis) {
             lower[axis] = std::min(lower[axis], footprints[index].centre[axis]);
             upper[axis] = std::max(upper[axis], footprints[index].centre[axis]);
         }
-    if (upper[0] - lower[0] != 1 || upper[1] - lower[1] != 1) return false;
-    unsigned corners = 0;
+    if (upper[0] - lower[0] != edge - 1 || upper[1] - lower[1] != edge - 1) return false;
+    unsigned occupied = 0;
     for (const auto index : indices) {
         const auto& centre = footprints[index].centre;
-        if ((centre[0] != lower[0] && centre[0] != upper[0]) ||
-            (centre[1] != lower[1] && centre[1] != upper[1]))
-            return false;
-        corners |= 1U << ((centre[0] == upper[0]) + 2 * (centre[1] == upper[1]));
+        const double x = centre[0] - lower[0], y = centre[1] - lower[1];
+        if (x != std::floor(x) || y != std::floor(y)) return false;
+        occupied |= 1U << (static_cast<unsigned>(x) + edge * static_cast<unsigned>(y));
     }
-    return corners == 0b1111;
+    return std::popcount(occupied) == static_cast<int>(indices.size());
 }
 }  // namespace
 
@@ -1902,8 +1918,11 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
         const auto evaluate =
             [&](auto&& self, std::span<std::size_t> subset) -> std::optional<PointDetectorFailure> {
             if (cancelled && cancelled()) return PointDetectorFailure::Cancelled;
-            const bool partitioned = query && FourAdjacentFootprints(footprints, subset);
-            std::array<PointDetectorStatistics, 4> sector_work{};
+            const bool partitioned =
+                query &&
+                (AdjacentFootprintGrid(footprints, subset, 2) ||
+                 (policy.maximum_depth >= 2 && AdjacentFootprintGrid(footprints, subset, 4)));
+            std::array<PointDetectorStatistics, kFourByFourFilmRegions> sector_work{};
             const auto account = [&](const PointDetectorStatistics& work) {
                 AccountDiscovery(statistics, work,
                                  certificates ? certificates->ReservedBytes() : 0);
@@ -1919,8 +1938,9 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                 const auto batch = EvaluateDetectorRegions(
                     catalogue, brightness_scale, packets, sample, cancelled, shared_policy,
                     sample_batch, dark_cell, query,
-                    partitioned ? std::span<PointDetectorStatistics>(sector_work)
-                                : std::span<PointDetectorStatistics>{});
+                    partitioned
+                        ? std::span<PointDetectorStatistics>(sector_work).first(subset.size())
+                        : std::span<PointDetectorStatistics>{});
                 const auto& work = batch ? batch->statistics : batch.error().statistics;
                 account(work);
                 if (!partitioned)

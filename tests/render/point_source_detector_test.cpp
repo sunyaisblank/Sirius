@@ -834,6 +834,52 @@ TEST(PointSourceDetector, GroupSplitsAnUnrepresentedGapAndKeepsOriginalOutputOrd
     }
 }
 
+TEST(PointSourceDetector, AdjacentFourByFourBeamsShareOneImageDiscovery) {
+    const core::StarfieldSpatialIndex catalogue({Star(.76 * kScale, 1.73 * kScale)});
+    const auto& star = catalogue.Stars().front();
+    const double x = double(star.direction_y) / star.direction_x;
+    const double y = double(star.direction_z) / star.direction_x;
+    const DetectorCoordinate film{x / kScale, y / kScale};
+    const PointDetectorCell root{{film[0] - 1e-10, film[1] - 1e-10},
+                                 {film[0] + 1e-10, film[1] + 1e-10}};
+    constexpr double sigma = .73;
+    std::array<PointDetectorFootprint, 16> footprints;
+    for (unsigned i = 0; i < footprints.size(); ++i)
+        footprints[i] = {{double(3 - i % 4), double(3 - i / 4)}, {{{sigma, 0}, {0, sigma}}}};
+    const PointDetectorSampler sample = [](DetectorCoordinate q) {
+        return Gnomonic(kScale * q[0], kScale * q[1], kScale, kScale);
+    };
+    double widest_query = 0;
+    const PointDetectorCandidateQuery query = [&](const PointDetectorCell& cell, std::size_t&) {
+        widest_query = std::max(widest_query, cell.upper[0] - cell.lower[0]);
+        PointDetectorCandidates result;
+        bool contained = true;
+        for (unsigned axis = 0; axis < 2; ++axis) {
+            if (cell.upper[axis] < root.lower[axis] || root.upper[axis] < cell.lower[axis])
+                return std::optional{result};
+            contained &= cell.lower[axis] < root.lower[axis] && root.upper[axis] < cell.upper[axis];
+        }
+        result.count = 1;
+        result.source_hull = root;
+        if (contained) result.unique_root = root;
+        return std::optional{result};
+    };
+    const auto result =
+        EvaluatePointDetectorGroup(catalogue, 1, footprints, sample, {}, {}, {}, {}, {}, {}, query);
+    ASSERT_TRUE(result) << static_cast<int>(result.error().reason);
+    EXPECT_LT(widest_query, 3.0);
+    EXPECT_EQ(result->statistics.probes, 2U);
+    for (std::size_t i = 0; i < footprints.size(); ++i) {
+        const auto& centre = footprints[i].centre;
+        const auto expected =
+            Expected(star, {(film[0] - centre[0]) / sigma, (film[1] - centre[1]) / sigma},
+                     sigma * sigma * kScale * kScale / std::pow(1 + x * x + y * y, 1.5));
+        for (unsigned channel = 0; channel < expected.size(); ++channel)
+            EXPECT_NEAR(result->samples[i].rgb[channel], expected[channel],
+                        2e-6 * expected[channel]);
+    }
+}
+
 TEST(PointSourceDetector, NewlyDetectedHiddenRegionRetainsOriginalSamplingDepth) {
     core::StarfieldSpatialIndex catalogue({Star(.1, .1)});
     std::array<PointDetectorFootprint, 2> footprints{};
