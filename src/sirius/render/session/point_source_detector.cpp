@@ -735,6 +735,12 @@ class Detector {
                 return result;
             }
         }
+        // The parent estimate cannot enter convergence below the required
+        // depth. Save the probes for the children that can own radiance.
+        if (cell_bound_ && cell.depth < policy_.minimum_depth) {
+            result.regular = false;
+            return result;
+        }
         const auto centre = cell.Centre();
         const double half = cell.Width() * .5;
         std::array<Coordinate, kPointDetectorProbeBatchSize> coordinates{};
@@ -813,6 +819,10 @@ class Detector {
             result.regular = false;
             return result;
         }
+        // Refinement can decide an irregular coarse chart on smaller cells.
+        // Avoid speculative catalogue roots while that subdivision remains.
+        if (cell_bound_ && !result.regular && cell.depth + 2 <= policy_.maximum_depth)
+            return result;
         double reach = 0;
         for (auto i : nodes) {
             if (!probes_[i].value.visible) continue;

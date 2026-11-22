@@ -7,11 +7,158 @@
 
 #include <mutex>
 #include <new>
+#include <numeric>
 #include <typeinfo>
 
 namespace sirius::render {
 namespace {
 using namespace core::relativity::finite_tail_detail;
+
+std::optional<PhasePair> EncloseFiniteTurnFlight(double mass, double spin,
+                                                 const StationaryChart& chart,
+                                                 const std::function<bool()>& cancelled) {
+    using namespace core::relativity::kerr_infinity_detail;
+    const auto coefficients = RadialCoefficients(mass, spin, Range(-1.0), Range(0.0) - chart.lambda,
+                                                 chart.eta + Square(chart.lambda - Range(spin)));
+    const double start = chart.inverse_start.hi;
+    const double inside = std::midpoint(chart.coordinate[0].lo, chart.coordinate[0].hi);
+    if (!(start < inside && EvaluateRadial(coefficients, Range(start)).lo > 0.0 &&
+          EvaluateRadial(coefficients, Range(inside)).hi < 0.0))
+        return {};
+    const auto boundary = [&](bool lower) {
+        double left = start, right = inside;
+        for (unsigned i = 0; i < 33; ++i) {
+            const double mid = std::midpoint(left, right);
+            const Range value = EvaluateRadial(coefficients, Range(mid));
+            if (lower ? value.lo > 0.0 : !(value.hi < 0.0))
+                left = mid;
+            else
+                right = mid;
+        }
+        return lower ? left : right;
+    };
+    const Range turn(boundary(true), boundary(false));
+    if (!turn.Finite() || !(turn.lo > start)) return {};
+    // A positive deflated factor proves a single simple outer turn. The
+    // substitution u = turn - q^2 removes its square-root singularity.
+    const auto factor = DeflateRadialTurn(coefficients, turn);
+    unsigned panels = 24;
+    if (!ProvePositiveRadialPotential({factor[0], factor[1], factor[2], factor[3], Range(0.0)},
+                                      Range(0.0, turn.hi), panels))
+        return {};
+    const Range twice_mass = Range(2.0) * Range(mass), a2 = Square(Range(spin));
+    const Range drag_linear = Range(0.0) - twice_mass * Range(spin);
+    PhasePair flight;
+    for (const Range limit : {sqrt(turn - chart.inverse_start), sqrt(turn)}) {
+        if (!limit.Finite()) return {};
+        const auto integrand = [&](auto fraction) {
+            using N = decltype(fraction);
+            const N q = N(limit) * fraction, u = N(turn) - q * q, u2 = u * u;
+            const N delta = N(1.0) - N(twice_mass) * u + N(a2) * u2;
+            const N tau =
+                N(2.0) * N(limit) /
+                sqrt(EvaluateRadial(
+                    std::array{N(factor[0]), N(factor[1]), N(factor[2]), N(factor[3])}, u));
+            const N drag = (N(drag_linear) * u + N(chart.lambda) * N(a2) * u2) / delta;
+            return std::array{tau, tau * drag};
+        };
+        constexpr unsigned count = 32;
+        for (unsigned i = 0; i < count; ++i) {
+            if (cancelled && cancelled()) return {};
+            const auto panel =
+                PhaseGaussPanel(Range(double(i) / count), Range(double(i + 1) / count), integrand);
+            for (unsigned j = 0; j < panel.size(); ++j) {
+                if (!panel[j].Finite()) return {};
+                flight[j] = flight[j] + panel[j];
+            }
+        }
+    }
+    return flight;
+}
+
+Range EnclosePolarAngle(const PolarIntegralTable& table, Range time) {
+    const auto boundary = [&](bool lower) {
+        double left = 0.0, right = PolarIntegralTable::end;
+        for (unsigned i = 0; i < 28; ++i) {
+            const double mid = std::midpoint(left, right);
+            const Range direct = table.Partial(Range(mid))[0];
+            if (!direct.Finite()) break;
+            if (lower ? direct.hi < time.lo : !(direct.lo > time.hi))
+                left = mid;
+            else
+                right = mid;
+        }
+        return lower ? left : right;
+    };
+    return {boundary(true), boundary(false)};
+}
+
+// An ordinary exterior turn can be far outside the logarithmic chart. Bound
+// the full sky image of its film rectangle. Only an empty catalogue query
+// certifies zero radiance, regardless of the magnification inside the cell.
+bool CertifyEmptyFiniteTurn(double mass, double spin, const StationaryChart& chart,
+                            const AngularCatalogue& catalogue, std::size_t& remaining,
+                            const std::function<bool()>& cancelled) {
+    if (!(chart.initial_mu.lo > 0.0) || !(chart.mu_rate.hi < 0.0 || chart.mu_rate.lo > 0.0) ||
+        !(chart.lambda.hi < 0.0 || chart.lambda.lo > 0.0) || remaining == 0)
+        return false;
+    const auto flight = EncloseFiniteTurnFlight(mass, spin, chart, cancelled);
+    if (!flight) return false;
+    const Range a2 = Square(Range(spin)), b = a2 - chart.eta - Square(chart.lambda);
+    const Range omega2 = (sqrt(Square(b) + Range(4.0) * a2 * chart.eta) - b) * Range(.5);
+    const Range amplitude2 = chart.eta / omega2, amplitude = sqrt(amplitude2);
+    if (!amplitude.Finite() || !(amplitude2.hi < 1.0)) return false;
+    const auto table =
+        MakePolarIntegralTable({omega2, a2 * amplitude2, amplitude2, Abs(chart.lambda)});
+    if (!table) return false;
+    const auto quarter = table->Partial(Range(kPiBounds.lo * .5, kPiBounds.hi * .5));
+    const auto initial = table->Partial(AsinBounds(chart.initial_mu / amplitude));
+    const auto start = [&](unsigned axis) {
+        return chart.mu_rate.lo > 0.0 ? initial[axis] : Range(2.0) * quarter[axis] - initial[axis];
+    };
+    const Range time = start(0) + (*flight)[0];
+    const Range turns = time / quarter[0];
+    if (!turns.Finite() || !(turns.lo >= 0.0 && turns.hi < remaining &&
+                             turns.hi < std::numeric_limits<unsigned>::max()))
+        return false;
+    const Range fixed_phi = FixedPupilAzimuth(mass, spin, chart) + (*flight)[1];
+    const auto disjoint = [](Range x, Range y) { return x.hi < y.lo || y.hi < x.lo; };
+    bool covered = false;
+    for (auto k = static_cast<unsigned>(turns.lo); k <= static_cast<unsigned>(turns.hi); ++k) {
+        if (remaining == 0 || (cancelled && cancelled())) return false;
+        --remaining;
+        const Range begin = Range(double(k)) * quarter[0];
+        const Range end = Range(double(k + 1)) * quarter[0];
+        if (disjoint(time, Range(begin.lo, end.hi))) continue;
+        // At odd quarters the latitude decreases in absolute value. The
+        // unfolded phase retains both possible quarters at a turning end.
+        const bool outward = k % 2 == 0;
+        const Range offset = outward ? time - begin : end - time;
+        const Range clipped(std::max(0.0, offset.lo), std::min(quarter[0].hi, offset.hi));
+        if (!clipped.Finite()) continue;
+        const Range angle = EnclosePolarAngle(*table, clipped);
+        const Range latitude = amplitude * SineLobe(angle);
+        const Range angular = table->Partial(angle)[1];
+        const Range since_equator = outward ? Range(double(k)) * quarter[1] + angular
+                                            : Range(double(k + 1)) * quarter[1] - angular;
+        const Range polar_phi = since_equator - start(1);
+        // The normalized past-directed tangents have E=-1 and L=-lambda.
+        const Range azimuth = chart.lambda.hi < 0.0 ? fixed_phi + polar_phi : fixed_phi - polar_phi;
+        if (!latitude.Finite() || !azimuth.Finite()) return false;
+        covered = true;
+        for (const auto& row : catalogue.Rows(k % 4 < 2)) {
+            if (row.entries.empty() || disjoint(latitude, row.latitude)) continue;
+            if (!row.Query(azimuth, [&](const AngularCatalogue::Entry& entry) {
+                    if (remaining == 0 || (cancelled && cancelled())) return false;
+                    --remaining;
+                    return disjoint(latitude, entry.latitude) ||
+                           !AzimuthMayMatch(azimuth, entry.azimuth);
+                }))
+                return false;
+        }
+    }
+    return covered;
+}
 
 struct SourceBand {
     Range weighted_temperature;
@@ -501,11 +648,18 @@ std::optional<std::array<double, 3>> BoundKerrDetectorCells(
     // invariant rectangle can contribute at most once across these leaves.
     // The detailed per-cell charts supply the tighter radius, depth and gain.
     const auto whole = evaluate(*film_hull);
-    if (!whole || !(whole->initial_mu.lo > 0.0 && whole->mu_rate.hi < 0.0) ||
+    if (!whole) return {};
+    const Range scale(0.0, sqrt(Range(-minimum_potential)).hi);
+    if (scale.hi >= 0.25 && maximum_potential < 0.0) {
+        const auto* angular = catalogue.Get(cancelled);
+        if (angular && CertifyEmptyFiniteTurn(mass, spin, *whole, *angular, remaining, cancelled))
+            return std::array<double, 3>{};
+        return {};
+    }
+    if (!(whole->initial_mu.lo > 0.0 && whole->mu_rate.hi < 0.0) ||
         !ProveInjectiveChart(whole->jacobian))
         return {};
     const Range determinant(minimum_determinant);
-    const Range scale(0.0, sqrt(Range(-minimum_potential)).hi);
 
     const auto phase =
         EncloseRegularizedRadialPhase(mass, spin, radius, scale, whole->inverse_start, 128);
