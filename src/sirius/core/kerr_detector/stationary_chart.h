@@ -196,7 +196,9 @@ struct ChartProof {
     double contraction;
 };
 
-inline std::optional<ChartProof> ProveInjectiveChart(const FilmMatrix& jacobian) {
+template <class ProjectDerivative>
+inline std::optional<ChartProof> ProveInjectiveChart(const FilmMatrix& jacobian,
+                                                     const ProjectDerivative& project) {
     const auto mid = [](Range x) { return std::midpoint(x.lo, x.hi); };
     const auto& [first, second] = jacobian;
     const double a = mid(first[0]), b = mid(first[1]), c = mid(second[0]), d = mid(second[1]);
@@ -207,8 +209,8 @@ inline std::optional<ChartProof> ProveInjectiveChart(const FilmMatrix& jacobian)
     ChartProof proof{inverse, {}, 0.0};
     for (unsigned i = 0; i < 2; ++i) {
         for (unsigned j = 0; j < 2; ++j) {
-            proof.residual[i][j] = Range(i == j ? 1.0 : 0.0) - (inverse[i][0] * jacobian[0][j] +
-                                                                inverse[i][1] * jacobian[1][j]);
+            const Range ordinary = inverse[i][0] * jacobian[0][j] + inverse[i][1] * jacobian[1][j];
+            proof.residual[i][j] = Range(i == j ? 1.0 : 0.0) - project(inverse[i], j, ordinary);
             if (!proof.residual[i][j].Finite()) return {};
         }
         const Range row = Abs(proof.residual[i][0]) + Abs(proof.residual[i][1]);
@@ -216,6 +218,11 @@ inline std::optional<ChartProof> ProveInjectiveChart(const FilmMatrix& jacobian)
     }
     if (!(proof.contraction < 1.0)) return {};
     return proof;
+}
+
+inline std::optional<ChartProof> ProveInjectiveChart(const FilmMatrix& jacobian) {
+    return ProveInjectiveChart(
+        jacobian, [](const FilmVector&, unsigned, Range ordinary) { return ordinary; });
 }
 
 }  // namespace sirius::core::relativity::finite_tail_detail

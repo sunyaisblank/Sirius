@@ -68,10 +68,32 @@ inline std::optional<FilmPhase> EncloseForwardRadialDerivative(double mass, doub
     return result;
 }
 
-inline std::optional<FilmMatrix> EncloseForwardDerivative(double mass, double spin,
-                                                          const FilmRadialState& state,
-                                                          const AffineSkyWindow& enclosure,
-                                                          unsigned panels = 128) {
+struct ForwardDerivative {
+    FilmMatrix raw;
+    FilmMatrix offset;
+    FilmVector endpoint_gain;
+    FilmVector endpoint_gradient;
+};
+
+inline std::optional<ChartProof> ProveForwardImageChart(const ForwardDerivative& derivative) {
+    if (auto ordinary = ProveInjectiveChart(derivative.raw)) return ordinary;
+    return ProveInjectiveChart(
+        derivative.raw, [&](const FilmVector& row, unsigned axis, Range ordinary) {
+            // Both sky rows contain the same endpoint-angle derivative. Combine
+            // their coefficients first to preserve cancellation in this projection.
+            const auto gain =
+                row[0] * derivative.endpoint_gain[0] + row[1] * derivative.endpoint_gain[1];
+            const auto projected = row[0] * derivative.offset[0][axis] +
+                                   row[1] * derivative.offset[1][axis] +
+                                   gain * derivative.endpoint_gradient[axis];
+            return Range(std::max(ordinary.lo, projected.lo), std::min(ordinary.hi, projected.hi));
+        });
+}
+
+inline std::optional<ForwardDerivative> EncloseForwardDerivative(double mass, double spin,
+                                                                 const FilmRadialState& state,
+                                                                 const AffineSkyWindow& enclosure,
+                                                                 unsigned panels = 128) {
     const auto chart = MakeStationaryChart(state, spin);
     if (!chart || !(chart->initial_mu.lo > 0.0) ||
         !(chart->mu_rate.hi < 0.0 || chart->mu_rate.lo > 0.0) ||
@@ -130,7 +152,14 @@ inline std::optional<FilmMatrix> EncloseForwardDerivative(double mass, double sp
 
     const auto k = enclosure.quarter;
     const bool increasing = k % 2 == 0, north = k % 4 < 2;
-    FilmMatrix derivative;
+    ForwardDerivative result;
+    auto& derivative = result.raw;
+    const Range latitude_sign(north ? 1.0 : -1.0);
+    const Range azimuth_sign(positive_lambda ? -1.0 : 1.0);
+    const Range end_sign(increasing ? 1.0 : -1.0);
+    const auto cos_endpoint = Range(CosPoint(endpoint.hi).lo, CosPoint(endpoint.lo).hi);
+    result.endpoint_gain = {latitude_sign * amplitude.value * cos_endpoint,
+                            azimuth_sign * end_sign * endpoint_density[1].value};
     for (unsigned axis = 0; axis < 2; ++axis) {
         const auto elapsed = polar_delta(0, axis) + (*radial)[0].derivative[axis];
         const auto endpoint_time =
@@ -144,7 +173,12 @@ inline std::optional<FilmMatrix> EncloseForwardDerivative(double mass, double sp
             (increasing ? Range(k) * quarter_partial[1].derivative[axis] + end_azimuth
                         : Range(k + 1) * quarter_partial[1].derivative[axis] - end_azimuth) -
             polar_delta(1, axis);
-        const auto cos_endpoint = Range(CosPoint(endpoint.hi).lo, CosPoint(endpoint.lo).hi);
+        result.endpoint_gradient[axis] = endpoint_angle;
+        result.offset[0][axis] = latitude_sign * amplitude.derivative[axis] * SineLobe(endpoint);
+        result.offset[1][axis] =
+            (*radial)[1].derivative[axis] +
+            azimuth_sign * (Range(increasing ? k : k + 1) * quarter_partial[1].derivative[axis] +
+                            end_sign * final_fixed[1].derivative[axis] - polar_delta(1, axis));
         const auto latitude = amplitude.derivative[axis] * SineLobe(endpoint) +
                               amplitude.value * cos_endpoint * endpoint_angle;
         derivative[0][axis] = north ? latitude : Range{} - latitude;
@@ -152,7 +186,7 @@ inline std::optional<FilmMatrix> EncloseForwardDerivative(double mass, double sp
                               (positive_lambda ? Range{} - polar_azimuth : polar_azimuth);
         if (!derivative[0][axis].Finite() || !derivative[1][axis].Finite()) return {};
     }
-    return derivative;
+    return result;
 }
 
 }  // namespace sirius::core::relativity::finite_tail_detail

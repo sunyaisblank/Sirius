@@ -729,7 +729,9 @@ RegularImageProof ProveRegularImage(core::LensType lens, const core::CameraConfi
                                   std::min(support[axis].hi, candidate[axis].hi));
             if (support[axis].hi < support[axis].lo) return {.empty = true};
         }
-        if (i == 0 && std::max(extent(support[0]), extent(support[1])) >= .75 * width) return {};
+        if (i == 0 && extent(support[0]) >= .75 * extent(outer[0]) &&
+            extent(support[1]) >= .75 * extent(outer[1]))
+            return {};
     }
 
     FilmVector box;
@@ -751,13 +753,13 @@ RegularImageProof ProveRegularImage(core::LensType lens, const core::CameraConfi
     if (!state) return {};
     const auto matrix = EncloseForwardDerivative(metric.M, metric.a, *state, *enclosed);
     if (!matrix) return {};
-    auto contraction = ProveInjectiveChart(*matrix);
+    auto contraction = ProveForwardImageChart(*matrix);
     // A narrow source patch can still have a wide derivative enclosure from
     // quadrature. Refine its analytic intervals once without moving the pupil
     // or adding physical sampling depth.
     if (!contraction && std::max(extent(support[0]), extent(support[1])) <= 0x1p-19) {
         const auto refined = EncloseForwardDerivative(metric.M, metric.a, *state, *enclosed, 512);
-        if (refined) contraction = ProveInjectiveChart(*refined);
+        if (refined) contraction = ProveForwardImageChart(*refined);
     }
     if (!contraction) return {};
     const auto& [inverse, departure, _] = *contraction;
