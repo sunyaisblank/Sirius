@@ -419,9 +419,9 @@ class GeodesicTracer {
 
     [[nodiscard]] std::optional<DetectorLaunchFrame> PrepareDetectorPupil(
         const sirius::core::CameraRay& pupil);
-    // Certify every ray in a continuous film rectangle at one ThinLens pupil.
-    [[nodiscard]] bool CertifyThinLensDetectorRegion(
-        const sirius::core::CameraConfig&, const DetectorLaunchFrame&,
+    // Certify every ray in a continuous film rectangle at one fixed pupil.
+    [[nodiscard]] bool CertifyFixedPupilDetectorRegion(
+        sirius::core::LensType, const sirius::core::CameraConfig&, const DetectorLaunchFrame&,
         const std::array<DetectorLaunchFrame::Range, 2>& film_bounds, unsigned splits = 4);
 
     // Non-owning; the executor must outlive this tracer and any active trace.

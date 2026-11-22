@@ -478,15 +478,19 @@ TEST(PointSourceDetector, RetainedFixedPupilPreservesFourLaunchColumns) {
                           Range(y) + (Range(17) + (Range(0x1.d30c6a29fa83fp-1) * z0 +
                                                    Range(0x1.e454f19fc15dep-9) * z1))};
     RecordProperty("rim_independent_interval",
-                   rim_tracer.CertifyThinLensDetectorRegion(rim_config, *rim_frame, dark, 0));
-    EXPECT_TRUE(rim_tracer.CertifyThinLensDetectorRegion(rim_config, *rim_frame, dark));
+                   rim_tracer.CertifyFixedPupilDetectorRegion(core::LensType::ThinLens, rim_config,
+                                                              *rim_frame, dark, 0));
+    EXPECT_TRUE(rim_tracer.CertifyFixedPupilDetectorRegion(core::LensType::ThinLens, rim_config,
+                                                           *rim_frame, dark));
     const Range mixed_z0(0x1.2b6p-1, 0x1.2b7p-1), mixed_z1(0x1.fa7cp+1, 0x1.fa8p+1);
     const std::array mixed{Range(x) + Range(-0x1.d357ebd0e3748p-1) * mixed_z1,
                            Range(y) + (Range(17) + (Range(0x1.d30c6a29fa83fp-1) * mixed_z0 +
                                                     Range(0x1.e454f19fc15dep-9) * mixed_z1))};
-    EXPECT_FALSE(rim_tracer.CertifyThinLensDetectorRegion(rim_config, *rim_frame, mixed));
+    EXPECT_FALSE(rim_tracer.CertifyFixedPupilDetectorRegion(core::LensType::ThinLens, rim_config,
+                                                            *rim_frame, mixed));
     const std::array bright{dark[0], dark[1] + Range(250)};
-    EXPECT_FALSE(rim_tracer.CertifyThinLensDetectorRegion(rim_config, *rim_frame, bright));
+    EXPECT_FALSE(rim_tracer.CertifyFixedPupilDetectorRegion(core::LensType::ThinLens, rim_config,
+                                                            *rim_frame, bright));
     const auto bright_centre = rim_camera.ProjectFilmForObserver(
         std::midpoint(bright[0].lo, bright[0].hi), std::midpoint(bright[1].lo, bright[1].hi),
         first_pupil.pupil_u, first_pupil.pupil_v);

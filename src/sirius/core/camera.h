@@ -641,6 +641,24 @@ template <class Scalar>
     return scale * sqrt(x * x + y * y + z * z);
 }
 
+[[nodiscard]] inline bool SupportsFixedPupilFilm(LensType lens, const CameraConfig& camera) {
+    return lens == LensType::ThinLens || (lens == LensType::Pinhole && camera.yaw == 0.0f &&
+                                          camera.pitch == 0.0f && camera.roll == 0.0f);
+}
+
+// At zero pinhole orientation, the smooth film direction is the unit-focus
+// thin-lens geometry with no aperture displacement.
+template <class Scalar>
+[[nodiscard]] std::array<Scalar, 3> FixedPupilFilmVector(Scalar x, Scalar y,
+                                                         const CameraConfig& camera, LensType lens,
+                                                         const CameraRay& pupil) {
+    const auto px = FilmPlaneX(x, camera), py = FilmPlaneY(y, camera);
+    const double tangent = FilmTangent(camera);
+    if (lens == LensType::Pinhole) return ThinLensFilmVector(px, py, tangent, 1.0, 0.0, 0.0);
+    return ThinLensFilmVector(px, py, tangent, camera.focus_distance, pupil.aperture_up,
+                              pupil.aperture_right);
+}
+
 // Continuous geometry uses the same stored float coefficients and original
 // pupil arithmetic as the nominal projection, but double film evaluation. All
 // derivatives below belong to this same smooth function, including outside the

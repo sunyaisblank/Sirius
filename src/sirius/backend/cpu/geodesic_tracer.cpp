@@ -802,13 +802,14 @@ std::optional<DetectorLaunchFrame> GeodesicTracer::PrepareDetectorPupil(const Ca
     return step_executor_->EncloseDetectorLaunchFrame(*metric_, cached_a_ * cached_m_, pupil);
 }
 
-bool GeodesicTracer::CertifyThinLensDetectorRegion(
-    const CameraConfig& camera, const DetectorLaunchFrame& prepared,
+bool GeodesicTracer::CertifyFixedPupilDetectorRegion(
+    LensType lens, const CameraConfig& camera, const DetectorLaunchFrame& prepared,
     const std::array<DetectorLaunchFrame::Range, 2>& film_bounds, unsigned splits) {
     using namespace relativity::finite_tail_detail;
     const auto* family = dynamic_cast<const KerrSchildFamily*>(metric_);
     const auto cancelled = [&] { return should_cancel_ && should_cancel_(); };
     if (!family || !DetectorCaptureAllowed(config_) || !RoundingEnvironment() ||
+        !camera_detail::SupportsFixedPupilFilm(lens, camera) ||
         !std::ranges::all_of(film_bounds, &Range::Finite) || cancelled())
         return false;
     const auto parameters = family->GetParams();
@@ -817,18 +818,32 @@ bool GeodesicTracer::CertifyThinLensDetectorRegion(
     const auto* frame = &prepared;
     const auto& pupil = frame->pupil;
 
-    const double fov = camera_detail::FilmTangent(camera);
     const Range focus(camera.focus_distance);
     const auto prove = [&](const std::array<Range, 2>& box) {
-        const auto q = camera_detail::ThinLensFilmVector(
-            camera_detail::FilmPlaneX(box[0], camera), camera_detail::FilmPlaneY(box[1], camera),
-            fov, camera.focus_distance, pupil.aperture_up, pupil.aperture_right);
+        const auto q = camera_detail::FixedPupilFilmVector(box[0], box[1], camera, lens, pupil);
         const std::array magnitude{Abs(q[0]), Abs(q[1]), Abs(q[2])};
-        // Keep the scale fixed across this enclosure. Film near and beyond
-        // the side of a very wide field can use the ordinary detector.
-        if (magnitude[1].hi > focus.lo || magnitude[2].hi > focus.lo) return false;
-        const auto length = camera_detail::ThinLensFilmLength(magnitude, focus);
-        const std::array ray{q[0] / length, q[1] / length, q[2] / length};
+        std::array<Range, 3> ray;
+        if (lens == LensType::Pinhole) {
+            if (pupil.aperture_up != 0.0 || pupil.aperture_right != 0.0 ||
+                !std::ranges::all_of(magnitude, &Range::Finite))
+                return false;
+            // The common positive hypot scale cancels in the second
+            // normalization. A represented camera ray has a component above
+            // 1/2 in magnitude, so length < 4*max(|q|). Rescale the rounded
+            // q[i]/length and enclose relative error and gradual underflow.
+            constexpr double epsilon = std::numeric_limits<double>::epsilon();
+            constexpr double subnormal = std::numeric_limits<double>::denorm_min();
+            const double maximum = std::max({magnitude[0].hi, magnitude[1].hi, magnitude[2].hi});
+            const double tiny = (Range(4.0 * subnormal) * Range(maximum)).hi;
+            for (unsigned i = 0; i < ray.size(); ++i)
+                ray[i] = q[i] * Range(1.0 - epsilon, 1.0 + epsilon) + Range(-tiny, tiny);
+        } else {
+            // Keep the scale fixed across this enclosure. Film near and
+            // beyond the side of a wide field can use the ordinary detector.
+            if (magnitude[1].hi > focus.lo || magnitude[2].hi > focus.lo) return false;
+            const auto length = camera_detail::ThinLensFilmLength(magnitude, focus);
+            for (unsigned i = 0; i < ray.size(); ++i) ray[i] = q[i] / length;
+        }
         // RayCamera re-normalizes the represented directions before applying
         // the fixed observer tetrad. This encloses that same null family.
         const auto norm = sqrt(Square(ray[0]) + Square(ray[1]) + Square(ray[2]));

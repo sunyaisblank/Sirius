@@ -10,11 +10,17 @@ struct DetectorLaunchFrame;
 
 namespace sirius::core {
 struct CameraConfig;
-}
+class ICamera;
+enum class LensType;
+}  // namespace sirius::core
 
 namespace sirius::render {
 
 class KerrDetectorCatalogue;
+
+// The certificates use the built-in continuous projection and a single
+// launch event and tetrad for all film coordinates at the selected pupil.
+[[nodiscard]] std::optional<core::LensType> FixedPointDetectorLens(const core::ICamera& camera);
 
 // Prepare the immutable sky data once for the fixed render catalogue.
 [[nodiscard]] std::shared_ptr<const KerrDetectorCatalogue> PrepareKerrDetectorCatalogue(
@@ -23,9 +29,10 @@ class KerrDetectorCatalogue;
 // Bound one or more cells of the same original Gaussian using a single
 // inverse chart and catalogue search. Cells must be interior-disjoint.
 [[nodiscard]] std::optional<std::array<double, 3>> BoundKerrDetectorCells(
-    const KerrDetectorCatalogue& catalogue, double brightness, const core::CameraConfig& camera,
-    const backend::DetectorLaunchFrame& launch, const DetectorCoordinate& film_origin,
-    const PointDetectorFootprint& footprint, std::span<const PointDetectorCell> cells,
-    const std::function<bool()>& cancelled, std::size_t& remaining);
+    const KerrDetectorCatalogue& catalogue, double brightness, core::LensType lens,
+    const core::CameraConfig& camera, const backend::DetectorLaunchFrame& launch,
+    const DetectorCoordinate& film_origin, const PointDetectorFootprint& footprint,
+    std::span<const PointDetectorCell> cells, const std::function<bool()>& cancelled,
+    std::size_t& remaining);
 
 }  // namespace sirius::render

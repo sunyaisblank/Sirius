@@ -16,7 +16,6 @@
 #include <format>
 #include <optional>
 #include <string>
-#include <typeinfo>
 
 namespace sirius::render {
 
@@ -185,7 +184,8 @@ std::expected<PointDetectorBatchResult, PointDetectorError> SharedPointSources(
     result.samples.resize(count);
     if (footprints.empty()) return result;
     std::shared_ptr<const backend::DetectorLaunchFrame> prepared;
-    if (workers && typeid(camera) == typeid(core::ThinLensCamera))
+    const auto fixed_lens = workers ? FixedPointDetectorLens(camera) : std::nullopt;
+    if (fixed_lens)
         if (auto frame = tracer.PrepareDetectorPupil(*pupil))
             prepared = std::make_shared<backend::DetectorLaunchFrame>(std::move(*frame));
     if (prepared) {
@@ -215,7 +215,8 @@ std::expected<PointDetectorBatchResult, PointDetectorError> SharedPointSources(
                                     std::max(bounds[axis].hi, support.hi)};
             }
         }
-        if (tracer.CertifyThinLensDetectorRegion(camera.GetConfig(), *prepared, bounds))
+        if (tracer.CertifyFixedPupilDetectorRegion(*fixed_lens, camera.GetConfig(), *prepared,
+                                                   bounds))
             return result;
     }
     const PointDetectorSampler probe = [&](const DetectorCoordinate& q)
@@ -271,8 +272,8 @@ std::expected<PointDetectorBatchResult, PointDetectorError> SharedPointSources(
             const std::array film_bounds{
                 Range(x + double(sample.image_u)) + Range(lower[0], upper[0]),
                 Range(y + double(sample.image_v)) + Range(lower[1], upper[1])};
-            return tracer.CertifyThinLensDetectorRegion(camera.GetConfig(), *prepared, film_bounds,
-                                                        splits);
+            return tracer.CertifyFixedPupilDetectorRegion(*fixed_lens, camera.GetConfig(),
+                                                          *prepared, film_bounds, splits);
         };
     }
     PointDetectorCellBound cell_bound;
@@ -282,9 +283,9 @@ std::expected<PointDetectorBatchResult, PointDetectorError> SharedPointSources(
         grouped_cell_bound = [&, origin](const PointDetectorFootprint& footprint,
                                          std::span<const PointDetectorCell> cells,
                                          std::size_t& remaining) {
-            return BoundKerrDetectorCells(*kerr_catalogue, brightness, camera.GetConfig(),
-                                          *prepared, origin, footprint, cells, cancelled,
-                                          remaining);
+            return BoundKerrDetectorCells(*kerr_catalogue, brightness, *fixed_lens,
+                                          camera.GetConfig(), *prepared, origin, footprint, cells,
+                                          cancelled, remaining);
         };
         cell_bound = [&](const PointDetectorFootprint& footprint, const DetectorCoordinate& lower,
                          const DetectorCoordinate& upper, std::size_t& remaining) {

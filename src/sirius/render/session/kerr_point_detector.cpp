@@ -7,6 +7,7 @@
 
 #include <mutex>
 #include <new>
+#include <typeinfo>
 
 namespace sirius::render {
 namespace {
@@ -128,12 +129,10 @@ bool ExcludeFinitePolarTurn(const FiniteTurnScreen& screen, const FinitePolarSha
     return true;
 }
 
-std::optional<StationaryChart> EvaluateFilmChart(const core::CameraConfig& camera,
-                                                 const core::KerrSchildParams& metric,
-                                                 const backend::DetectorLaunchFrame& launch,
-                                                 const DetectorCoordinate& origin,
-                                                 const PointDetectorFootprint& footprint,
-                                                 const FilmVector& box) {
+std::optional<StationaryChart> EvaluateFilmChart(
+    core::LensType lens, const core::CameraConfig& camera, const core::KerrSchildParams& metric,
+    const backend::DetectorLaunchFrame& launch, const DetectorCoordinate& origin,
+    const PointDetectorFootprint& footprint, const FilmVector& box) {
     const FilmJet z0(box[0], {Range(1.0), Range(0.0)});
     const FilmJet z1(box[1], {Range(0.0), Range(1.0)});
     const auto film = [&](unsigned axis) {
@@ -141,11 +140,8 @@ std::optional<StationaryChart> EvaluateFilmChart(const core::CameraConfig& camer
         return FilmJet(origin[axis]) + FilmJet(footprint.centre[axis]) +
                (FilmJet(row[0]) * z0 + FilmJet(row[1]) * z1);
     };
-    const auto& pupil = launch.pupil;
-    const auto q = core::camera_detail::ThinLensFilmVector(
-        core::camera_detail::FilmPlaneX(film(0), camera),
-        core::camera_detail::FilmPlaneY(film(1), camera), core::camera_detail::FilmTangent(camera),
-        camera.focus_distance, pupil.aperture_up, pupil.aperture_right);
+    const auto q =
+        core::camera_detail::FixedPupilFilmVector(film(0), film(1), camera, lens, launch.pupil);
     const FilmJet norm = sqrt(Square(q[0]) + Square(q[1]) + Square(q[2]));
     const std::array direction{q[0] / norm, q[1] / norm, q[2] / norm};
     std::array<FilmJet, 4> event, tangent;
@@ -430,18 +426,28 @@ std::shared_ptr<const KerrDetectorCatalogue> PrepareKerrDetectorCatalogue(
     return std::make_shared<KerrDetectorCatalogue>(stars.Stars());
 }
 
+std::optional<core::LensType> FixedPointDetectorLens(const core::ICamera& camera) {
+    const auto& type = typeid(camera);
+    if (type != typeid(core::ThinLensCamera) && type != typeid(core::PinholeCamera)) return {};
+    const auto lens = camera.GetLensType();
+    if (!core::camera_detail::SupportsFixedPupilFilm(lens, camera.GetConfig())) return {};
+    return lens;
+}
+
 std::optional<std::array<double, 3>> BoundKerrDetectorCells(
-    const KerrDetectorCatalogue& catalogue, double brightness, const core::CameraConfig& camera,
-    const backend::DetectorLaunchFrame& launch, const DetectorCoordinate& film_origin,
-    const PointDetectorFootprint& footprint, std::span<const PointDetectorCell> cells,
-    const std::function<bool()>& cancelled, std::size_t& remaining) {
+    const KerrDetectorCatalogue& catalogue, double brightness, core::LensType lens,
+    const core::CameraConfig& camera, const backend::DetectorLaunchFrame& launch,
+    const DetectorCoordinate& film_origin, const PointDetectorFootprint& footprint,
+    std::span<const PointDetectorCell> cells, const std::function<bool()>& cancelled,
+    std::size_t& remaining) {
     using core::KerrSchildParams;
     const auto& [mass, spin, charge, lambda] = launch.metric;
-    if (!(mass > spin && spin > 0.0) || charge != 0.0 || lambda != 0.0 || !RoundingEnvironment())
+    if (!(mass > spin && spin > 0.0) || charge != 0.0 || lambda != 0.0 || !RoundingEnvironment() ||
+        !core::camera_detail::SupportsFixedPupilFilm(lens, camera))
         return {};
     const KerrSchildParams metric{mass, spin, charge, lambda};
     const auto evaluate = [&](const FilmVector& region) {
-        return EvaluateFilmChart(camera, metric, launch, film_origin, footprint, region);
+        return EvaluateFilmChart(lens, camera, metric, launch, film_origin, footprint, region);
     };
     const auto hull = [](Range a, Range b) {
         return Range(std::min(a.lo, b.lo), std::max(a.hi, b.hi));
