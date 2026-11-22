@@ -8,7 +8,7 @@ using AffineLaunch = core::relativity::kerr_infinity_detail::DetectorRadialBound
 using AffinePhase = std::array<PupilAffine, 2>;
 
 struct AffineSkyWindow {
-    Range latitude, azimuth;
+    PupilAffine latitude, azimuth;
     unsigned quarter;
 };
 
@@ -246,12 +246,12 @@ inline std::optional<AffineSkyWindow> EncloseAffineSky(double mass, double spin,
     const Range fixed_phi = AtanUnit((launch.ny / launch.nx).Bounds()) +
                             spin_range / (Range(2.0) * distance) *
                                 LogBounds((Range(1.0) - lo * u) / (Range(1.0) - hi * u));
-    const Range azimuth = (PupilAffine(fixed_phi) + (*flight)[1] +
-                           (positive_lambda ? PupilAffine{} - phase_phi : phase_phi))
-                              .Bounds();
-    const Range abs_latitude = (amplitude * AffineSine(angle)).Bounds();
-    if (!abs_latitude.Finite() || !azimuth.Finite()) return {};
-    return AffineSkyWindow{north ? abs_latitude : Range{} - abs_latitude, azimuth, quarter};
+    const auto azimuth = PupilAffine(fixed_phi) + (*flight)[1] +
+                         (positive_lambda ? PupilAffine{} - phase_phi : phase_phi);
+    const auto absolute = amplitude * AffineSine(angle);
+    const auto latitude = north ? absolute : PupilAffine{} - absolute;
+    if (!latitude.Bounds().Finite() || !azimuth.Bounds().Finite()) return {};
+    return AffineSkyWindow{latitude, azimuth, quarter};
 }
 
 }  // namespace sirius::core::relativity::finite_tail_detail

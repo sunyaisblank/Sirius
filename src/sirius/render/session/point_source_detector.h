@@ -115,6 +115,10 @@ struct PointDetectorCell {
 struct PointDetectorCandidates {
     std::array<std::uint32_t, kPointDetectorProbeBatchSize> indices{};
     std::size_t count = 0;
+    // Optional complete root support in the queried chart. The detector
+    // wrappers test it against outward transforms of their actual children.
+    std::optional<PointDetectorCell> source_hull;
+    unsigned occupied_children = 0b1111;
 };
 
 // Return every possible source in the continuous film rectangle, including

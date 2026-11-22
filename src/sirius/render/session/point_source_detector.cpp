@@ -247,6 +247,7 @@ struct Estimate {
     bool certified_dark = false;
     bool bounded_omission = false;
     bool whole_sky_query = false;
+    unsigned occupied_children = 0b1111;
 };
 
 std::optional<PointDetectorCell> EncloseFilmCell(const PointDetectorFootprint& footprint,
@@ -263,6 +264,27 @@ std::optional<PointDetectorCell> EncloseFilmCell(const PointDetectorFootprint& f
         result.upper[axis] = region.hi;
     }
     return result;
+}
+
+std::optional<PointDetectorCandidates> QueryTransformedSources(
+    const PointDetectorFootprint& footprint, const PointDetectorCell& cell,
+    const PointDetectorCandidateQuery& query, std::size_t& remaining) {
+    const auto region = EncloseFilmCell(footprint, cell);
+    if (!region) return {};
+    auto sources = query(*region, remaining);
+    if (!sources || !sources->source_hull) return sources;
+    const auto& hull = *sources->source_hull;
+    const auto children = Cell{cell.lower, cell.upper, 0}.Children();
+    // The shared chart is scaled, and an original Gaussian can be tilted.
+    // Compare film rectangles after the transform to keep both cases closed.
+    for (unsigned i = 0; i < children.size(); ++i) {
+        const auto child = EncloseFilmCell(footprint, {children[i].lower, children[i].upper});
+        if (!child) continue;
+        for (unsigned axis = 0; axis < 2; ++axis)
+            if (hull.upper[axis] < child->lower[axis] || child->upper[axis] < hull.lower[axis])
+                sources->occupied_children &= ~(1U << i);
+    }
+    return sources;
 }
 
 class Detector {
@@ -737,7 +759,7 @@ class Detector {
         }
     }
 
-    Estimate Measure(const Cell& cell) {
+    Estimate Measure(const Cell& cell, bool possible_source = true) {
         Estimate result;
         if (!cell.IntersectsSupport()) {
             result.certified_dark = true;
@@ -745,6 +767,10 @@ class Detector {
         }
         if (++statistics_.cells > policy_.maximum_cells) Fail(PointDetectorFailure::WorkLimit);
         CheckCancellation();
+        if (!possible_source) {
+            result.certified_dark = true;
+            return result;
+        }
         if (dark_cell_) {
             const bool certified = dark_cell_(cell.lower, cell.upper, 0);
             CheckCancellation();
@@ -769,6 +795,18 @@ class Detector {
         if (certified_sources && certified_sources->count == 0) {
             result.certified_dark = true;
             return result;
+        }
+        if (certified_sources) {
+            result.occupied_children = certified_sources->occupied_children;
+            if (result.occupied_children == 0) {
+                result.certified_dark = true;
+                return result;
+            }
+            if (cell.depth + 3 <= policy_.maximum_depth &&
+                std::popcount(result.occupied_children) <= 2) {
+                result.regular = false;
+                return result;
+            }
         }
         const auto centre = cell.Centre();
         const double half = cell.Width() * .5;
@@ -1178,7 +1216,8 @@ class Detector {
         if (terminal) Fail(PointDetectorFailure::Unresolved);
         const auto children = cell.Children();
         std::array<Estimate, 4> estimates;
-        for (int i = 0; i < 4; ++i) estimates[i] = Measure(children[i]);
+        for (unsigned i = 0; i < children.size(); ++i)
+            estimates[i] = Measure(children[i], (coarse.occupied_children & (1U << i)) != 0);
         auto fine = Sum(estimates);
         if (fine.certified_dark) return fine;
         if (cell.depth >= policy_.minimum_depth &&
@@ -1186,10 +1225,16 @@ class Detector {
              cell.depth >= minimum_invisible_depth_) &&
             cell.depth + 2 <= policy_.maximum_depth && Agrees(cell, coarse, fine)) {
             std::array<Estimate, 4> validation;
-            for (int i = 0; i < 4; ++i) {
+            for (unsigned i = 0; i < children.size(); ++i) {
+                if (estimates[i].certified_dark) {
+                    validation[i] = estimates[i];
+                    continue;
+                }
                 const auto grandchildren = children[i].Children();
                 std::array<Estimate, 4> leaves;
-                for (int j = 0; j < 4; ++j) leaves[j] = Measure(grandchildren[j]);
+                for (unsigned j = 0; j < grandchildren.size(); ++j)
+                    leaves[j] = Measure(grandchildren[j],
+                                        (estimates[i].occupied_children & (1U << j)) != 0);
                 validation[i] = Sum(leaves);
             }
             auto checked = Sum(validation);
@@ -1330,8 +1375,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
         PointDetectorCandidateQuery normalized_candidates;
         if (candidate_query)
             normalized_candidates = [&](const PointDetectorCell& cell, std::size_t& remaining) {
-                const auto region = EncloseFilmCell(discovery_chart, cell);
-                return region ? candidate_query(*region, remaining) : std::nullopt;
+                return QueryTransformedSources(discovery_chart, cell, candidate_query, remaining);
             };
         std::vector<std::size_t> images;
         Detector engine(catalogue, brightness_scale, normalized, cancelled, discovery_policy,
@@ -1558,8 +1602,8 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                     if (candidate_query)
                         original_candidates = [&](const PointDetectorCell& cell,
                                                   std::size_t& remaining) {
-                            const auto region = EncloseFilmCell(footprint, cell);
-                            return region ? candidate_query(*region, remaining) : std::nullopt;
+                            return QueryTransformedSources(footprint, cell, candidate_query,
+                                                           remaining);
                         };
                     ScalarCellBound original_bound;
                     if (cell_bound)

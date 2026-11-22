@@ -591,14 +591,93 @@ std::optional<core::LensType> FixedPointDetectorLens(const core::ICamera& camera
     return lens;
 }
 
+namespace {
+struct SourceProjection {
+    Range latitude, azimuth;
+    Range offset;
+    FilmVector coefficient;
+
+    static SourceProjection PerpendicularTo(const AffineSkyWindow& sky, unsigned axis) {
+        const Range mu = axis == 0 ? sky.latitude.first : sky.latitude.second;
+        const Range phi = axis == 0 ? sky.azimuth.first : sky.azimuth.second;
+        const auto finite_midpoint = [](Range value) {
+            return value.Finite() ? std::midpoint(value.lo, value.hi) : 0.0;
+        };
+        const double normal_mu = finite_midpoint(phi), normal_phi = -finite_midpoint(mu);
+        const double scale = std::max(std::abs(normal_mu), std::abs(normal_phi));
+        if (!(scale > 0.0)) return {};
+        const Range a(normal_mu / scale), b(normal_phi / scale);
+        return {a,
+                b,
+                a * (sky.latitude.centre + sky.latitude.remainder) +
+                    b * (sky.azimuth.centre + sky.azimuth.remainder),
+                {a * sky.latitude.first + b * sky.azimuth.first,
+                 a * sky.latitude.second + b * sky.azimuth.second}};
+    }
+
+    bool Constrain(Range source_mu, Range source_phi, unsigned axis, FilmVector& film) const {
+        const Range target = latitude * source_mu + azimuth * source_phi;
+        const Range fixed = offset + coefficient[1 - axis] * film[1 - axis];
+        const Range reachable = fixed + coefficient[axis] * film[axis];
+        if (!target.Finite() || !reachable.Finite()) return true;
+        if (reachable.hi < target.lo || target.hi < reachable.lo) return false;
+
+        const auto slope = coefficient[axis];
+        Range inverse;
+        if (slope.lo > 0.0)
+            inverse = (target - fixed) / slope;
+        else if (slope.hi < 0.0)
+            inverse = (fixed - target) / (Range{} - slope);
+        else
+            return true;
+        if (!inverse.Finite()) return true;
+        auto& position = film[axis];
+        position = Range(std::max(position.lo, inverse.lo), std::min(position.hi, inverse.hi));
+        return position.Finite();
+    }
+};
+
+void IncludeFilm(std::optional<FilmVector>& total, const FilmVector& additional) {
+    if (!total) {
+        total = additional;
+        return;
+    }
+    for (unsigned axis = 0; axis < 2; ++axis)
+        (*total)[axis] = Range(std::min((*total)[axis].lo, additional[axis].lo),
+                               std::max((*total)[axis].hi, additional[axis].hi));
+}
+
+std::optional<FilmVector> SourceFilmSupport(const std::array<SourceProjection, 2>& projection,
+                                            Range sky_phi, Range source_mu, Range source_phi) {
+    const FilmVector full{Range(-1.0, 1.0), Range(-1.0, 1.0)};
+    if (!source_mu.Finite() || !source_phi.Finite()) return full;
+    const Range period = Range(2.0) * kPiBounds;
+    const Range windings = (sky_phi - source_phi) / period;
+    const double first = std::ceil(windings.lo), last = std::floor(windings.hi);
+    if (!windings.Finite() || Magnitude(windings) > 1000000.0 || last - first > 1.0) return full;
+    std::optional<FilmVector> support;
+    for (double lift = first; lift <= last; ++lift) {
+        auto local = full;
+        const Range longitude = source_phi + Range(lift) * period;
+        // Each projection suppresses the other film column. The interval
+        // solve still includes coefficient uncertainty and nonlinear error.
+        if (projection[0].Constrain(source_mu, longitude, 1, local) &&
+            projection[1].Constrain(source_mu, longitude, 0, local) &&
+            projection[0].Constrain(source_mu, longitude, 1, local))
+            IncludeFilm(support, local);
+    }
+    return support;
+}
+}  // namespace
+
 std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
     const KerrDetectorCatalogue& catalogue, core::LensType lens, const core::CameraConfig& camera,
     const backend::DetectorLaunchFrame& launch, const DetectorCoordinate& origin,
     const PointDetectorCell& cell, const std::function<bool()>& cancelled, std::size_t& remaining) {
     const auto& [mass, spin, charge, cosmological_constant] = launch.metric;
     if (!(mass > spin && spin > 0.0) || charge != 0.0 || cosmological_constant != 0.0 ||
-        !core::camera_detail::SupportsFixedPupilFilm(lens, camera) || remaining == 0 ||
-        (cancelled && cancelled()))
+        !RoundingEnvironment() || !core::camera_detail::SupportsFixedPupilFilm(lens, camera) ||
+        remaining == 0 || (cancelled && cancelled()))
         return {};
     const core::KerrSchildParams metric{mass, spin, charge, cosmological_constant};
     const auto x = PupilAffine::Coordinate(Range(cell.lower[0], cell.upper[0]), true);
@@ -609,17 +688,24 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
     if (!sky) return {};
     const auto* angular = catalogue.Get(cancelled);
     if (!angular) return {};
-    const Range latitude = Abs(sky->latitude);
+    const Range latitude = Abs(sky->latitude.Bounds()), azimuth = sky->azimuth.Bounds();
+    const bool north = sky->quarter % 4 < 2;
+    const std::array projection{SourceProjection::PerpendicularTo(*sky, 0),
+                                SourceProjection::PerpendicularTo(*sky, 1)};
+    std::optional<FilmVector> support;
     const auto disjoint = [](Range a, Range b) { return a.hi < b.lo || b.hi < a.lo; };
     PointDetectorCandidates candidates;
-    for (const auto& row : angular->Rows(sky->quarter % 4 < 2)) {
+    for (const auto& row : angular->Rows(north)) {
         if (row.entries.empty() || disjoint(latitude, row.latitude)) continue;
-        if (!row.Query(sky->azimuth, [&](const AngularCatalogue::Entry& entry) {
+        if (!row.Query(azimuth, [&](const AngularCatalogue::Entry& entry) {
                 if (remaining == 0 || (cancelled && cancelled())) return false;
                 --remaining;
-                if (disjoint(latitude, entry.latitude) ||
-                    !AzimuthMayMatch(sky->azimuth, entry.azimuth))
-                    return true;
+                if (disjoint(latitude, entry.latitude)) return true;
+                const Range signed_latitude = north ? entry.latitude : Range{} - entry.latitude;
+                const auto source =
+                    SourceFilmSupport(projection, azimuth, signed_latitude, entry.azimuth);
+                if (!source) return true;
+                IncludeFilm(support, *source);
                 if (candidates.count == candidates.indices.size()) return false;
                 candidates.indices[candidates.count++] = entry.source_index;
                 return true;
@@ -627,6 +713,11 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
             return {};
     }
     std::ranges::sort(std::span(candidates.indices).first(candidates.count));
+    if (support) {
+        const Range film_x = x.centre + x.first * (*support)[0];
+        const Range film_y = y.centre + y.second * (*support)[1];
+        candidates.source_hull = PointDetectorCell{{film_x.lo, film_y.lo}, {film_x.hi, film_y.hi}};
+    }
     return candidates;
 }
 
