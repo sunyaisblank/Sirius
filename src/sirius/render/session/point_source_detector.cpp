@@ -243,6 +243,123 @@ struct CertifiedImage {
     PointDetectorCell root;
 };
 
+bool FilmContains(const PointDetectorCell& outer, const PointDetectorCell& inner) {
+    return outer.lower[0] <= inner.lower[0] && inner.upper[0] <= outer.upper[0] &&
+           outer.lower[1] <= inner.lower[1] && inner.upper[1] <= outer.upper[1];
+}
+
+bool FilmDisjoint(const PointDetectorCell& a, const PointDetectorCell& b) {
+    return a.upper[0] < b.lower[0] || b.upper[0] < a.lower[0] || a.upper[1] < b.lower[1] ||
+           b.upper[1] < a.lower[1];
+}
+
+// Completed certificates live in the common physical film chart. Different
+// footprint charts may consult them only within the proved closed rectangle.
+class FilmCertificateCache {
+  public:
+    explicit FilmCertificateCache(const PointDetectorPolicy& policy)
+        : slots_(
+              std::bit_ceil(std::min(policy.maximum_cells, PointDetectorPolicy{}.maximum_cells))) {}
+
+    std::size_t ReservedBytes() const {
+        return slots_.capacity() * sizeof(Slot) + scales_.capacity() * sizeof(int);
+    }
+
+    std::optional<PointDetectorCandidates> Find(const PointDetectorCell& cell) const {
+        const auto scale = GridScale(cell);
+        if (!scale) return {};
+        const Coordinate centre{std::midpoint(cell.lower[0], cell.upper[0]),
+                                std::midpoint(cell.lower[1], cell.upper[1])};
+        for (const int level : scales_) {
+            if (level < *scale) continue;
+            const auto position = GridPosition(centre, level);
+            if (!position) continue;
+            const auto& slot = slots_[SlotIndex(*position, level)];
+            if (!slot.proof || slot.position != *position || slot.level != level ||
+                !FilmContains(slot.proof->domain, cell))
+                continue;
+            const auto& image = slot.proof->image;
+            if (!image || FilmDisjoint(cell, image->root)) return PointDetectorCandidates{};
+            if (!FilmContains(cell, image->root)) continue;
+            PointDetectorCandidates result;
+            result.indices[0] = image->source;
+            result.count = 1;
+            result.source_hull = image->root;
+            result.unique_root = image->root;
+            return result;
+        }
+        return {};
+    }
+
+    void Remember(const PointDetectorCell& domain, const PointDetectorCandidates& candidates) {
+        std::optional<CertifiedImage> image;
+        if (candidates.count != 0) {
+            if (candidates.count != 1 || !candidates.unique_root ||
+                !FilmContains(domain, *candidates.unique_root) ||
+                !GridScale(*candidates.unique_root))
+                return;
+            image = CertifiedImage{candidates.indices[0], *candidates.unique_root};
+        }
+        const auto level = GridScale(domain);
+        if (!level) return;
+        const auto first = GridPosition(domain.lower, *level);
+        const auto last = GridPosition(domain.upper, *level);
+        if (!first || !last || (*last)[0] - (*first)[0] > 1 || (*last)[1] - (*first)[1] > 1) return;
+        if (std::ranges::find(scales_, *level) == scales_.end()) scales_.push_back(*level);
+        for (double y = (*first)[1]; y <= (*last)[1]; y += 1.0)
+            for (double x = (*first)[0]; x <= (*last)[0]; x += 1.0) {
+                const Coordinate position{x, y};
+                auto& slot = slots_[SlotIndex(position, *level)];
+                // Prefer the containing certificate. A collision can
+                // only cause a miss, since lookup also checks containment.
+                if (slot.proof && slot.position == position && slot.level == *level &&
+                    FilmContains(slot.proof->domain, domain))
+                    continue;
+                slot = {position, *level, Proof{domain, image}};
+            }
+    }
+
+  private:
+    struct Proof {
+        PointDetectorCell domain;
+        std::optional<CertifiedImage> image;
+    };
+    struct Slot {
+        Coordinate position{};
+        int level = 0;
+        std::optional<Proof> proof;
+    };
+
+    static std::optional<int> GridScale(const PointDetectorCell& cell) {
+        using finite_tail::Range;
+        const Range x(cell.lower[0], cell.upper[0]), y(cell.lower[1], cell.upper[1]);
+        if (!x.Finite() || !y.Finite()) return {};
+        const double width = std::max(x.hi - x.lo, y.hi - y.lo);
+        if (!Positive(width)) return {};
+        int level = 0;
+        const auto fraction = std::frexp(width, &level);
+        return fraction == .5 ? level - 1 : level;
+    }
+
+    static std::optional<Coordinate> GridPosition(Coordinate point, int level) {
+        for (double& coordinate : point) {
+            coordinate = std::floor(std::scalbn(coordinate, -level));
+            if (!(std::abs(coordinate) < 0x1p52)) return {};
+        }
+        return point;
+    }
+
+    std::size_t SlotIndex(Coordinate position, int level) const {
+        const auto key =
+            CoordinateHash(position) ^
+            std::rotl(std::uint64_t(std::uint32_t(level)) * UINT64_C(0x9e3779b97f4a7c15), 19);
+        return key & (slots_.size() - 1);
+    }
+
+    std::vector<Slot> slots_;
+    std::vector<int> scales_;
+};
+
 struct Estimate {
     Rgb rgb{};
     Rgb error{};
@@ -917,8 +1034,7 @@ class Detector {
         return true;
     }
 
-    Estimate Measure(const Cell& cell, bool possible_source = true,
-                     const std::optional<CertifiedImage>& inherited = {}) {
+    Estimate Measure(const Cell& cell, const std::optional<CertifiedImage>& inherited = {}) {
         Estimate result;
         if (!cell.IntersectsSupport()) {
             result.certified_dark = true;
@@ -926,10 +1042,6 @@ class Detector {
         }
         if (++statistics_.cells > policy_.maximum_cells) Fail(PointDetectorFailure::WorkLimit);
         CheckCancellation();
-        if (!possible_source) {
-            result.certified_dark = true;
-            return result;
-        }
         if (inherited && MeasureCertified(cell, *inherited, result)) return result;
         if (dark_cell_) {
             const bool certified = dark_cell_(cell.lower, cell.upper, 0);
@@ -1294,6 +1406,25 @@ class Detector {
         return mask;
     }
 
+    std::array<Estimate, 4> MeasureChildren(const std::array<Cell, 4>& children,
+                                            const Estimate& parent) {
+        std::array<Estimate, 4> estimates;
+        for (unsigned i = 0; i < children.size(); ++i) {
+            CheckCancellation();
+            const auto& child = children[i];
+            // The parent proof already accounts for these disjoint areas.
+            // Only surviving regions enter the cell evaluator and its ledger.
+            if ((parent.occupied_children & (1U << i)) == 0 ||
+                (parent.certificate &&
+                 FilmDisjoint({child.lower, child.upper}, parent.certificate->root))) {
+                estimates[i].certified_dark = true;
+                continue;
+            }
+            estimates[i] = Measure(child, parent.certificate);
+        }
+        return estimates;
+    }
+
     Estimate Refine(const Cell& cell, const Estimate& coarse) {
         if (coarse.certified_dark || !cell.IntersectsSupport()) return coarse;
         const bool terminal = cell.depth >= policy_.maximum_depth;
@@ -1323,10 +1454,7 @@ class Detector {
         }
         if (terminal) Fail(PointDetectorFailure::Unresolved);
         const auto children = cell.Children();
-        std::array<Estimate, 4> estimates;
-        for (unsigned i = 0; i < children.size(); ++i)
-            estimates[i] = Measure(children[i], (coarse.occupied_children & (1U << i)) != 0,
-                                   coarse.certificate);
+        auto estimates = MeasureChildren(children, coarse);
         auto fine = Sum(estimates);
         if (fine.certified_dark) return fine;
         if (cell.depth >= policy_.minimum_depth &&
@@ -1340,12 +1468,7 @@ class Detector {
                     continue;
                 }
                 const auto grandchildren = children[i].Children();
-                std::array<Estimate, 4> leaves;
-                for (unsigned j = 0; j < grandchildren.size(); ++j)
-                    leaves[j] =
-                        Measure(grandchildren[j], (estimates[i].occupied_children & (1U << j)) != 0,
-                                estimates[i].certificate);
-                validation[i] = Sum(leaves);
+                validation[i] = Sum(MeasureChildren(grandchildren, estimates[i]));
             }
             auto checked = Sum(validation);
             if ((!checked.has_hidden_probe || cell.depth >= minimum_invisible_depth_) &&
@@ -1599,6 +1722,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
         return failure(PointDetectorFailure::InvalidInput);
     // Failed discovery still performed real work. Add operation counts, but
     // caches are sequential and their peak reservation is the maximum, not sum.
+    std::optional<FilmCertificateCache> certificates;
     const auto account = [&](const PointDetectorStatistics& work) {
         statistics.probes += work.probes;
         statistics.probe_requests += work.probe_requests;
@@ -1612,8 +1736,9 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
         statistics.roots += work.roots;
         statistics.inner_attempts += work.inner_attempts;
         statistics.tail_attempts += work.tail_attempts;
-        statistics.reserved_cache_bytes =
-            std::max(statistics.reserved_cache_bytes, work.reserved_cache_bytes);
+        statistics.reserved_cache_bytes = std::max(
+            statistics.reserved_cache_bytes,
+            work.reserved_cache_bytes + (certificates ? certificates->ReservedBytes() : 0));
         statistics.maximum_root_coordinate_error =
             std::max(statistics.maximum_root_coordinate_error, work.maximum_root_coordinate_error);
     };
@@ -1631,6 +1756,19 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                 !Solve(footprint.chart_from_standard, {0, 1}))
                 return failure(PointDetectorFailure::InvalidInput);
         }
+        PointDetectorCandidateQuery query;
+        if (candidate_query) {
+            certificates.emplace(policy);
+            query = [&](const PointDetectorCell& cell, std::size_t& remaining) {
+                if (auto proof = certificates->Find(cell)) {
+                    ++statistics.reused_film_certificates;
+                    return proof;
+                }
+                auto proof = candidate_query(cell, remaining);
+                if (proof) certificates->Remember(cell, *proof);
+                return proof;
+            };
+        }
         PointDetectorBatchResult result;
         result.samples.resize(footprints.size());
         std::vector<std::size_t> indices(footprints.size());
@@ -1646,9 +1784,9 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                 auto shared_policy = policy;
                 shared_policy.maximum_probes =
                     std::min(policy.maximum_probes, remaining_shared_probes);
-                const auto batch = EvaluatePointDetectorBatch(
-                    catalogue, brightness_scale, packets, sample, cancelled, shared_policy,
-                    sample_batch, dark_cell, candidate_query);
+                const auto batch = EvaluatePointDetectorBatch(catalogue, brightness_scale, packets,
+                                                              sample, cancelled, shared_policy,
+                                                              sample_batch, dark_cell, query);
                 const auto& work = batch ? batch->statistics : batch.error().statistics;
                 account(work);
                 remaining_shared_probes -= std::min(remaining_shared_probes, work.probes);
@@ -1709,11 +1847,10 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                             return region && dark_cell(region->lower, region->upper, splits);
                         };
                     PointDetectorCandidateQuery original_candidates;
-                    if (candidate_query)
+                    if (query)
                         original_candidates = [&](const PointDetectorCell& cell,
                                                   std::size_t& remaining) {
-                            return QueryTransformedSources(footprint, cell, candidate_query,
-                                                           remaining);
+                            return QueryTransformedSources(footprint, cell, query, remaining);
                         };
                     ScalarCellBound original_bound;
                     if (cell_bound)

@@ -69,6 +69,7 @@ struct PointDetectorStatistics {
     std::size_t newton_steps = 0;
     std::size_t roots = 0;
     std::size_t reserved_cache_bytes = 0;
+    std::size_t reused_film_certificates = 0;
     std::size_t inner_attempts = 0;
     std::size_t tail_attempts = 0;
     double maximum_root_coordinate_error = 0;
