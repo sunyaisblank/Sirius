@@ -835,13 +835,6 @@ TEST(PointSourceDetector, GroupSplitsAnUnrepresentedGapAndKeepsOriginalOutputOrd
 }
 
 TEST(PointSourceDetector, AdjacentFourByFourBeamsShareOneImageDiscovery) {
-    const core::StarfieldSpatialIndex catalogue({Star(.76 * kScale, 1.73 * kScale)});
-    const auto& star = catalogue.Stars().front();
-    const double x = double(star.direction_y) / star.direction_x;
-    const double y = double(star.direction_z) / star.direction_x;
-    const DetectorCoordinate film{x / kScale, y / kScale};
-    const PointDetectorCell root{{film[0] - 1e-10, film[1] - 1e-10},
-                                 {film[0] + 1e-10, film[1] + 1e-10}};
     constexpr double sigma = .73;
     std::array<PointDetectorFootprint, 16> footprints;
     for (unsigned i = 0; i < footprints.size(); ++i)
@@ -849,34 +842,69 @@ TEST(PointSourceDetector, AdjacentFourByFourBeamsShareOneImageDiscovery) {
     const PointDetectorSampler sample = [](DetectorCoordinate q) {
         return Gnomonic(kScale * q[0], kScale * q[1], kScale, kScale);
     };
-    double widest_query = 0;
-    const PointDetectorCandidateQuery query = [&](const PointDetectorCell& cell, std::size_t&) {
-        widest_query = std::max(widest_query, cell.upper[0] - cell.lower[0]);
-        PointDetectorCandidates result;
-        bool contained = true;
-        for (unsigned axis = 0; axis < 2; ++axis) {
-            if (cell.upper[axis] < root.lower[axis] || root.upper[axis] < cell.lower[axis])
-                return std::optional{result};
-            contained &= cell.lower[axis] < root.lower[axis] && root.upper[axis] < cell.upper[axis];
+    const std::array sources{Star(.76 * kScale, 1.73 * kScale), Star(.94 * kScale, 1.81 * kScale)};
+    for (std::size_t count : {std::size_t{1}, sources.size()}) {
+        SCOPED_TRACE(count);
+        const core::StarfieldSpatialIndex catalogue(
+            std::vector<core::StarEntry>(sources.begin(), sources.begin() + count));
+        std::array<DetectorCoordinate, 2> film{};
+        std::array<double, 2> determinant{};
+        for (std::size_t i = 0; i < catalogue.Stars().size(); ++i) {
+            const auto& star = catalogue.Stars()[i];
+            const double x = double(star.direction_y) / star.direction_x;
+            const double y = double(star.direction_z) / star.direction_x;
+            film[i] = {x / kScale, y / kScale};
+            determinant[i] = sigma * sigma * kScale * kScale / std::pow(1 + x * x + y * y, 1.5);
         }
-        result.count = 1;
-        result.source_hull = root;
-        if (contained) result.regular_roots.emplace()[0] = root;
-        return std::optional{result};
-    };
-    const auto result =
-        EvaluatePointDetectorGroup(catalogue, 1, footprints, sample, {}, {}, {}, {}, {}, {}, query);
-    ASSERT_TRUE(result) << static_cast<int>(result.error().reason);
-    EXPECT_LT(widest_query, 3.0);
-    EXPECT_EQ(result->statistics.probes, 2U);
-    for (std::size_t i = 0; i < footprints.size(); ++i) {
-        const auto& centre = footprints[i].centre;
-        const auto expected =
-            Expected(star, {(film[0] - centre[0]) / sigma, (film[1] - centre[1]) / sigma},
-                     sigma * sigma * kScale * kScale / std::pow(1 + x * x + y * y, 1.5));
-        for (unsigned channel = 0; channel < expected.size(); ++channel)
-            EXPECT_NEAR(result->samples[i].rgb[channel], expected[channel],
-                        2e-6 * expected[channel]);
+        double widest_query = 0;
+        bool proved_all = false;
+        const PointDetectorCandidateQuery query = [&](const PointDetectorCell& cell, std::size_t&) {
+            widest_query = std::max(widest_query, cell.upper[0] - cell.lower[0]);
+            PointDetectorCandidates result;
+            std::array<PointDetectorCell, kPointDetectorRegularImageCapacity> roots{};
+            bool contained = true;
+            for (std::uint32_t i = 0; i < count; ++i) {
+                const PointDetectorCell root{{film[i][0] - 1e-10, film[i][1] - 1e-10},
+                                             {film[i][0] + 1e-10, film[i][1] + 1e-10}};
+                bool disjoint = false, interior = true;
+                for (unsigned axis = 0; axis < 2; ++axis) {
+                    disjoint |=
+                        cell.upper[axis] < root.lower[axis] || root.upper[axis] < cell.lower[axis];
+                    interior &=
+                        cell.lower[axis] < root.lower[axis] && root.upper[axis] < cell.upper[axis];
+                }
+                if (disjoint) continue;
+                contained &= interior;
+                roots[result.count] = root;
+                result.indices[result.count++] = i;
+            }
+            if (contained && result.count) {
+                result.regular_roots = roots;
+                proved_all |= result.count == count;
+            }
+            return std::optional{result};
+        };
+        const auto result = EvaluatePointDetectorGroup(catalogue, 1, footprints, sample, {}, {}, {},
+                                                       {}, {}, {}, query);
+        ASSERT_TRUE(result) << static_cast<int>(result.error().reason);
+        EXPECT_TRUE(proved_all);
+        EXPECT_LT(widest_query, 3.0);
+        EXPECT_EQ(result->statistics.probes, 2 * count);
+        for (std::size_t i = 0; i < footprints.size(); ++i) {
+            const auto& centre = footprints[i].centre;
+            std::array<double, 3> expected{};
+            for (std::size_t j = 0; j < count; ++j) {
+                const auto contribution =
+                    Expected(catalogue.Stars()[j],
+                             {(film[j][0] - centre[0]) / sigma, (film[j][1] - centre[1]) / sigma},
+                             determinant[j]);
+                for (unsigned channel = 0; channel < expected.size(); ++channel)
+                    expected[channel] += contribution[channel];
+            }
+            for (unsigned channel = 0; channel < expected.size(); ++channel)
+                EXPECT_NEAR(result->samples[i].rgb[channel], expected[channel],
+                            2e-6 * expected[channel]);
+        }
     }
 }
 
