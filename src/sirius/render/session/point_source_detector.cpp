@@ -238,6 +238,29 @@ using ScalarCellBound =
 using GroupedCellBound =
     std::function<std::optional<Rgb>(std::span<const PointDetectorCell>, std::size_t&)>;
 
+// Separate detector invocations own their work. Their caches live
+// sequentially, so the budget needs the peak plus any common storage.
+void AccountDiscovery(PointDetectorStatistics& statistics, const PointDetectorStatistics& work,
+                      std::size_t shared_bytes = 0) {
+    statistics.probes += work.probes;
+    statistics.probe_requests += work.probe_requests;
+    statistics.probe_cache_comparisons += work.probe_cache_comparisons;
+    statistics.probe_batches += work.probe_batches;
+    statistics.maximum_probe_batch =
+        std::max(statistics.maximum_probe_batch, work.maximum_probe_batch);
+    statistics.cells += work.cells;
+    statistics.candidate_visits += work.candidate_visits;
+    statistics.newton_steps += work.newton_steps;
+    statistics.roots += work.roots;
+    statistics.outside_original_support += work.outside_original_support;
+    statistics.inner_attempts += work.inner_attempts;
+    statistics.tail_attempts += work.tail_attempts;
+    statistics.reserved_cache_bytes =
+        std::max(statistics.reserved_cache_bytes, work.reserved_cache_bytes + shared_bytes);
+    statistics.maximum_root_coordinate_error =
+        std::max(statistics.maximum_root_coordinate_error, work.maximum_root_coordinate_error);
+}
+
 struct CertifiedImage {
     std::uint32_t source;
     PointDetectorCell root;
@@ -483,7 +506,8 @@ class Detector {
           original_support_(original_support) {}
 
     std::expected<PointDetectorResult, PointDetectorError> Run(
-        std::vector<std::size_t>* images = nullptr) {
+        std::vector<std::size_t>* images = nullptr,
+        const Cell& support = Cell{{-4, -4}, {4, 4}, 0}) {
         try {
             if (!sampler_ || !std::isfinite(brightness_) || brightness_ < 0 ||
                 !ValidPolicy(policy_))
@@ -496,7 +520,6 @@ class Detector {
                                                roots_.capacity() * sizeof(ImageRoot) +
                                                probe_slots_.capacity() * sizeof(std::size_t);
             CheckCancellation();
-            const Cell support{{-4, -4}, {4, 4}, 0};
             auto result = Refine(support, Measure(support));
             if (result.bounded_omission) {
                 using finite_tail::Range;
@@ -1549,12 +1572,14 @@ std::expected<PointDetectorResult, PointDetectorError> EvaluatePointDetector(
         .Run();
 }
 
-std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetectorBatch(
+namespace {
+std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegions(
     const core::StarfieldSpatialIndex& catalogue, double brightness_scale,
     std::span<const PointDetectorFootprint> footprints, const PointDetectorSampler& sample,
     const std::function<bool()>& cancelled, const PointDetectorPolicy& policy,
     const PointDetectorProbeBatchSampler& sample_batch, const PointDetectorDarkCell& dark_cell,
-    const PointDetectorCandidateQuery& candidate_query) {
+    const PointDetectorCandidateQuery& candidate_query,
+    std::span<PointDetectorStatistics> sector_work) {
     PointDetectorStatistics statistics;
     const auto failure = [&](PointDetectorFailure reason) {
         return std::unexpected(PointDetectorError{reason, statistics});
@@ -1653,100 +1678,156 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
         const auto support =
             candidate_query ? EncloseOriginalSupport(footprints, centre, scale, policy.root_error)
                             : std::vector<PointDetectorCell>{};
-        std::vector<std::size_t> images;
-        Detector engine(catalogue, brightness_scale, normalized, cancelled, discovery_policy,
-                        normalized_batch, normalized_dark, policy.minimum_depth + extra_depth,
-                        nullptr, nullptr, normalized_candidates ? &normalized_candidates : nullptr,
-                        support);
-        const auto discovery = engine.Run(&images);
-        if (!discovery) return std::unexpected(discovery.error());
-        statistics = discovery->statistics;
+        const Cell whole{{-4, -4}, {4, 4}, 0};
+        const auto quadrants = whole.Children();
+        const auto regions =
+            sector_work.empty() ? std::span(&whole, 1) : std::span<const Cell>(quadrants);
         PointDetectorBatchResult result;
         result.samples.resize(footprints.size());
-        result.statistics = statistics;
-        for (std::size_t packet = 0; packet < footprints.size(); ++packet) {
-            const auto& footprint = footprints[packet];
-            const auto& inverse = inverses[packet];
-            const double inverse_norm = norm(inverse);
-            const double conditioning = norm(footprint.chart_from_standard) * inverse_norm;
-            if (!std::isfinite(conditioning)) return failure(PointDetectorFailure::Unresolved);
-            auto map = footprint.chart_from_standard;
-            for (auto& row : map)
-                for (auto& value : row) value /= scale;
-            auto& output = result.samples[packet];
-            for (const auto index : images) {
-                const auto image = engine.Image(index);
-                if (cancelled && cancelled()) return failure(PointDetectorFailure::Cancelled);
-                const Coordinate delta{(centre[0] - footprint.centre[0]) + scale * image.z[0],
-                                       (centre[1] - footprint.centre[1]) + scale * image.z[1]};
-                const Coordinate original{inverse[0][0] * delta[0] + inverse[0][1] * delta[1],
-                                          inverse[1][0] * delta[0] + inverse[1][1] * delta[1]};
-                const double radius = std::hypot(original[0], original[1]);
-                const double uncertainty =
-                    scale * inverse_norm * image.uncertainty +
-                    64 * std::numeric_limits<double>::epsilon() * conditioning * (1 + radius);
-                // The original hard support cannot be decided from a root
-                // interval that straddles it. Keep the entire batch private so
-                // its caller can resolve that original packet independently.
-                if (std::abs(radius - 4) <= uncertainty)
-                    return failure(PointDetectorFailure::Unresolved);
-                // A resolved image outside this original support contributes
-                // exactly zero; do not compose or transfer an unused density.
-                if (radius > 4 && std::isfinite(radius)) continue;
-                const auto response = core::MakePointImageResponse(image.point.source_derivative,
-                                                                   map, policy.geometry_error);
-                if (!response) return failure(PointDetectorFailure::Unresolved);
-                const auto density = response->DensityAtOriginalRoot(original);
-                if (!density) return failure(PointDetectorFailure::Arithmetic);
-                if (*density == 0) continue;
-                const auto& star = catalogue.Stars()[image.star];
-                const auto rgb = core::spectral::TransferPointSourceBand(
-                    star.temperature_K, image.point.camera_over_source_frequency,
-                    static_cast<double>(star.Intensity()) * brightness_scale, *density);
-                if (!rgb) return failure(PointDetectorFailure::Arithmetic);
-                const double correction =
-                    std::hypot(image.z[0] - image.previous_z[0], image.z[1] - image.previous_z[1]);
-                Rgb prior_rgb{};
-                if (correction > 0) {
-                    const auto prior = core::MakePointImageResponse(
-                        image.previous.source_derivative, map, policy.geometry_error);
-                    if (!prior) return failure(PointDetectorFailure::Unresolved);
-                    const auto prior_density = prior->DensityAtOriginalRoot(original);
-                    if (!prior_density) return failure(PointDetectorFailure::Arithmetic);
-                    const auto transferred = core::spectral::TransferPointSourceBand(
-                        star.temperature_K, image.previous.camera_over_source_frequency,
-                        static_cast<double>(star.Intensity()) * brightness_scale, *prior_density);
-                    if (!transferred) return failure(PointDetectorFailure::Arithmetic);
-                    for (int channel = 0; channel < 3; ++channel)
-                        prior_rgb[channel] = (*transferred)[channel] * image.previous.transmission;
-                }
-                const double weight_error =
-                    std::expm1(4 * uncertainty + .5 * uncertainty * uncertainty);
-                for (int channel = 0; channel < 3; ++channel) {
-                    const double contribution = (*rgb)[channel] * image.point.transmission;
-                    const double smooth_error =
-                        correction > 0 ? 2 * std::abs(contribution - prior_rgb[channel]) *
-                                             image.uncertainty / correction
-                                       : 0;
-                    output.rgb[channel] += contribution;
-                    output.estimated_error[channel] +=
-                        smooth_error +
-                        contribution * (weight_error + response->arithmetic_area_bound +
-                                        128 * std::numeric_limits<double>::epsilon());
-                    if (!std::isfinite(output.rgb[channel]) ||
-                        !std::isfinite(output.estimated_error[channel]))
-                        return failure(PointDetectorFailure::Arithmetic);
+        for (std::size_t region = 0; region < regions.size(); ++region) {
+            std::vector<std::size_t> images;
+            Detector engine(catalogue, brightness_scale, normalized, cancelled, discovery_policy,
+                            normalized_batch, normalized_dark, policy.minimum_depth + extra_depth,
+                            nullptr, nullptr,
+                            normalized_candidates ? &normalized_candidates : nullptr, support);
+            const auto discovery = engine.Run(&images, regions[region]);
+            const auto& work = discovery ? discovery->statistics : discovery.error().statistics;
+            AccountDiscovery(statistics, work);
+            if (!sector_work.empty()) sector_work[region] = work;
+            if (!discovery) return failure(discovery.error().reason);
+            if (!sector_work.empty()) {
+                for (const auto index : images) {
+                    const auto image = engine.Image(index);
+                    // A root whose uncertainty reaches an internal face
+                    // cannot select a unique region owner.
+                    for (unsigned axis = 0; axis < 2; ++axis)
+                        if ((regions[region].lower[axis] == 0 &&
+                             !(image.z[axis] > image.uncertainty)) ||
+                            (regions[region].upper[axis] == 0 &&
+                             !(image.z[axis] < -image.uncertainty)))
+                            return failure(PointDetectorFailure::Unresolved);
                 }
             }
+            for (std::size_t packet = 0; packet < footprints.size(); ++packet) {
+                const auto& footprint = footprints[packet];
+                const auto& inverse = inverses[packet];
+                const double inverse_norm = norm(inverse);
+                const double conditioning = norm(footprint.chart_from_standard) * inverse_norm;
+                if (!std::isfinite(conditioning)) return failure(PointDetectorFailure::Unresolved);
+                auto map = footprint.chart_from_standard;
+                for (auto& row : map)
+                    for (auto& value : row) value /= scale;
+                auto& output = result.samples[packet];
+                for (const auto index : images) {
+                    const auto image = engine.Image(index);
+                    if (cancelled && cancelled()) return failure(PointDetectorFailure::Cancelled);
+                    const Coordinate delta{(centre[0] - footprint.centre[0]) + scale * image.z[0],
+                                           (centre[1] - footprint.centre[1]) + scale * image.z[1]};
+                    const Coordinate original{inverse[0][0] * delta[0] + inverse[0][1] * delta[1],
+                                              inverse[1][0] * delta[0] + inverse[1][1] * delta[1]};
+                    const double radius = std::hypot(original[0], original[1]);
+                    const double uncertainty =
+                        scale * inverse_norm * image.uncertainty +
+                        64 * std::numeric_limits<double>::epsilon() * conditioning * (1 + radius);
+                    // The original hard support cannot be decided from a root
+                    // interval that straddles it. Keep the entire batch private so
+                    // its caller can resolve that original packet independently.
+                    if (std::abs(radius - 4) <= uncertainty)
+                        return failure(PointDetectorFailure::Unresolved);
+                    // A resolved image outside this original support contributes
+                    // exactly zero; do not compose or transfer an unused density.
+                    if (radius > 4 && std::isfinite(radius)) continue;
+                    const auto response = core::MakePointImageResponse(
+                        image.point.source_derivative, map, policy.geometry_error);
+                    if (!response) return failure(PointDetectorFailure::Unresolved);
+                    const auto density = response->DensityAtOriginalRoot(original);
+                    if (!density) return failure(PointDetectorFailure::Arithmetic);
+                    if (*density == 0) continue;
+                    const auto& star = catalogue.Stars()[image.star];
+                    const auto rgb = core::spectral::TransferPointSourceBand(
+                        star.temperature_K, image.point.camera_over_source_frequency,
+                        static_cast<double>(star.Intensity()) * brightness_scale, *density);
+                    if (!rgb) return failure(PointDetectorFailure::Arithmetic);
+                    const double correction = std::hypot(image.z[0] - image.previous_z[0],
+                                                         image.z[1] - image.previous_z[1]);
+                    Rgb prior_rgb{};
+                    if (correction > 0) {
+                        const auto prior = core::MakePointImageResponse(
+                            image.previous.source_derivative, map, policy.geometry_error);
+                        if (!prior) return failure(PointDetectorFailure::Unresolved);
+                        const auto prior_density = prior->DensityAtOriginalRoot(original);
+                        if (!prior_density) return failure(PointDetectorFailure::Arithmetic);
+                        const auto transferred = core::spectral::TransferPointSourceBand(
+                            star.temperature_K, image.previous.camera_over_source_frequency,
+                            static_cast<double>(star.Intensity()) * brightness_scale,
+                            *prior_density);
+                        if (!transferred) return failure(PointDetectorFailure::Arithmetic);
+                        for (int channel = 0; channel < 3; ++channel)
+                            prior_rgb[channel] =
+                                (*transferred)[channel] * image.previous.transmission;
+                    }
+                    const double weight_error =
+                        std::expm1(4 * uncertainty + .5 * uncertainty * uncertainty);
+                    for (int channel = 0; channel < 3; ++channel) {
+                        const double contribution = (*rgb)[channel] * image.point.transmission;
+                        const double smooth_error =
+                            correction > 0 ? 2 * std::abs(contribution - prior_rgb[channel]) *
+                                                 image.uncertainty / correction
+                                           : 0;
+                        output.rgb[channel] += contribution;
+                        output.estimated_error[channel] +=
+                            smooth_error +
+                            contribution * (weight_error + response->arithmetic_area_bound +
+                                            128 * std::numeric_limits<double>::epsilon());
+                        if (!std::isfinite(output.rgb[channel]) ||
+                            !std::isfinite(output.estimated_error[channel]))
+                            return failure(PointDetectorFailure::Arithmetic);
+                    }
+                }
+            }
+        }
+        for (const auto& output : result.samples)
             for (int channel = 0; channel < 3; ++channel)
                 if (output.estimated_error[channel] >
                     policy.absolute_rgb_error + policy.relative_rgb_error * output.rgb[channel])
                     return failure(PointDetectorFailure::Unresolved);
-        }
+        result.statistics = statistics;
         return result;
     } catch (const std::bad_alloc&) {
         return failure(PointDetectorFailure::WorkLimit);
     }
+}
+
+bool FourAdjacentFootprints(std::span<const PointDetectorFootprint> footprints,
+                            std::span<const std::size_t> indices) {
+    if (indices.size() != 4) return false;
+    Coordinate lower = footprints[indices.front()].centre, upper = lower;
+    for (const auto index : indices)
+        for (unsigned axis = 0; axis < 2; ++axis) {
+            lower[axis] = std::min(lower[axis], footprints[index].centre[axis]);
+            upper[axis] = std::max(upper[axis], footprints[index].centre[axis]);
+        }
+    if (upper[0] - lower[0] != 1 || upper[1] - lower[1] != 1) return false;
+    unsigned corners = 0;
+    for (const auto index : indices) {
+        const auto& centre = footprints[index].centre;
+        if ((centre[0] != lower[0] && centre[0] != upper[0]) ||
+            (centre[1] != lower[1] && centre[1] != upper[1]))
+            return false;
+        corners |= 1U << ((centre[0] == upper[0]) + 2 * (centre[1] == upper[1]));
+    }
+    return corners == 0b1111;
+}
+}  // namespace
+
+std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetectorBatch(
+    const core::StarfieldSpatialIndex& catalogue, double brightness_scale,
+    std::span<const PointDetectorFootprint> footprints, const PointDetectorSampler& sample,
+    const std::function<bool()>& cancelled, const PointDetectorPolicy& policy,
+    const PointDetectorProbeBatchSampler& sample_batch, const PointDetectorDarkCell& dark_cell,
+    const PointDetectorCandidateQuery& candidate_query) {
+    return EvaluateDetectorRegions(catalogue, brightness_scale, footprints, sample, cancelled,
+                                   policy, sample_batch, dark_cell, candidate_query, {});
 }
 
 std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetectorGroup(
@@ -1764,29 +1845,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
     if (footprints.empty() || footprints.size() > kPointDetectorBatchCapacity || !sample ||
         !ValidPolicy(policy) || !std::isfinite(brightness_scale) || brightness_scale < 0)
         return failure(PointDetectorFailure::InvalidInput);
-    // Failed discovery still performed real work. Add operation counts, but
-    // caches are sequential and their peak reservation is the maximum, not sum.
     std::optional<FilmCertificateCache> certificates;
-    const auto account = [&](const PointDetectorStatistics& work) {
-        statistics.probes += work.probes;
-        statistics.probe_requests += work.probe_requests;
-        statistics.probe_cache_comparisons += work.probe_cache_comparisons;
-        statistics.probe_batches += work.probe_batches;
-        statistics.maximum_probe_batch =
-            std::max(statistics.maximum_probe_batch, work.maximum_probe_batch);
-        statistics.cells += work.cells;
-        statistics.candidate_visits += work.candidate_visits;
-        statistics.newton_steps += work.newton_steps;
-        statistics.roots += work.roots;
-        statistics.outside_original_support += work.outside_original_support;
-        statistics.inner_attempts += work.inner_attempts;
-        statistics.tail_attempts += work.tail_attempts;
-        statistics.reserved_cache_bytes = std::max(
-            statistics.reserved_cache_bytes,
-            work.reserved_cache_bytes + (certificates ? certificates->ReservedBytes() : 0));
-        statistics.maximum_root_coordinate_error =
-            std::max(statistics.maximum_root_coordinate_error, work.maximum_root_coordinate_error);
-    };
     try {
         // Validate geometry before any spatial ordering. In particular, NaN
         // centres must never enter a comparator and singular kernels must not
@@ -1822,32 +1881,55 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
         const auto evaluate =
             [&](auto&& self, std::span<std::size_t> subset) -> std::optional<PointDetectorFailure> {
             if (cancelled && cancelled()) return PointDetectorFailure::Cancelled;
-            if (subset.size() > 1 && remaining_shared_probes >= 512) {
+            const bool partitioned = query && FourAdjacentFootprints(footprints, subset);
+            std::array<PointDetectorStatistics, 4> sector_work{};
+            const auto account = [&](const PointDetectorStatistics& work) {
+                AccountDiscovery(statistics, work,
+                                 certificates ? certificates->ReservedBytes() : 0);
+            };
+            if (partitioned || (subset.size() > 1 && remaining_shared_probes >= 512)) {
                 std::vector<PointDetectorFootprint> packets;
                 packets.reserve(subset.size());
                 for (const auto index : subset) packets.push_back(footprints[index]);
                 auto shared_policy = policy;
-                shared_policy.maximum_probes =
-                    std::min(policy.maximum_probes, remaining_shared_probes);
-                const auto batch = EvaluatePointDetectorBatch(catalogue, brightness_scale, packets,
-                                                              sample, cancelled, shared_policy,
-                                                              sample_batch, dark_cell, query);
+                if (!partitioned)
+                    shared_policy.maximum_probes =
+                        std::min(policy.maximum_probes, remaining_shared_probes);
+                const auto batch = EvaluateDetectorRegions(
+                    catalogue, brightness_scale, packets, sample, cancelled, shared_policy,
+                    sample_batch, dark_cell, query,
+                    partitioned ? std::span<PointDetectorStatistics>(sector_work)
+                                : std::span<PointDetectorStatistics>{});
                 const auto& work = batch ? batch->statistics : batch.error().statistics;
                 account(work);
-                remaining_shared_probes -= std::min(remaining_shared_probes, work.probes);
+                if (!partitioned)
+                    remaining_shared_probes -= std::min(remaining_shared_probes, work.probes);
                 if (batch) {
                     for (std::size_t i = 0; i < subset.size(); ++i)
                         result.samples[subset[i]] = batch->samples[i];
                     return std::nullopt;
                 }
-                // Inputs were validated above. An invalid derived envelope
-                // (overflow or an unrepresentable scaled root tolerance) can
-                // still leave smaller original footprints represented.
                 if (batch.error().reason == PointDetectorFailure::Cancelled)
                     return batch.error().reason;
             }
-            if (subset.size() == 1 || remaining_shared_probes < 512) {
-                for (const auto index : subset) {
+            if (partitioned || subset.size() == 1 || remaining_shared_probes < 512) {
+                for (std::size_t i = 0; i < subset.size(); ++i) {
+                    const auto index = subset[i];
+                    auto leaf_policy = policy;
+                    if (partitioned) {
+                        // Each film region spends one allocated detector
+                        // budget. Do not grant it again on scalar retry.
+                        const auto remaining = [](std::size_t limit, std::size_t spent) {
+                            return limit - std::min(limit, spent);
+                        };
+                        leaf_policy.maximum_probes =
+                            remaining(policy.maximum_probes, sector_work[i].probes);
+                        leaf_policy.maximum_cells =
+                            remaining(policy.maximum_cells, sector_work[i].cells);
+                        leaf_policy.maximum_candidate_visits = remaining(
+                            policy.maximum_candidate_visits, sector_work[i].candidate_visits);
+                        if (!ValidPolicy(leaf_policy)) return PointDetectorFailure::WorkLimit;
+                    }
                     const auto& footprint = footprints[index];
                     const auto& m = footprint.chart_from_standard;
                     const PointDetectorSampler original = [&](const Coordinate& z)
@@ -1910,7 +1992,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                             return grouped_cell_bound(footprint, cells, remaining);
                         };
                     const auto leaf =
-                        Detector(catalogue, brightness_scale, original, cancelled, policy,
+                        Detector(catalogue, brightness_scale, original, cancelled, leaf_policy,
                                  original_batch, original_dark, 0,
                                  original_bound ? &original_bound : nullptr,
                                  original_grouped_bound ? &original_grouped_bound : nullptr,

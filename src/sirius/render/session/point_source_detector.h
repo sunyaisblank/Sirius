@@ -182,6 +182,8 @@ EvaluatePointDetectorBatch(const core::StarfieldSpatialIndex& catalogue, double 
 // and finish unresolved leaves with the original scalar detector. The shared
 // attempts consume at most max(1024, 128*sample_count) extra probes in total;
 // exhaustion of that scheduling budget never relaxes an original leaf's policy.
+// Four adjacent beams at a shared pupil can spend their original detector
+// budgets on disjoint common film regions. A retry only has the remaining work.
 // Cancellation or any failed original footprint withholds the entire result.
 [[nodiscard]] std::expected<PointDetectorBatchResult, PointDetectorError>
 EvaluatePointDetectorGroup(const core::StarfieldSpatialIndex& catalogue, double brightness_scale,
