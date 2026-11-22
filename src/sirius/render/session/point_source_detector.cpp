@@ -1912,7 +1912,10 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                 if (batch.error().reason == PointDetectorFailure::Cancelled)
                     return batch.error().reason;
             }
-            if (partitioned || subset.size() == 1 || remaining_shared_probes < 512) {
+            // The supplemental allowance only controls speculative shared
+            // attempts. Spatial sorting can still assemble adjacent beams
+            // for their primary four-detector allocation.
+            if (partitioned || subset.size() == 1 || (remaining_shared_probes < 512 && !query)) {
                 for (std::size_t i = 0; i < subset.size(); ++i) {
                     const auto index = subset[i];
                     auto leaf_policy = policy;
