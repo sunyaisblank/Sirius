@@ -9,9 +9,10 @@ namespace sirius::core::relativity::finite_tail_detail {
 using AffineLaunch = core::relativity::kerr_infinity_detail::DetectorRadialBounds<PupilAffine>;
 using AffinePhase = std::array<PupilAffine, 2>;
 
-struct AffineSkyWindow {
-    PupilAffine latitude, azimuth;
+struct AffineFilmMap {
+    std::array<PupilAffine, 2> coordinates;
     unsigned quarter;
+    std::optional<Range> source_latitude;
 };
 
 inline std::optional<AffinePhase> EncloseAffineFlight(double mass, double spin,
@@ -231,10 +232,13 @@ struct PolarCorrections {
     }
 };
 
-inline std::optional<AffineSkyWindow> EncloseAffineSky(double mass, double spin,
-                                                       const AffineLaunch& launch,
-                                                       const std::function<bool()>& cancelled,
-                                                       bool tight_polar = false) {
+// Enclose signed latitude and unwrapped azimuth. With a source direction,
+// enclose the scaled polar time and longitude residuals of that image instead.
+inline std::optional<AffineFilmMap> EncloseAffineFilmMap(double mass, double spin,
+                                                         const AffineLaunch& launch,
+                                                         const std::function<bool()>& cancelled,
+                                                         bool tight_polar = false,
+                                                         const FilmVector* source = nullptr) {
     const PupilAffine lambda = (PupilAffine{} - launch.angular) / (PupilAffine{} - launch.energy);
     const PupilAffine normalized_carter = launch.carter / Square(launch.energy);
     const bool northbound = launch.mu_rate.Bounds().lo > 0.0;
@@ -294,20 +298,27 @@ inline std::optional<AffineSkyWindow> EncloseAffineSky(double mass, double spin,
     const auto target = increases ? total_time - PupilAffine(quarter) * quarter_time
                                   : PupilAffine(quarter + 1) * quarter_time - total_time;
     if (!(target.Bounds().lo >= 0.0 && target.Bounds().hi <= half_pi.Bounds().lo)) return {};
-    // The scaled polar time is angle plus the correction. The exact
-    // inverse is within -C(target)/T' on the quarter.
-    const auto first_correction = integrate(target);
-    const Range time_density =
-        Range(1.0) /
-        sqrt(Range(1.0) + correction.ratio.Bounds() * amplitude2.Bounds() * Range(0.0, 1.0));
     auto angle = target;
-    if (tight_polar) {
-        angle = target - first_correction[0];
-        if (!(angle.Bounds().lo >= 0.0 && angle.Bounds().hi <= half_pi.Bounds().hi)) return {};
-        const auto residual = angle - target + integrate(angle)[0];
-        angle.remainder = angle.remainder + (Range{} - residual.Bounds()) / time_density;
+    if (source) {
+        // At an image, the catalogue latitude and the local amplitude
+        // determine the polar angle without inverting the flight time.
+        angle = AffineAsin(PupilAffine(Abs((*source)[0])) / amplitude);
     } else {
-        angle.remainder = angle.remainder + (Range{} - first_correction[0].Bounds()) / time_density;
+        // The scaled polar time is angle plus the correction. Its inverse
+        // is within -C(target)/T' on the quarter.
+        const Range time_density =
+            Range(1.0) /
+            sqrt(Range(1.0) + correction.ratio.Bounds() * amplitude2.Bounds() * Range(0.0, 1.0));
+        const auto first_correction = integrate(target);
+        if (tight_polar) {
+            angle = target - first_correction[0];
+            if (!(angle.Bounds().lo >= 0.0 && angle.Bounds().hi <= half_pi.Bounds().hi)) return {};
+            const auto residual = angle - target + integrate(angle)[0];
+            angle.remainder = angle.remainder + (Range{} - residual.Bounds()) / time_density;
+        } else {
+            angle.remainder =
+                angle.remainder + (Range{} - first_correction[0].Bounds()) / time_density;
+        }
     }
     if (!(angle.Bounds().lo >= 0.0 && angle.Bounds().hi <= half_pi.Bounds().hi)) return {};
     const auto endpoint_correction = integrate(angle);
@@ -325,10 +336,16 @@ inline std::optional<AffineSkyWindow> EncloseAffineSky(double mass, double spin,
                                 LogBounds((Range(1.0) - lo * u) / (Range(1.0) - hi * u));
     const auto azimuth = PupilAffine(fixed_phi) + (*flight)[1] +
                          (positive_lambda ? PupilAffine{} - phase_phi : phase_phi);
+    if (source) {
+        const auto time_residual = target - angle - endpoint_correction[0];
+        const auto longitude_residual = azimuth - PupilAffine((*source)[1]);
+        if (!time_residual.Bounds().Finite() || !longitude_residual.Bounds().Finite()) return {};
+        return AffineFilmMap{{time_residual, longitude_residual}, quarter, (*source)[0]};
+    }
     const auto absolute = amplitude * AffineSine(angle);
     const auto latitude = north ? absolute : PupilAffine{} - absolute;
     if (!latitude.Bounds().Finite() || !azimuth.Bounds().Finite()) return {};
-    return AffineSkyWindow{latitude, azimuth, quarter};
+    return AffineFilmMap{{latitude, azimuth}, quarter};
 }
 
 }  // namespace sirius::core::relativity::finite_tail_detail

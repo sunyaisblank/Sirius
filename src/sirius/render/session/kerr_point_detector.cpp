@@ -597,9 +597,10 @@ struct SourceProjection {
     Range offset;
     FilmVector coefficient;
 
-    static SourceProjection PerpendicularTo(const AffineSkyWindow& sky, unsigned axis) {
-        const Range mu = axis == 0 ? sky.latitude.first : sky.latitude.second;
-        const Range phi = axis == 0 ? sky.azimuth.first : sky.azimuth.second;
+    static SourceProjection PerpendicularTo(const AffineFilmMap& map, unsigned axis) {
+        const auto& [first, second] = map.coordinates;
+        const Range mu = axis == 0 ? first.first : first.second;
+        const Range phi = axis == 0 ? second.first : second.second;
         const auto finite_midpoint = [](Range value) {
             return value.Finite() ? std::midpoint(value.lo, value.hi) : 0.0;
         };
@@ -609,10 +610,8 @@ struct SourceProjection {
         const Range a(normal_mu / scale), b(normal_phi / scale);
         return {a,
                 b,
-                a * (sky.latitude.centre + sky.latitude.remainder) +
-                    b * (sky.azimuth.centre + sky.azimuth.remainder),
-                {a * sky.latitude.first + b * sky.azimuth.first,
-                 a * sky.latitude.second + b * sky.azimuth.second}};
+                a * (first.centre + first.remainder) + b * (second.centre + second.remainder),
+                {a * first.first + b * second.first, a * first.second + b * second.second}};
     }
 
     bool Constrain(Range source_mu, Range source_phi, unsigned axis, FilmVector& film) const {
@@ -687,9 +686,10 @@ RegularImageProof ProveRegularImage(core::LensType lens, const core::CameraConfi
                                     const core::KerrSchildParams& metric,
                                     const backend::DetectorLaunchFrame& launch,
                                     const DetectorCoordinate& origin, const FilmVector& outer,
-                                    FilmVector support, const AffineSkyWindow& outer_sky,
+                                    FilmVector support, const AffineFilmMap& outer_sky,
                                     const AngularCatalogue::Entry& entry,
-                                    const std::function<bool()>& cancelled) {
+                                    const std::function<bool()>& cancelled,
+                                    bool use_source_phase = false) {
     const auto extent = [](Range range) { return range.hi - range.lo; };
     const double width = std::max(extent(outer[0]), extent(outer[1]));
     // Try one tight source exclusion on a regular subdivision cell.
@@ -697,19 +697,28 @@ RegularImageProof ProveRegularImage(core::LensType lens, const core::CameraConfi
     if (!(width <= .125)) return {};
 
     const Range period = Range(2.0) * kPiBounds;
-    const auto wraps = (outer_sky.azimuth.Bounds() - entry.azimuth) / period;
+    const auto wraps = (outer_sky.coordinates[1].Bounds() - entry.azimuth) / period;
     if (!wraps.Finite() || Magnitude(wraps) > 1000000.0 ||
         std::ceil(wraps.lo) != std::floor(wraps.hi))
         return {};
     const Range latitude = outer_sky.quarter % 4 < 2 ? entry.latitude : Range{} - entry.latitude;
     const FilmVector target{latitude, entry.azimuth + Range(std::ceil(wraps.lo)) * period};
 
-    const auto patch = [&](const FilmVector& box) {
-        if (cancelled && cancelled()) return std::optional<AffineSkyWindow>{};
+    const auto patch = [&](const FilmVector& box, const FilmVector* source = nullptr) {
+        if (cancelled && cancelled()) return std::optional<AffineFilmMap>{};
         const auto x = PupilAffine::Coordinate(box[0], true);
         const auto y = PupilAffine::Coordinate(box[1], false);
         const auto state = EvaluateFilmLaunch(lens, camera, metric, launch, origin, {}, x, y);
-        return state ? EncloseAffineSky(metric.M, metric.a, *state, cancelled, true) : std::nullopt;
+        return state ? EncloseAffineFilmMap(metric.M, metric.a, *state, cancelled, true, source)
+                     : std::nullopt;
+    };
+    const auto restrict_film = [&](const FilmVector& normalized) {
+        const auto candidate = MapFilmSupport(support, normalized);
+        if (!std::ranges::all_of(candidate, &Range::Finite)) return false;
+        for (unsigned axis = 0; axis < 2; ++axis)
+            support[axis] = Range(std::max(support[axis].lo, candidate[axis].lo),
+                                  std::min(support[axis].hi, candidate[axis].hi));
+        return true;
     };
 
     // Keep every possible root when restricting the film region. Padding a
@@ -721,14 +730,27 @@ RegularImageProof ProveRegularImage(core::LensType lens, const core::CameraConfi
         const std::array projection{SourceProjection::PerpendicularTo(*sky, 0),
                                     SourceProjection::PerpendicularTo(*sky, 1)};
         const auto root =
-            SourceFilmSupport(projection, sky->azimuth.Bounds(), latitude, entry.azimuth);
+            SourceFilmSupport(projection, sky->coordinates[1].Bounds(), latitude, entry.azimuth);
         if (!root) return {.empty = true};
-        const auto candidate = MapFilmSupport(support, *root);
-        for (unsigned axis = 0; axis < 2; ++axis) {
-            if (!candidate[axis].Finite()) return {};
-            support[axis] = Range(std::max(support[axis].lo, candidate[axis].lo),
-                                  std::min(support[axis].hi, candidate[axis].hi));
-            if (support[axis].hi < support[axis].lo) return {.empty = true};
+        if (!restrict_film(*root)) return {};
+        if (!std::ranges::all_of(support, &Range::Finite)) return {.empty = true};
+        if (use_source_phase) {
+            if (const auto residual = patch(support, &target);
+                residual && residual->quarter == outer_sky.quarter) {
+                auto local = FilmVector{Range(-1.0, 1.0), Range(-1.0, 1.0)};
+                const std::array rows{SourceProjection::PerpendicularTo(*residual, 0),
+                                      SourceProjection::PerpendicularTo(*residual, 1)};
+                const bool separated =
+                    std::ranges::any_of(residual->coordinates, [](const auto& x) {
+                        const auto bound = x.Bounds();
+                        return bound.lo > 0.0 || bound.hi < 0.0;
+                    });
+                if (separated || !rows[0].Constrain({}, {}, 1, local) ||
+                    !rows[1].Constrain({}, {}, 0, local) || !rows[0].Constrain({}, {}, 1, local))
+                    return {.empty = true};
+                if (!restrict_film(local)) return {};
+                if (!std::ranges::all_of(support, &Range::Finite)) return {.empty = true};
+            }
         }
         if (i == 0 && extent(support[0]) >= .75 * extent(outer[0]) &&
             extent(support[1]) >= .75 * extent(outer[1]))
@@ -744,8 +766,9 @@ RegularImageProof ProveRegularImage(core::LensType lens, const core::CameraConfi
                           std::min(outer[axis].hi, support[axis].hi + pad));
         if (!box[axis].Finite() || box[axis].lo >= box[axis].hi) return {};
     }
-    const auto enclosed = patch(box);
-    const auto anchor = patch({Range(centre[0]), Range(centre[1])});
+    const auto* source = use_source_phase ? &target : nullptr;
+    const auto enclosed = patch(box, source);
+    const auto anchor = patch({Range(centre[0]), Range(centre[1])}, source);
     if (!enclosed || !anchor || enclosed->quarter != outer_sky.quarter ||
         anchor->quarter != outer_sky.quarter)
         return {};
@@ -765,8 +788,9 @@ RegularImageProof ProveRegularImage(core::LensType lens, const core::CameraConfi
     if (!contraction) return {};
     const auto& [inverse, departure, _] = *contraction;
     if (!(Abs(inverse[0][0] * inverse[1][1] - inverse[0][1] * inverse[1][0]).lo > 0.0)) return {};
-    const FilmVector value{anchor->latitude.Bounds() - target[0],
-                           anchor->azimuth.Bounds() - target[1]};
+    FilmVector value{anchor->coordinates[0].Bounds(), anchor->coordinates[1].Bounds()};
+    if (!use_source_phase)
+        for (unsigned axis = 0; axis < 2; ++axis) value[axis] = value[axis] - target[axis];
     FilmVector fixed;
     for (unsigned axis = 0; axis < 2; ++axis) {
         fixed[axis] =
@@ -816,7 +840,7 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
     const auto y = PupilAffine::Coordinate(Range(cell.lower[1], cell.upper[1]), false);
     const auto state = EvaluateFilmLaunch(lens, camera, metric, launch, origin, {}, x, y);
     if (!state) return {};
-    const auto sky = EncloseAffineSky(mass, spin, *state, cancelled);
+    const auto sky = EncloseAffineFilmMap(mass, spin, *state, cancelled);
     if (!sky) {
         if (mode != PointDetectorQueryMode::Terminal || (cancelled && cancelled())) return {};
         // A closed film box can cross a polar turn. The regular chart
@@ -832,7 +856,8 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
     }
     const auto* angular = catalogue.Get(cancelled);
     if (!angular) return {};
-    const Range latitude = Abs(sky->latitude.Bounds()), azimuth = sky->azimuth.Bounds();
+    const Range latitude = Abs(sky->coordinates[0].Bounds()),
+                azimuth = sky->coordinates[1].Bounds();
     const bool north = sky->quarter % 4 < 2;
     const std::array projection{SourceProjection::PerpendicularTo(*sky, 0),
                                 SourceProjection::PerpendicularTo(*sky, 1)};
@@ -885,9 +910,12 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
             std::optional<FilmVector> enclosed_support;
             for (std::size_t i = 0; i < sources.size(); ++i) {
                 const auto& source = sources[i];
-                const auto image =
-                    ProveRegularImage(lens, camera, metric, launch, origin, bounds,
-                                      clip(source.film), *sky, *source.entry, cancelled);
+                auto image = ProveRegularImage(lens, camera, metric, launch, origin, bounds,
+                                               clip(source.film), *sky, *source.entry, cancelled);
+                if (!image.empty && !image.root && mode == PointDetectorQueryMode::Terminal)
+                    image =
+                        ProveRegularImage(lens, camera, metric, launch, origin, bounds,
+                                          clip(source.film), *sky, *source.entry, cancelled, true);
                 if (image.empty) continue;
                 if (!image.root) {
                     // Proven exclusions remain valid when a later source

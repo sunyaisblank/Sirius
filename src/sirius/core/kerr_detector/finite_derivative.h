@@ -11,7 +11,7 @@ inline std::optional<FilmPhase> EncloseForwardRadialDerivative(double mass, doub
                                                                const StationaryChart& chart,
                                                                const FilmJet& momentum,
                                                                const FilmJet& carter,
-                                                               unsigned panels) {
+                                                               unsigned panels, bool tight) {
     using namespace core::relativity::kerr_infinity_detail;
     const auto coefficients =
         RadialCoefficients(mass, spin, FilmJet(-1.0), FilmJet(0.0) - momentum, carter);
@@ -50,6 +50,41 @@ inline std::optional<FilmPhase> EncloseForwardRadialDerivative(double mass, doub
     FilmPhase result;
     const FilmJet two_mass(Range(2.0) * Range(mass)), a2(Square(Range(spin)));
     const auto drag_linear = (FilmJet{} - two_mass) * FilmJet(spin);
+    if (tight) {
+        // Apply the enclosed Gauss rule to the parameter derivatives of the
+        // deflated flight integrands themselves, including both leg lengths.
+        constexpr unsigned gauss_panels = 16;
+        for (const auto& limit : {sqrt(turn - FilmJet(chart.inverse_start)), sqrt(turn)}) {
+            for (unsigned axis = 0; axis < 2; ++axis) {
+                const auto differential = [&](auto fraction) {
+                    using N = decltype(fraction);
+                    using Jet = RadialJet<N>;
+                    const auto lift = [&](const FilmJet& value) {
+                        return Jet(N(value.value), N(value.derivative[axis]));
+                    };
+                    const Jet q = lift(limit) * Jet(fraction);
+                    const Jet u = lift(turn) - q * q, u2 = u * u;
+                    const auto h = EvaluateRadial(std::array{lift(factor[0]), lift(factor[1]),
+                                                             lift(factor[2]), lift(factor[3])},
+                                                  u);
+                    const Jet time = Jet(2.0) * lift(limit) / sqrt(h);
+                    const Jet drag = (lift(drag_linear) * u + lift(momentum) * lift(a2) * u2) /
+                                     (Jet(1.0) - lift(two_mass) * u + lift(a2) * u2);
+                    return std::array{time.dual, (time * drag).dual};
+                };
+                for (unsigned i = 0; i < gauss_panels; ++i) {
+                    const auto part =
+                        PhaseGaussPanel(Range(double(i) / gauss_panels),
+                                        Range(double(i + 1) / gauss_panels), differential);
+                    for (unsigned j = 0; j < part.size(); ++j) {
+                        if (!part[j].Finite()) return {};
+                        result[j].derivative[axis] = result[j].derivative[axis] + part[j];
+                    }
+                }
+            }
+        }
+        return result;
+    }
     // Composite interval quadrature of the regularized radial integrands.
     // Differentiate the normalized leg length as well as the potential.
     const FilmJet stride(1.0 / panels);
@@ -92,8 +127,9 @@ inline std::optional<ChartProof> ProveForwardImageChart(const ForwardDerivative&
 
 inline std::optional<ForwardDerivative> EncloseForwardDerivative(double mass, double spin,
                                                                  const FilmRadialState& state,
-                                                                 const AffineSkyWindow& enclosure,
+                                                                 const AffineFilmMap& enclosure,
                                                                  unsigned panels = 128) {
+    const auto& source_latitude = enclosure.source_latitude;
     const auto chart = MakeStationaryChart(state, spin);
     if (!chart || !(chart->initial_mu.lo > 0.0) ||
         !(chart->mu_rate.hi < 0.0 || chart->mu_rate.lo > 0.0) ||
@@ -103,7 +139,8 @@ inline std::optional<ForwardDerivative> EncloseForwardDerivative(double mass, do
     const auto lambda = (FilmJet{} - state.angular) / (FilmJet{} - state.energy);
     const auto carter = state.carter / Square(state.energy);
     const auto eta = carter - Square(lambda - FilmJet(spin));
-    const auto radial = EncloseForwardRadialDerivative(mass, spin, *chart, lambda, carter, panels);
+    const auto radial = EncloseForwardRadialDerivative(mass, spin, *chart, lambda, carter, panels,
+                                                       source_latitude.has_value());
     if (!radial) return {};
     const FilmJet a2(Square(Range(spin)));
     const auto b = FilmJet(2.0) * a2 - carter - FilmJet(2.0) * FilmJet(spin) * lambda;
@@ -135,7 +172,11 @@ inline std::optional<ForwardDerivative> EncloseForwardDerivative(double mass, do
     const auto ratio = state.mu / amplitude;
     const Range initial = AsinBounds(ratio.value);
     const Range quarter = kPiBounds * Range(.5);
-    const Range endpoint = AsinBounds(Abs(enclosure.latitude.Bounds()) / amplitude.value);
+    const auto target_ratio =
+        source_latitude ? FilmJet(Abs(*source_latitude)) / amplitude : FilmJet{};
+    const Range endpoint =
+        AsinBounds(source_latitude ? target_ratio.value
+                                   : Abs(enclosure.coordinates[0].Bounds()) / amplitude.value);
     if (!initial.Finite() || !endpoint.Finite()) return {};
     const auto initial_partial = integrate(initial), quarter_partial = integrate(quarter);
     const auto final_fixed = integrate(endpoint);
@@ -160,11 +201,37 @@ inline std::optional<ForwardDerivative> EncloseForwardDerivative(double mass, do
     const auto cos_endpoint = Range(CosPoint(endpoint.hi).lo, CosPoint(endpoint.lo).hi);
     result.endpoint_gain = {latitude_sign * amplitude.value * cos_endpoint,
                             azimuth_sign * end_sign * endpoint_density[1].value};
+    const auto root_omega = source_latitude ? sqrt(omega2) : FilmJet{};
+    const auto target_divisor =
+        source_latitude ? sqrt(Range(1.0) - Square(target_ratio.value)) : Range{};
+    if (source_latitude)
+        result.endpoint_gain[0] = Range{} - root_omega.value * endpoint_density[0].value;
     for (unsigned axis = 0; axis < 2; ++axis) {
         const auto elapsed = polar_delta(0, axis) + (*radial)[0].derivative[axis];
         const auto endpoint_time =
             increasing ? elapsed - Range(k) * quarter_partial[0].derivative[axis]
                        : Range(k + 1) * quarter_partial[0].derivative[axis] - elapsed;
+        if (source_latitude) {
+            // The residual is the unscaled time difference times sqrt(omega2).
+            // Its endpoint angle comes from the source latitude, so only the
+            // local polar amplitude contributes to the angle derivative.
+            const auto target_angle = target_ratio.derivative[axis] / target_divisor;
+            result.endpoint_gradient[axis] = target_angle;
+            result.offset[0][axis] =
+                root_omega.value * (endpoint_time - final_fixed[0].derivative[axis]) +
+                root_omega.derivative[axis] *
+                    (enclosure.coordinates[0].Bounds() / root_omega.value);
+            result.offset[1][axis] =
+                (*radial)[1].derivative[axis] +
+                azimuth_sign *
+                    (Range(increasing ? k : k + 1) * quarter_partial[1].derivative[axis] +
+                     end_sign * final_fixed[1].derivative[axis] - polar_delta(1, axis));
+            for (unsigned row = 0; row < 2; ++row)
+                derivative[row][axis] =
+                    result.offset[row][axis] + result.endpoint_gain[row] * target_angle;
+            if (!derivative[0][axis].Finite() || !derivative[1][axis].Finite()) return {};
+            continue;
+        }
         const auto endpoint_angle =
             (endpoint_time - final_fixed[0].derivative[axis]) / endpoint_density[0].value;
         const auto end_azimuth =
