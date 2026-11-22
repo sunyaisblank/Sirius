@@ -2,6 +2,8 @@
 
 #include "sirius/core/kerr_detector/finite_screen.h"
 
+#include <tuple>
+
 namespace sirius::core::relativity::finite_tail_detail {
 
 using AffineLaunch = core::relativity::kerr_infinity_detail::DetectorRadialBounds<PupilAffine>;
@@ -259,17 +261,33 @@ inline std::optional<AffineSkyWindow> EncloseAffineSky(double mass, double spin,
     };
     const PupilAffine half_pi(kPiBounds * Range(.5));
     const PupilAffine initial_angle = AffineAsin(launch.mu / amplitude);
-    const auto quarter_correction = integrate(half_pi);
-    const auto initial_correction = integrate(initial_angle);
-    const auto quarter_time = half_pi + quarter_correction[0];
-    const auto initial_time = initial_angle + initial_correction[0];
-    const auto start_time =
-        northbound ? initial_time : PupilAffine(2.0) * quarter_time - initial_time;
-    const auto total_time = start_time + sqrt(omega2) * (*flight)[0];
-    const Range count = (total_time / quarter_time).Bounds();
-    if (!count.Finite() || !(count.lo >= 0.0) || count.hi >= std::numeric_limits<unsigned>::max())
-        return {};
-    const unsigned quarter = static_cast<unsigned>(count.lo);
+    const auto radial_time = sqrt(omega2) * (*flight)[0];
+    const auto polar_start = [&] {
+        const auto quarter_correction = integrate(half_pi);
+        const auto initial_correction = integrate(initial_angle);
+        const auto quarter_time = half_pi + quarter_correction[0];
+        const auto initial_time = initial_angle + initial_correction[0];
+        const auto start_time =
+            northbound ? initial_time : PupilAffine(2.0) * quarter_time - initial_time;
+        return std::tuple{quarter_correction, initial_correction, quarter_time,
+                          start_time + radial_time};
+    };
+    auto [quarter_correction, initial_correction, quarter_time, total_time] = polar_start();
+    auto count = (total_time / quarter_time).Bounds();
+    const auto valid_count = [](Range n) {
+        return n.Finite() && n.lo >= 0.0 && n.hi < std::numeric_limits<unsigned>::max();
+    };
+    if (!valid_count(count)) return {};
+    auto quarter = static_cast<unsigned>(count.lo);
+    if (!tight_polar && static_cast<unsigned>(count.hi) - quarter == 1) {
+        // Refine the polar integration before treating the neighboring
+        // quarter as reachable. The radial flight enclosure is shared.
+        tight_polar = true;
+        std::tie(quarter_correction, initial_correction, quarter_time, total_time) = polar_start();
+        count = (total_time / quarter_time).Bounds();
+        if (!valid_count(count)) return {};
+        quarter = static_cast<unsigned>(count.lo);
+    }
     if (quarter != static_cast<unsigned>(count.hi)) return {};
     const bool increases = quarter % 2 == 0;
     const bool north = quarter % 4 < 2;
