@@ -869,13 +869,25 @@ class Detector {
             if (!total.Finite()) return std::numeric_limits<double>::infinity();
             return finite_tail::Widen(0.0, std::sqrt(total.hi)).hi;
         };
-        const auto consistent = [&](std::size_t image) {
-            const auto& cached = roots_[image];
-            return enclosed_error(cached.z) <= cached.uncertainty &&
-                   cached.uncertainty <= policy_.root_error;
+        const auto reconcile = [&](std::size_t image) {
+            auto& cached = roots_[image];
+            const double error = std::max(cached.uncertainty, enclosed_error(cached.z));
+            if (!(error <= policy_.root_error)) return false;
+            // A cached position and its full error ball must belong to this
+            // same cell before its bound can be enlarged. A sibling could
+            // otherwise have measured it with the old bound.
+            for (unsigned axis = 0; axis < 2; ++axis) {
+                const Range location = Range(cached.z[axis]) + Range(-error, error);
+                if (!(cell.lower[axis] < location.lo && location.hi < cell.upper[axis]))
+                    return false;
+            }
+            cached.uncertainty = error;
+            statistics_.maximum_root_coordinate_error =
+                std::max(statistics_.maximum_root_coordinate_error, error);
+            return true;
         };
         auto image = ReusableImage(certificate.source, cell);
-        if (image && !consistent(*image)) return false;
+        if (image && !reconcile(*image)) return false;
         if (!image) {
             const Coordinate seed{
                 std::midpoint(certificate.root.lower[0], certificate.root.upper[0]),
@@ -894,7 +906,7 @@ class Detector {
             if (state.uncertainty > policy_.root_error) return false;
             bool unresolved = false;
             image = FinishImageSearch(state, unresolved);
-            if (!image || unresolved || !consistent(*image)) return false;
+            if (!image || unresolved || !reconcile(*image)) return false;
         }
         Estimate estimate;
         bool unresolved = false;
