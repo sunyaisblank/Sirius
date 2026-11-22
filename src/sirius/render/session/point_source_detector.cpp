@@ -568,14 +568,15 @@ class Detector {
         statistics_.reserved_cache_bytes =
             std::max(statistics_.reserved_cache_bytes,
                      ReservedCacheBytes() + previous_probes * sizeof(CachedProbe));
-        const auto slots_needed = std::bit_ceil(2 * capacity);
+        const auto slots_needed =
+            std::bit_ceil(2 * std::min(probes_.capacity(), policy_.maximum_probes));
         if (slots_needed <= probe_slots_.size()) return;
         std::vector<std::size_t> slots(slots_needed, kEmptyProbe);
         probe_slots_.swap(slots);
         statistics_.reserved_cache_bytes =
             std::max(statistics_.reserved_cache_bytes,
                      ReservedCacheBytes() + slots.capacity() * sizeof(std::size_t));
-        // Only the slots move. Roots and in-flight searches keep probe indices.
+        // Rehash by index to keep roots and in-flight searches valid.
         for (std::size_t i = 0; i < probes_.size(); ++i) probe_slots_[ProbeSlot(probes_[i].z)] = i;
     }
     void PrepareProbes(std::size_t count) {
