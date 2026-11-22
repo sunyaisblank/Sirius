@@ -6,8 +6,8 @@ namespace sirius::core::relativity::finite_tail_detail {
 
 using PhasePair = std::array<Range, 2>;
 
-template <typename Function>
-PhasePair PhaseGaussPanel(Range left, Range right, const Function& integrand) {
+template <typename Scalar = Range, typename Function>
+std::array<Scalar, 2> PhaseGaussPanel(Range left, Range right, const Function& integrand) {
     const Range width = right - left, middle = (left + right) * Range(.5), half = width * Range(.5);
     const Range split = Range(2.0) * sqrt(Range(6.0) / Range(5.0));
     const Range far = half * sqrt((Range(3.0) + split) / Range(7.0));
@@ -15,15 +15,20 @@ PhasePair PhaseGaussPanel(Range left, Range right, const Function& integrand) {
     const Range w0 = (Range(18.0) - sqrt(Range(30.0))) / Range(72.0);
     const Range w1 = (Range(18.0) + sqrt(Range(30.0))) / Range(72.0);
 
-    const auto a = integrand(middle - far), b = integrand(middle + far);
-    const auto c = integrand(middle - near), d = integrand(middle + near);
+    const auto a = integrand(Scalar(middle - far)), b = integrand(Scalar(middle + far));
+    const auto c = integrand(Scalar(middle - near)), d = integrand(Scalar(middle + near));
     using Series = TaylorSeries<8>;
     const auto all = integrand(Series::Variable(left.lo, right.hi));
     const Range factor = Square(Square(Square(width))) * width / Range(44100.0);
-    PhasePair result;
+    std::array<Scalar, 2> result;
     for (unsigned i = 0; i < 2; ++i) {
         const double error = (factor * Abs(all[i].coefficient[8])).hi;
-        result[i] = width * ((a[i] + b[i]) * w0 + (c[i] + d[i]) * w1) + Range(-error, error);
+        result[i] = Scalar(width) * ((a[i] + b[i]) * Scalar(w0) + (c[i] + d[i]) * Scalar(w1));
+        const Range remainder(-error, error);
+        if constexpr (std::is_same_v<Scalar, PupilAffine>)
+            result[i].remainder = result[i].remainder + remainder;
+        else
+            result[i] = result[i] + remainder;
     }
     return result;
 }

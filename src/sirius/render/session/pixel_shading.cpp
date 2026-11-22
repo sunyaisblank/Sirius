@@ -278,8 +278,13 @@ std::expected<PointDetectorBatchResult, PointDetectorError> SharedPointSources(
     }
     PointDetectorCellBound cell_bound;
     PointDetectorGroupedCellBound grouped_cell_bound;
+    PointDetectorEmptyCell empty_cell;
     if (prepared && kerr_catalogue) {
         const DetectorCoordinate origin{x + double(sample.image_u), y + double(sample.image_v)};
+        empty_cell = [&, origin](const PointDetectorCell& cell, std::size_t& remaining) {
+            return CertifyEmptyKerrSky(*kerr_catalogue, *fixed_lens, camera.GetConfig(), *prepared,
+                                       origin, cell, cancelled, remaining);
+        };
         grouped_cell_bound = [&, origin](const PointDetectorFootprint& footprint,
                                          std::span<const PointDetectorCell> cells,
                                          std::size_t& remaining) {
@@ -293,9 +298,9 @@ std::expected<PointDetectorBatchResult, PointDetectorError> SharedPointSources(
             return grouped_cell_bound(footprint, cells, remaining);
         };
     }
-    const auto group =
-        EvaluatePointDetectorGroup(catalogue, brightness, footprints, probe, cancelled, {},
-                                   probe_batch, dark_cell, cell_bound, grouped_cell_bound);
+    const auto group = EvaluatePointDetectorGroup(catalogue, brightness, footprints, probe,
+                                                  cancelled, {}, probe_batch, dark_cell, cell_bound,
+                                                  grouped_cell_bound, empty_cell);
     if (!group) return std::unexpected(group.error());
     result.statistics = group->statistics;
     for (std::size_t i = 0; i < indices.size(); ++i) result.samples[indices[i]] = group->samples[i];

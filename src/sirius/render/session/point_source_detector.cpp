@@ -249,6 +249,22 @@ struct Estimate {
     bool whole_sky_query = false;
 };
 
+std::optional<PointDetectorCell> EncloseFilmCell(const PointDetectorFootprint& footprint,
+                                                 const PointDetectorCell& cell) {
+    using finite_tail::Range;
+    const Range x(cell.lower[0], cell.upper[0]), y(cell.lower[1], cell.upper[1]);
+    PointDetectorCell result;
+    for (unsigned axis = 0; axis < result.lower.size(); ++axis) {
+        const auto& row = footprint.chart_from_standard[axis];
+        const Range region =
+            Range(footprint.centre[axis]) + (Range(row[0]) * x + Range(row[1]) * y);
+        if (!region.Finite()) return {};
+        result.lower[axis] = region.lo;
+        result.upper[axis] = region.hi;
+    }
+    return result;
+}
+
 class Detector {
   public:
     Detector(const core::StarfieldSpatialIndex& catalogue, double brightness,
@@ -256,7 +272,8 @@ class Detector {
              const PointDetectorPolicy& policy, const PointDetectorProbeBatchSampler& sample_batch,
              const PointDetectorDarkCell& dark_cell, unsigned minimum_invisible_depth = 0,
              const ScalarCellBound* cell_bound = nullptr,
-             const GroupedCellBound* grouped_cell_bound = nullptr)
+             const GroupedCellBound* grouped_cell_bound = nullptr,
+             const PointDetectorEmptyCell* empty_cell = nullptr)
         : catalogue_(catalogue),
           brightness_(brightness),
           sampler_(sampler),
@@ -266,7 +283,8 @@ class Detector {
           dark_cell_(dark_cell),
           minimum_invisible_depth_(minimum_invisible_depth),
           cell_bound_(cell_bound),
-          grouped_cell_bound_(grouped_cell_bound) {}
+          grouped_cell_bound_(grouped_cell_bound),
+          empty_cell_(empty_cell) {}
 
     std::expected<PointDetectorResult, PointDetectorError> Run(
         std::vector<std::size_t>* images = nullptr) {
@@ -741,6 +759,12 @@ class Detector {
             result.regular = false;
             return result;
         }
+        if (empty_cell_ && QueryCatalogueBound([&](std::size_t& remaining) {
+                return (*empty_cell_)({cell.lower, cell.upper}, remaining);
+            })) {
+            result.certified_dark = true;
+            return result;
+        }
         const auto centre = cell.Centre();
         const double half = cell.Width() * .5;
         std::array<Coordinate, kPointDetectorProbeBatchSize> coordinates{};
@@ -1046,13 +1070,20 @@ class Detector {
         return accepted;
     }
     template <class Bound>
-    std::optional<Estimate> BoundOmission(const Bound& bound_cell) {
+    auto QueryCatalogueBound(const Bound& bound_cell)
+        -> decltype(bound_cell(std::declval<std::size_t&>())) {
         const auto available = policy_.maximum_candidate_visits - statistics_.candidate_visits;
         auto remaining = available;
         const auto bound = bound_cell(remaining);
         if (remaining > available) Fail(PointDetectorFailure::Arithmetic);
         statistics_.candidate_visits += available - remaining;
         CheckCancellation();
+        return bound;
+    }
+
+    template <class Bound>
+    std::optional<Estimate> BoundOmission(const Bound& bound_cell) {
+        const auto bound = QueryCatalogueBound(bound_cell);
         if (!bound || !std::ranges::all_of(*bound, [&](double error) {
                 return std::isfinite(error) && error >= 0.0 && error <= policy_.absolute_rgb_error;
             }))
@@ -1154,6 +1185,7 @@ class Detector {
     unsigned minimum_invisible_depth_;
     const ScalarCellBound* cell_bound_;
     const GroupedCellBound* grouped_cell_bound_;
+    const PointDetectorEmptyCell* empty_cell_;
     PointDetectorStatistics statistics_;
     std::vector<CachedProbe> probes_;
     std::vector<std::size_t> probe_slots_;
@@ -1175,7 +1207,8 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
     const core::StarfieldSpatialIndex& catalogue, double brightness_scale,
     std::span<const PointDetectorFootprint> footprints, const PointDetectorSampler& sample,
     const std::function<bool()>& cancelled, const PointDetectorPolicy& policy,
-    const PointDetectorProbeBatchSampler& sample_batch, const PointDetectorDarkCell& dark_cell) {
+    const PointDetectorProbeBatchSampler& sample_batch, const PointDetectorDarkCell& dark_cell,
+    const PointDetectorEmptyCell& empty_cell) {
     PointDetectorStatistics statistics;
     const auto failure = [&](PointDetectorFailure reason) {
         return std::unexpected(PointDetectorError{reason, statistics});
@@ -1258,21 +1291,24 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                             for (auto& value : row) value *= scale;
                 return values;
             };
+        const PointDetectorFootprint discovery_chart{centre, {{{scale, 0.0}, {0.0, scale}}}};
         PointDetectorDarkCell normalized_dark;
         if (dark_cell)
             normalized_dark = [&](const Coordinate& box_lower, const Coordinate& box_upper,
                                   unsigned splits) {
-                using finite_tail::Range;
-                std::array<Range, 2> region;
-                for (int i = 0; i < 2; ++i)
-                    region[i] = Range(centre[i]) + Range(scale) * Range(box_lower[i], box_upper[i]);
-                return region[0].Finite() && region[1].Finite() &&
-                       dark_cell({region[0].lo, region[1].lo}, {region[0].hi, region[1].hi},
-                                 splits);
+                const auto region = EncloseFilmCell(discovery_chart, {box_lower, box_upper});
+                return region && dark_cell(region->lower, region->upper, splits);
+            };
+        PointDetectorEmptyCell normalized_empty;
+        if (empty_cell)
+            normalized_empty = [&](const PointDetectorCell& cell, std::size_t& remaining) {
+                const auto region = EncloseFilmCell(discovery_chart, cell);
+                return region && empty_cell(*region, remaining);
             };
         std::vector<std::size_t> images;
         Detector engine(catalogue, brightness_scale, normalized, cancelled, discovery_policy,
-                        normalized_batch, normalized_dark, policy.minimum_depth + extra_depth);
+                        normalized_batch, normalized_dark, policy.minimum_depth + extra_depth,
+                        nullptr, nullptr, normalized_empty ? &normalized_empty : nullptr);
         const auto discovery = engine.Run(&images);
         if (!discovery) return std::unexpected(discovery.error());
         statistics = discovery->statistics;
@@ -1370,7 +1406,8 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
     const std::function<bool()>& cancelled, const PointDetectorPolicy& policy,
     const PointDetectorProbeBatchSampler& sample_batch, const PointDetectorDarkCell& dark_cell,
     const PointDetectorCellBound& cell_bound,
-    const PointDetectorGroupedCellBound& grouped_cell_bound) {
+    const PointDetectorGroupedCellBound& grouped_cell_bound,
+    const PointDetectorEmptyCell& empty_cell) {
     PointDetectorStatistics statistics;
     const auto failure = [&](PointDetectorFailure reason) {
         return std::unexpected(PointDetectorError{reason, statistics});
@@ -1427,9 +1464,9 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                 auto shared_policy = policy;
                 shared_policy.maximum_probes =
                     std::min(policy.maximum_probes, remaining_shared_probes);
-                const auto batch =
-                    EvaluatePointDetectorBatch(catalogue, brightness_scale, packets, sample,
-                                               cancelled, shared_policy, sample_batch, dark_cell);
+                const auto batch = EvaluatePointDetectorBatch(catalogue, brightness_scale, packets,
+                                                              sample, cancelled, shared_policy,
+                                                              sample_batch, dark_cell, empty_cell);
                 const auto& work = batch ? batch->statistics : batch.error().statistics;
                 account(work);
                 remaining_shared_probes -= std::min(remaining_shared_probes, work.probes);
@@ -1486,15 +1523,15 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                     if (dark_cell)
                         original_dark = [&](const Coordinate& lower, const Coordinate& upper,
                                             unsigned splits) {
-                            using finite_tail::Range;
-                            const Range x(lower[0], upper[0]), y(lower[1], upper[1]);
-                            std::array<Range, 2> region;
-                            for (int i = 0; i < 2; ++i)
-                                region[i] = Range(footprint.centre[i]) +
-                                            (Range(m[i][0]) * x + Range(m[i][1]) * y);
-                            return region[0].Finite() && region[1].Finite() &&
-                                   dark_cell({region[0].lo, region[1].lo},
-                                             {region[0].hi, region[1].hi}, splits);
+                            const auto region = EncloseFilmCell(footprint, {lower, upper});
+                            return region && dark_cell(region->lower, region->upper, splits);
+                        };
+                    PointDetectorEmptyCell original_empty;
+                    if (empty_cell)
+                        original_empty = [&](const PointDetectorCell& cell,
+                                             std::size_t& remaining) {
+                            const auto region = EncloseFilmCell(footprint, cell);
+                            return region && empty_cell(*region, remaining);
                         };
                     ScalarCellBound original_bound;
                     if (cell_bound)
@@ -1512,7 +1549,8 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                         Detector(catalogue, brightness_scale, original, cancelled, policy,
                                  original_batch, original_dark, 0,
                                  original_bound ? &original_bound : nullptr,
-                                 original_grouped_bound ? &original_grouped_bound : nullptr)
+                                 original_grouped_bound ? &original_grouped_bound : nullptr,
+                                 original_empty ? &original_empty : nullptr)
                             .Run();
                     account(leaf ? leaf->statistics : leaf.error().statistics);
                     if (!leaf) return leaf.error().reason;

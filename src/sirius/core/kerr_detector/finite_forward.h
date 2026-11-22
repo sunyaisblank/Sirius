@@ -1,0 +1,257 @@
+#pragma once
+
+#include "sirius/core/kerr_detector/finite_screen.h"
+
+namespace sirius::core::relativity::finite_tail_detail {
+
+using AffineLaunch = core::relativity::kerr_infinity_detail::DetectorRadialBounds<PupilAffine>;
+using AffinePhase = std::array<PupilAffine, 2>;
+
+struct AffineSkyWindow {
+    Range latitude, azimuth;
+    unsigned quarter;
+};
+
+inline std::optional<AffinePhase> EncloseAffineFlight(double mass, double spin,
+                                                      const AffineLaunch& launch,
+                                                      const PupilAffine& lambda,
+                                                      const std::function<bool()>& cancelled) {
+    using namespace core::relativity::kerr_infinity_detail;
+    if (!launch.inward) return {};
+    const auto minimum = EncloseRadialMinimum(launch);
+    if (!minimum || !(minimum->value.hi < 0.0)) return {};
+    auto coefficients = launch.coefficients;
+    const PupilAffine energy_squared = Square(launch.energy);
+    for (auto& term : coefficients) term = term / energy_squared;
+    coefficients[0] = PupilAffine(1.0);
+    const auto radial_at = [&](double radius) {
+        return EvaluateRadial(coefficients, PupilAffine(radius));
+    };
+    const double lower = launch.start.hi;
+    const double upper = std::midpoint(minimum->inverse_radius.lo, minimum->inverse_radius.hi);
+    if (!(lower < upper && radial_at(lower).Bounds().lo > 0.0 &&
+          radial_at(upper).Bounds().hi < 0.0))
+        return {};
+    const auto bracket = [&](auto radial, bool left_edge) {
+        double lo = lower, hi = upper;
+        for (unsigned i = 0; i < 40; ++i) {
+            const double middle = std::midpoint(lo, hi);
+            const Range value = radial(middle);
+            if (left_edge ? value.lo > 0.0 : !(value.hi < 0.0))
+                lo = middle;
+            else
+                hi = middle;
+        }
+        return left_edge ? lo : hi;
+    };
+    const auto nominal = [&](double r) { return radial_at(r).centre; };
+    const auto all = [&](double r) { return radial_at(r).Bounds(); };
+    const Range turn_box(bracket(all, true), bracket(all, false));
+    const double anchor = std::midpoint(bracket(nominal, true), bracket(nominal, false));
+    if (!(turn_box.Finite() && turn_box.lo > lower)) return {};
+
+    const std::array slope{PupilAffine{}, coefficients[2] * PupilAffine(2.0),
+                           coefficients[3] * PupilAffine(3.0), coefficients[4] * PupilAffine(4.0)};
+    const Range decline = Range{} - EvaluateRadial(slope, PupilAffine(anchor)).centre;
+    if (!(decline.lo > 0.0)) return {};
+    const auto forcing = radial_at(anchor);
+    PupilAffine turn{Range(anchor), forcing.first / decline, forcing.second / decline, {}};
+    const auto guess = turn.Bounds();
+    const Range reach(std::min(guess.lo, turn_box.lo), std::max(guess.hi, turn_box.hi));
+    const Range negative_slope = Range{} - EvaluateRadial(slope, PupilAffine(reach)).Bounds();
+    if (!(negative_slope.lo > 0.0)) return {};
+    // For each represented pupil, H(true_turn) = 0. The residual of its
+    // affine guess divided by -H' bounds its root correction.
+    turn.remainder = EvaluateRadial(coefficients, turn).Bounds() / negative_slope;
+    const auto factor = DeflateRadialTurn(coefficients, turn);
+    unsigned proof_panels = 24;
+    if (!turn.Bounds().Finite() || !(turn.Bounds().lo > lower) ||
+        !ProvePositiveRadialPotentialFor(
+            std::array{factor[0], factor[1], factor[2], factor[3], PupilAffine{}},
+            Range(0.0, turn.Bounds().hi), proof_panels))
+        return {};
+
+    const Range twice_mass = Range(2.0) * Range(mass), a2 = Square(Range(spin));
+    const Range drag_linear = Range{} - twice_mass * Range(spin);
+    AffinePhase flight;
+    for (const auto& limit : {sqrt(turn - PupilAffine(launch.start)), sqrt(turn)}) {
+        if (!limit.Bounds().Finite()) return {};
+        const auto integrate = [&](auto fraction) {
+            using N = decltype(fraction);
+            const auto lift = [](const PupilAffine& value) {
+                if constexpr (std::is_same_v<N, PupilAffine>)
+                    return value;
+                else
+                    return N(value.Bounds());
+            };
+            const N q = lift(limit) * fraction, u = lift(turn) - q * q, u2 = u * u;
+            const N h = EvaluateRadial(
+                std::array{lift(factor[0]), lift(factor[1]), lift(factor[2]), lift(factor[3])}, u);
+            const N time = N(2.0) * lift(limit) / sqrt(h);
+            const N d = N(1.0) - N(twice_mass) * u + N(a2) * u2;
+            const N phi = (N(drag_linear) * u + lift(lambda) * N(a2) * u2) / d;
+            return std::array{time, time * phi};
+        };
+        constexpr unsigned panels = 16;
+        for (unsigned i = 0; i < panels; ++i) {
+            if (cancelled && cancelled()) return {};
+            const auto panel = PhaseGaussPanel<PupilAffine>(
+                Range(double(i) / panels), Range(double(i + 1) / panels), integrate);
+            for (unsigned j = 0; j < panel.size(); ++j) flight[j] = flight[j] + panel[j];
+        }
+    }
+    if (!std::ranges::all_of(flight, [](const auto& p) { return p.Bounds().Finite(); })) return {};
+    return flight;
+}
+
+inline PupilAffine ApplyAffineFunction(const PupilAffine& x, Range value, Range derivative,
+                                       Range curvature) {
+    return {value, derivative * x.first, derivative * x.second,
+            derivative * x.remainder + Range(.5) * curvature * Square(x.Variation())};
+}
+
+inline Range SignedSineBound(Range x) {
+    if (!x.Finite() || x.lo < -kPiBounds.hi || x.hi > kPiBounds.hi) return InvalidRange();
+    if (x.lo >= 0.0) return SineLobe(x);
+    if (x.hi <= 0.0) return Range{} - SineLobe(Range(-x.hi, -x.lo));
+    return Range(-SineLobe(Range(0.0, -x.lo)).hi, SineLobe(Range(0.0, x.hi)).hi);
+}
+
+inline Range CosineBound(Range x) {
+    const Range positive = Abs(x);
+    if (!positive.Finite() || positive.hi > kPiBounds.hi) return InvalidRange();
+    return Range(CosPoint(positive.hi).lo, CosPoint(positive.lo).hi);
+}
+
+inline PupilAffine AffineSine(const PupilAffine& x) {
+    if (!SignedSineBound(x.Bounds()).Finite()) return PupilAffine(InvalidRange());
+    return ApplyAffineFunction(x, SignedSineBound(x.centre), CosineBound(x.centre),
+                               Range(-1.0, 1.0));
+}
+
+inline PupilAffine AffineCosine(const PupilAffine& x) {
+    if (!CosineBound(x.Bounds()).Finite()) return PupilAffine(InvalidRange());
+    return ApplyAffineFunction(x, CosineBound(x.centre), Range{} - SignedSineBound(x.centre),
+                               Range(-1.0, 1.0));
+}
+inline PupilAffine AffineAsin(const PupilAffine& x) {
+    const auto a = x.Bounds();
+    if (!a.Finite() || a.lo < 0.0 || a.hi >= 1.0) return PupilAffine(InvalidRange());
+    const Range c = Range(1.0) - Square(a);
+    return ApplyAffineFunction(x, AsinBounds(x.centre),
+                               Range(1.0) / sqrt(Range(1.0) - Square(x.centre)), a / (c * sqrt(c)));
+}
+
+inline PupilAffine AffineAtan(const PupilAffine& x) {
+    const auto a = x.Bounds();
+    if (!a.Finite() || a.lo < 0.0 || a.hi > 1.0) return PupilAffine(InvalidRange());
+    const Range c = Range(1.0) + Square(a);
+    return ApplyAffineFunction(x, AtanUnit(x.centre), Range(1.0) / (Range(1.0) + Square(x.centre)),
+                               (Range(-2.0) * a) / Square(c));
+}
+
+struct PolarCorrections {
+    PupilAffine ratio, amplitude2, complement_root;
+
+    AffinePhase Integrate(const PupilAffine& phase) const {
+        AffinePhase answer;
+        constexpr unsigned panels = 8;
+        for (unsigned i = 0; i < panels; ++i) {
+            const auto angle =
+                phase * PupilAffine(Range(double(i) / panels, double(i + 1) / panels));
+            const auto small = ratio * amplitude2 * Square(AffineSine(angle));
+            const auto root = sqrt(PupilAffine(1.0) + small);
+            const auto time = (PupilAffine{} - small) / (root * (PupilAffine(1.0) + root));
+            const auto phi =
+                complement_root * ratio / (root * (sqrt(PupilAffine(1.0) + ratio) + root));
+            answer[0] = answer[0] + time;
+            answer[1] = answer[1] + phi;
+        }
+        for (auto& value : answer) value = value * phase * PupilAffine(1.0 / panels);
+        return answer;
+    }
+
+    PupilAffine LeadingAzimuth(const PupilAffine& angle) const {
+        const auto y = complement_root * AffineSine(angle);
+        const auto x = AffineCosine(angle);
+        if (y.Bounds().hi <= x.Bounds().lo) return AffineAtan(y / x);
+        if (x.Bounds().hi <= y.Bounds().lo)
+            return PupilAffine(kPiBounds * Range(.5)) - AffineAtan(x / y);
+        return PupilAffine(InvalidRange());
+    }
+};
+
+inline std::optional<AffineSkyWindow> EncloseAffineSky(double mass, double spin,
+                                                       const AffineLaunch& launch,
+                                                       const std::function<bool()>& cancelled) {
+    const PupilAffine lambda = (PupilAffine{} - launch.angular) / (PupilAffine{} - launch.energy);
+    const PupilAffine normalized_carter = launch.carter / Square(launch.energy);
+    const bool northbound = launch.mu_rate.Bounds().lo > 0.0;
+    const bool positive_lambda = lambda.Bounds().lo > 0.0;
+    if (!(launch.mu.Bounds().lo > 0.0) || !(northbound || launch.mu_rate.Bounds().hi < 0.0) ||
+        !(positive_lambda || lambda.Bounds().hi < 0.0))
+        return {};
+
+    const auto flight = EncloseAffineFlight(mass, spin, launch, lambda, cancelled);
+    if (!flight) return {};
+    const PupilAffine a(spin), a2(Square(Range(spin)));
+    const PupilAffine eta = normalized_carter - Square(lambda - a);
+    // The Carter combination cancels lambda² from the polar coefficient.
+    const PupilAffine b = PupilAffine(2.0) * a2 - normalized_carter - PupilAffine(2.0) * a * lambda;
+    const PupilAffine omega2 =
+        (sqrt(Square(b) + PupilAffine(4.0) * a2 * eta) - b) * PupilAffine(.5);
+    const PupilAffine complement = Square(lambda) / (omega2 + a2);
+    const auto amplitude2 = PupilAffine(1.0) - complement;
+    const auto amplitude = sqrt(amplitude2);
+    if (!amplitude.Bounds().Finite() || !(complement.Bounds().lo > 0.0)) return {};
+    const PolarCorrections correction{a2 / omega2, amplitude2, sqrt(complement)};
+    const PupilAffine half_pi(kPiBounds * Range(.5));
+    const PupilAffine initial_angle = AffineAsin(launch.mu / amplitude);
+    const auto quarter_correction = correction.Integrate(half_pi);
+    const auto initial_correction = correction.Integrate(initial_angle);
+    const auto quarter_time = half_pi + quarter_correction[0];
+    const auto initial_time = initial_angle + initial_correction[0];
+    const auto start_time =
+        northbound ? initial_time : PupilAffine(2.0) * quarter_time - initial_time;
+    const auto total_time = start_time + sqrt(omega2) * (*flight)[0];
+    const Range count = (total_time / quarter_time).Bounds();
+    if (!count.Finite() || !(count.lo >= 0.0) || count.hi >= std::numeric_limits<unsigned>::max())
+        return {};
+    const unsigned quarter = static_cast<unsigned>(count.lo);
+    if (quarter != static_cast<unsigned>(count.hi)) return {};
+    const bool increases = quarter % 2 == 0;
+    const bool north = quarter % 4 < 2;
+    const auto target = increases ? total_time - PupilAffine(quarter) * quarter_time
+                                  : PupilAffine(quarter + 1) * quarter_time - total_time;
+    if (!(target.Bounds().lo >= 0.0 && target.Bounds().hi <= half_pi.Bounds().lo)) return {};
+    // The scaled polar time is angle plus the correction. The exact
+    // inverse is within -C(target)/T' on the quarter.
+    const auto first_correction = correction.Integrate(target);
+    const Range time_density =
+        Range(1.0) /
+        sqrt(Range(1.0) + correction.ratio.Bounds() * amplitude2.Bounds() * Range(0.0, 1.0));
+    auto angle = target;
+    angle.remainder = angle.remainder + (Range{} - first_correction[0].Bounds()) / time_density;
+    if (!(angle.Bounds().lo >= 0.0 && angle.Bounds().hi <= half_pi.Bounds().hi)) return {};
+    const auto endpoint_correction = correction.Integrate(angle);
+    const auto quarter_phi = half_pi + quarter_correction[1];
+    const auto initial_phi = correction.LeadingAzimuth(initial_angle) + initial_correction[1];
+    const auto start_phi = northbound ? initial_phi : PupilAffine(2.0) * quarter_phi - initial_phi;
+    const auto end_phi = correction.LeadingAzimuth(angle) + endpoint_correction[1];
+    const auto phase_phi = (increases ? PupilAffine(quarter) * quarter_phi + end_phi
+                                      : PupilAffine(quarter + 1) * quarter_phi - end_phi) -
+                           start_phi;
+    const Range m(mass), spin_range(spin), distance = sqrt(Square(m) - Square(spin_range));
+    const Range hi = m + distance, lo = m - distance, u = launch.start;
+    const Range fixed_phi = AtanUnit((launch.ny / launch.nx).Bounds()) +
+                            spin_range / (Range(2.0) * distance) *
+                                LogBounds((Range(1.0) - lo * u) / (Range(1.0) - hi * u));
+    const Range azimuth = (PupilAffine(fixed_phi) + (*flight)[1] +
+                           (positive_lambda ? PupilAffine{} - phase_phi : phase_phi))
+                              .Bounds();
+    const Range abs_latitude = (amplitude * AffineSine(angle)).Bounds();
+    if (!abs_latitude.Finite() || !azimuth.Finite()) return {};
+    return AffineSkyWindow{north ? abs_latitude : Range{} - abs_latitude, azimuth, quarter};
+}
+
+}  // namespace sirius::core::relativity::finite_tail_detail

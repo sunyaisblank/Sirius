@@ -111,6 +111,10 @@ struct PointDetectorCell {
     DetectorCoordinate lower, upper;
 };
 
+// An optional proof that a continuous film rectangle contains no point image.
+// The proof debits each entry it examines from the current detector's ledger.
+using PointDetectorEmptyCell = std::function<bool(const PointDetectorCell&, std::size_t&)>;
+
 // A terminal cell of an original footprint may be enclosed by an absolute
 // RGB bound. The callback debits every catalogue visit from the remaining
 // budget, including when it cannot certify the cell.
@@ -155,7 +159,8 @@ EvaluatePointDetectorBatch(const core::StarfieldSpatialIndex& catalogue, double 
                            const std::function<bool()>& cancelled,
                            const PointDetectorPolicy& policy = {},
                            const PointDetectorProbeBatchSampler& sample_batch = {},
-                           const PointDetectorDarkCell& dark_cell = {});
+                           const PointDetectorDarkCell& dark_cell = {},
+                           const PointDetectorEmptyCell& empty_cell = {});
 
 // Try common discovery, bisect declined regions along their widest film axis,
 // and finish unresolved leaves with the original scalar detector. The shared
@@ -171,6 +176,7 @@ EvaluatePointDetectorGroup(const core::StarfieldSpatialIndex& catalogue, double 
                            const PointDetectorProbeBatchSampler& sample_batch = {},
                            const PointDetectorDarkCell& dark_cell = {},
                            const PointDetectorCellBound& cell_bound = {},
-                           const PointDetectorGroupedCellBound& grouped_cell_bound = {});
+                           const PointDetectorGroupedCellBound& grouped_cell_bound = {},
+                           const PointDetectorEmptyCell& empty_cell = {});
 
 }  // namespace sirius::render

@@ -2,6 +2,7 @@
 
 #include "sirius/backend/trace_step_executor.h"
 #include "sirius/core/camera.h"
+#include "sirius/core/kerr_detector/finite_forward.h"
 #include "sirius/core/kerr_detector/finite_screen.h"
 #include "sirius/core/spectral/blackbody_laws.h"
 
@@ -276,30 +277,39 @@ bool ExcludeFinitePolarTurn(const FiniteTurnScreen& screen, const FinitePolarSha
     return true;
 }
 
+template <typename Scalar>
+auto EvaluateFilmLaunch(core::LensType lens, const core::CameraConfig& camera,
+                        const core::KerrSchildParams& metric,
+                        const backend::DetectorLaunchFrame& launch,
+                        const DetectorCoordinate& origin, const PointDetectorFootprint& footprint,
+                        const Scalar& z0, const Scalar& z1) {
+    const auto film = [&](unsigned axis) {
+        const auto& row = footprint.chart_from_standard[axis];
+        return Scalar(origin[axis]) + Scalar(footprint.centre[axis]) +
+               (Scalar(row[0]) * z0 + Scalar(row[1]) * z1);
+    };
+    const auto q =
+        core::camera_detail::FixedPupilFilmVector(film(0), film(1), camera, lens, launch.pupil);
+    const Scalar norm = sqrt(Square(q[0]) + Square(q[1]) + Square(q[2]));
+    const std::array direction{q[0] / norm, q[1] / norm, q[2] / norm};
+    std::array<Scalar, 4> event, tangent;
+    for (unsigned i = 0; i < 4; ++i) {
+        event[i] = Scalar(launch.position[i]);
+        tangent[i] = Scalar(0.0) - Scalar(launch.tetrad[0][i]);
+        for (unsigned axis = 0; axis < 3; ++axis)
+            tangent[i] = tangent[i] + Scalar(launch.tetrad[axis + 1][i]) * direction[axis];
+    }
+    return core::relativity::kerr_infinity_detail::EncloseDetectorRadialState<true>(metric, event,
+                                                                                    tangent);
+}
+
 std::optional<StationaryChart> EvaluateFilmChart(
     core::LensType lens, const core::CameraConfig& camera, const core::KerrSchildParams& metric,
     const backend::DetectorLaunchFrame& launch, const DetectorCoordinate& origin,
     const PointDetectorFootprint& footprint, const FilmVector& box) {
     const FilmJet z0(box[0], {Range(1.0), Range(0.0)});
     const FilmJet z1(box[1], {Range(0.0), Range(1.0)});
-    const auto film = [&](unsigned axis) {
-        const auto& row = footprint.chart_from_standard[axis];
-        return FilmJet(origin[axis]) + FilmJet(footprint.centre[axis]) +
-               (FilmJet(row[0]) * z0 + FilmJet(row[1]) * z1);
-    };
-    const auto q =
-        core::camera_detail::FixedPupilFilmVector(film(0), film(1), camera, lens, launch.pupil);
-    const FilmJet norm = sqrt(Square(q[0]) + Square(q[1]) + Square(q[2]));
-    const std::array direction{q[0] / norm, q[1] / norm, q[2] / norm};
-    std::array<FilmJet, 4> event, tangent;
-    for (unsigned i = 0; i < 4; ++i) {
-        event[i] = FilmJet(launch.position[i]);
-        tangent[i] = FilmJet(0.0) - FilmJet(launch.tetrad[0][i]);
-        for (unsigned axis = 0; axis < 3; ++axis)
-            tangent[i] = tangent[i] + FilmJet(launch.tetrad[axis + 1][i]) * direction[axis];
-    }
-    const auto state = core::relativity::kerr_infinity_detail::EncloseDetectorRadialState<true>(
-        metric, event, tangent);
+    const auto state = EvaluateFilmLaunch(lens, camera, metric, launch, origin, footprint, z0, z1);
     return state ? MakeStationaryChart(*state, metric.a) : std::nullopt;
 }
 
@@ -579,6 +589,40 @@ std::optional<core::LensType> FixedPointDetectorLens(const core::ICamera& camera
     const auto lens = camera.GetLensType();
     if (!core::camera_detail::SupportsFixedPupilFilm(lens, camera.GetConfig())) return {};
     return lens;
+}
+
+bool CertifyEmptyKerrSky(const KerrDetectorCatalogue& catalogue, core::LensType lens,
+                         const core::CameraConfig& camera,
+                         const backend::DetectorLaunchFrame& launch,
+                         const DetectorCoordinate& origin, const PointDetectorCell& cell,
+                         const std::function<bool()>& cancelled, std::size_t& remaining) {
+    const auto& [mass, spin, charge, cosmological_constant] = launch.metric;
+    if (!(mass > spin && spin > 0.0) || charge != 0.0 || cosmological_constant != 0.0 ||
+        !core::camera_detail::SupportsFixedPupilFilm(lens, camera) || remaining == 0 ||
+        (cancelled && cancelled()))
+        return false;
+    const core::KerrSchildParams metric{mass, spin, charge, cosmological_constant};
+    const auto x = PupilAffine::Coordinate(Range(cell.lower[0], cell.upper[0]), true);
+    const auto y = PupilAffine::Coordinate(Range(cell.lower[1], cell.upper[1]), false);
+    const auto state = EvaluateFilmLaunch(lens, camera, metric, launch, origin, {}, x, y);
+    if (!state) return false;
+    const auto sky = EncloseAffineSky(mass, spin, *state, cancelled);
+    if (!sky) return false;
+    const auto* angular = catalogue.Get(cancelled);
+    if (!angular) return false;
+    const Range latitude = Abs(sky->latitude);
+    const auto disjoint = [](Range a, Range b) { return a.hi < b.lo || b.hi < a.lo; };
+    for (const auto& row : angular->Rows(sky->quarter % 4 < 2)) {
+        if (row.entries.empty() || disjoint(latitude, row.latitude)) continue;
+        if (!row.Query(sky->azimuth, [&](const AngularCatalogue::Entry& entry) {
+                if (remaining == 0 || (cancelled && cancelled())) return false;
+                --remaining;
+                return disjoint(latitude, entry.latitude) ||
+                       !AzimuthMayMatch(sky->azimuth, entry.azimuth);
+            }))
+            return false;
+    }
+    return true;
 }
 
 std::optional<std::array<double, 3>> BoundKerrDetectorCells(

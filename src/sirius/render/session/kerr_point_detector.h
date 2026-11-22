@@ -26,6 +26,13 @@ class KerrDetectorCatalogue;
 [[nodiscard]] std::shared_ptr<const KerrDetectorCatalogue> PrepareKerrDetectorCatalogue(
     const core::StarfieldSpatialIndex& stars);
 
+// An enclosed film rectangle contributes zero when its sky window contains no
+// catalogue source. Each queried entry is charged to the caller.
+[[nodiscard]] bool CertifyEmptyKerrSky(
+    const KerrDetectorCatalogue& catalogue, core::LensType lens, const core::CameraConfig& camera,
+    const backend::DetectorLaunchFrame& launch, const DetectorCoordinate& film_origin,
+    const PointDetectorCell& cell, const std::function<bool()>& cancelled, std::size_t& remaining);
+
 // Bound one or more cells of the same original Gaussian using a single
 // inverse chart and catalogue search. Cells must be interior-disjoint.
 [[nodiscard]] std::optional<std::array<double, 3>> BoundKerrDetectorCells(
