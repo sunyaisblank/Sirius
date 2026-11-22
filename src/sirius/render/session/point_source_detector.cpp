@@ -1794,14 +1794,25 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                 // The artificial Gaussian can see a root with no contribution
                 // to any original beam. Only a zero bound for every original
                 // beam can discard it without adding per-beam RGB error.
-                for (const auto& footprint : footprints) {
+                const bool all_zero = std::ranges::all_of(footprints, [&](const auto& footprint) {
                     const auto original = EncloseDetectorRoot(footprint, *film);
-                    if (!original) return {};
+                    if (!original) return false;
                     const auto bound =
                         grouped_cell_bound(footprint, std::span(&*original, 1), remaining);
-                    if (!bound || *bound != Rgb{}) return {};
+                    return bound && *bound == Rgb{};
+                });
+                if (all_zero) return Rgb{};
+                // A finer continuous proof needs no deeper physical probes.
+                // The four closed rectangles cover the outward film box.
+                if (candidate_query) {
+                    const auto children = Cell{film->lower, film->upper, 0}.Children();
+                    const bool empty = std::ranges::all_of(children, [&](const Cell& child) {
+                        const auto sources = candidate_query({child.lower, child.upper}, remaining);
+                        return sources && sources->count == 0;
+                    });
+                    if (empty) return Rgb{};
                 }
-                return Rgb{};
+                return {};
             };
         const auto support =
             candidate_query ? EncloseOriginalSupport(footprints, centre, scale, policy.root_error)
