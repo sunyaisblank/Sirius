@@ -1842,11 +1842,14 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                 constexpr unsigned maximum_proof_depth = 8;
                 std::size_t queries_remaining = 64;
                 CertifiedImages complete;
-                const auto collect = [&](auto&& self, const Cell& child) -> bool {
+                const auto collect =
+                    [&](auto&& self, const Cell& child,
+                        std::span<const std::uint32_t> containing_sources) -> bool {
                     if (queries_remaining == 0) return false;
                     --queries_remaining;
-                    const auto sources = candidate_query({child.lower, child.upper}, remaining,
-                                                         PointDetectorQueryMode::Terminal, {});
+                    const auto sources =
+                        candidate_query({child.lower, child.upper}, remaining,
+                                        PointDetectorQueryMode::Terminal, containing_sources);
                     if (sources && sources->count == 0) return true;
                     if (!sources || !sources->regular_roots) {
                         if (child.depth >= maximum_proof_depth || remaining == 0) return false;
@@ -1858,7 +1861,12 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                         ++second.depth;
                         first.upper[axis] = cut;
                         second.lower[axis] = cut;
-                        return self(self, first) && self(self, second);
+                        if (sources && sources->count <= sources->indices.size() &&
+                            (containing_sources.empty() ||
+                             sources->count < containing_sources.size()))
+                            containing_sources = std::span(sources->indices).first(sources->count);
+                        return self(self, first, containing_sources) &&
+                               self(self, second, containing_sources);
                     }
                     if (sources->count > complete.images.size() - complete.count) return false;
                     for (std::size_t i = 0; i < sources->count; ++i) {
@@ -1874,7 +1882,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                     }
                     return true;
                 };
-                if (!collect(collect, {film->lower, film->upper, 0})) return {};
+                if (!collect(collect, {film->lower, film->upper, 0}, {})) return {};
                 return complete;
             };
         const auto support =
@@ -2118,8 +2126,8 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
         if (candidate_query) {
             certificates.emplace(policy);
             query = [&](const PointDetectorCell& cell, std::size_t& remaining,
-                        PointDetectorQueryMode mode, std::span<const std::uint32_t>) {
-                std::span<const std::uint32_t> containing_sources;
+                        PointDetectorQueryMode mode,
+                        std::span<const std::uint32_t> containing_sources) {
                 if (auto proof = certificates->Find(cell, containing_sources)) {
                     ++statistics.reused_film_certificates;
                     return proof;
