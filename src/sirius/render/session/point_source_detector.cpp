@@ -1685,15 +1685,36 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
         PointDetectorBatchResult result;
         result.samples.resize(footprints.size());
         for (std::size_t region = 0; region < regions.size(); ++region) {
+            // Continue in the same chart and detector when a quadrant needs
+            // more cells. Only completed quadrants can lend unused cells.
+            auto region_policy = discovery_policy;
+            const auto completed = sector_work.first(sector_work.empty() ? 0 : region);
+            for (const auto& prior : completed) {
+                const auto spare = policy.maximum_cells - prior.cells;
+                region_policy.maximum_cells += std::min(
+                    spare, std::numeric_limits<std::size_t>::max() - region_policy.maximum_cells);
+            }
             std::vector<std::size_t> images;
-            Detector engine(catalogue, brightness_scale, normalized, cancelled, discovery_policy,
+            Detector engine(catalogue, brightness_scale, normalized, cancelled, region_policy,
                             normalized_batch, normalized_dark, policy.minimum_depth + extra_depth,
                             nullptr, nullptr,
                             normalized_candidates ? &normalized_candidates : nullptr, support);
             const auto discovery = engine.Run(&images, regions[region]);
             const auto& work = discovery ? discovery->statistics : discovery.error().statistics;
             AccountDiscovery(statistics, work);
-            if (!sector_work.empty()) sector_work[region] = work;
+            if (!sector_work.empty()) {
+                sector_work[region] = work;
+                // Attribute only evaluated cells to the donor quadrants. A
+                // refused cell still counts against the current scalar retry.
+                auto borrowed = std::min(work.cells, region_policy.maximum_cells) -
+                                std::min(work.cells, policy.maximum_cells);
+                for (auto& prior : completed) {
+                    const auto charged = std::min(borrowed, policy.maximum_cells - prior.cells);
+                    prior.cells += charged;
+                    sector_work[region].cells -= charged;
+                    borrowed -= charged;
+                }
+            }
             if (!discovery) return failure(discovery.error().reason);
             if (!sector_work.empty()) {
                 for (const auto index : images) {
