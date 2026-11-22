@@ -13,7 +13,10 @@ struct AffineFilmMap {
     std::array<PupilAffine, 2> coordinates;
     unsigned quarter;
     std::optional<Range> source_latitude;
+    bool crosses_quarter = false;
 };
+
+enum class FilmMapMode { Fast, Tight, CoverAdjacentQuarter };
 
 inline std::optional<AffinePhase> EncloseAffineFlight(double mass, double spin,
                                                       const AffineLaunch& launch,
@@ -246,8 +249,9 @@ struct PolarCorrections {
 inline std::optional<AffineFilmMap> EncloseAffineFilmMap(double mass, double spin,
                                                          const AffineLaunch& launch,
                                                          const std::function<bool()>& cancelled,
-                                                         bool tight_polar = false,
+                                                         FilmMapMode mode = FilmMapMode::Fast,
                                                          const FilmVector* source = nullptr) {
+    bool tight_polar = mode != FilmMapMode::Fast;
     const PupilAffine lambda = (PupilAffine{} - launch.angular) / (PupilAffine{} - launch.energy);
     const PupilAffine normalized_carter = launch.carter / Square(launch.energy);
     const bool northbound = launch.mu_rate.Bounds().lo > 0.0;
@@ -301,12 +305,31 @@ inline std::optional<AffineFilmMap> EncloseAffineFilmMap(double mass, double spi
         if (!valid_count(count)) return {};
         quarter = static_cast<unsigned>(count.lo);
     }
-    if (quarter != static_cast<unsigned>(count.hi)) return {};
+    const unsigned last = static_cast<unsigned>(count.hi);
+    const bool crosses_quarter = quarter != last;
+    if (crosses_quarter &&
+        (mode != FilmMapMode::CoverAdjacentQuarter || source || last - quarter != 1))
+        return {};
+    // The integrands depend on sin²(angle). At a latitude turn, the
+    // primitive remains continuous beyond pi/2 and reflects the latitude.
+    // At an equator crossing, use the following quarter with a signed
+    // angle so both the latitude and the longitude primitive are continuous.
+    const bool crosses_equator = crosses_quarter && quarter % 2 != 0;
+    if (crosses_equator) ++quarter;
+    const auto half_pi_bounds = half_pi.Bounds();
+    const double minimum_angle = crosses_equator ? -half_pi_bounds.lo : 0.0;
+    const double maximum_target =
+        crosses_quarter && !crosses_equator ? kPiBounds.lo : half_pi_bounds.lo;
+    const double maximum_angle = crosses_quarter ? maximum_target : half_pi_bounds.hi;
+    const auto angle_in_chart = [&](const PupilAffine& value, double maximum) {
+        const auto bounds = value.Bounds();
+        return bounds.lo >= minimum_angle && bounds.hi <= maximum;
+    };
     const bool increases = quarter % 2 == 0;
     const bool north = quarter % 4 < 2;
     const auto target = increases ? total_time - PupilAffine(quarter) * quarter_time
                                   : PupilAffine(quarter + 1) * quarter_time - total_time;
-    if (!(target.Bounds().lo >= 0.0 && target.Bounds().hi <= half_pi.Bounds().lo)) return {};
+    if (!angle_in_chart(target, maximum_target)) return {};
     auto angle = target;
     if (source) {
         // At an image, the catalogue latitude and the local amplitude
@@ -321,7 +344,7 @@ inline std::optional<AffineFilmMap> EncloseAffineFilmMap(double mass, double spi
         const auto first_correction = integrate(target);
         if (tight_polar) {
             angle = target - first_correction[0];
-            if (!(angle.Bounds().lo >= 0.0 && angle.Bounds().hi <= half_pi.Bounds().hi)) return {};
+            if (!angle_in_chart(angle, maximum_angle)) return {};
             const auto residual = angle - target + integrate(angle)[0];
             angle.remainder = angle.remainder + (Range{} - residual.Bounds()) / time_density;
         } else {
@@ -329,7 +352,7 @@ inline std::optional<AffineFilmMap> EncloseAffineFilmMap(double mass, double spi
                 angle.remainder + (Range{} - first_correction[0].Bounds()) / time_density;
         }
     }
-    if (!(angle.Bounds().lo >= 0.0 && angle.Bounds().hi <= half_pi.Bounds().hi)) return {};
+    if (!angle_in_chart(angle, maximum_angle)) return {};
     const auto endpoint_correction = integrate(angle);
     const auto quarter_phi = half_pi + quarter_correction[1];
     const auto initial_phi = correction.LeadingAzimuth(initial_angle) + initial_correction[1];
@@ -354,7 +377,7 @@ inline std::optional<AffineFilmMap> EncloseAffineFilmMap(double mass, double spi
     const auto absolute = amplitude * AffineSine(angle);
     const auto latitude = north ? absolute : PupilAffine{} - absolute;
     if (!latitude.Bounds().Finite() || !azimuth.Bounds().Finite()) return {};
-    return AffineFilmMap{{latitude, azimuth}, quarter};
+    return AffineFilmMap{{latitude, azimuth}, quarter, std::nullopt, crosses_quarter};
 }
 
 }  // namespace sirius::core::relativity::finite_tail_detail

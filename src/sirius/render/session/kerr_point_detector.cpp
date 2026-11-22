@@ -709,7 +709,8 @@ RegularImageProof ProveRegularImage(core::LensType lens, const core::CameraConfi
         const auto x = PupilAffine::Coordinate(box[0], true);
         const auto y = PupilAffine::Coordinate(box[1], false);
         const auto state = EvaluateFilmLaunch(lens, camera, metric, launch, origin, {}, x, y);
-        return state ? EncloseAffineFilmMap(metric.M, metric.a, *state, cancelled, true, source)
+        return state ? EncloseAffineFilmMap(metric.M, metric.a, *state, cancelled,
+                                            FilmMapMode::Tight, source)
                      : std::nullopt;
     };
     const auto restrict_film = [&](const FilmVector& normalized) {
@@ -841,7 +842,9 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
     const auto state = EvaluateFilmLaunch(lens, camera, metric, launch, origin, {}, x, y);
     if (!state) return {};
     const bool terminal = mode == PointDetectorQueryMode::Terminal;
-    const auto sky = EncloseAffineFilmMap(mass, spin, *state, cancelled, terminal);
+    const auto sky =
+        EncloseAffineFilmMap(mass, spin, *state, cancelled,
+                             terminal ? FilmMapMode::CoverAdjacentQuarter : FilmMapMode::Fast);
     if (!sky) {
         if (!terminal || (cancelled && cancelled())) return {};
         // A closed film box can cross a polar turn. The regular chart
@@ -857,8 +860,8 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
     }
     const auto* angular = catalogue.Get(cancelled);
     if (!angular) return {};
-    const Range latitude = Abs(sky->coordinates[0].Bounds()),
-                azimuth = sky->coordinates[1].Bounds();
+    const Range signed_latitude = sky->coordinates[0].Bounds();
+    const Range latitude = Abs(signed_latitude), azimuth = sky->coordinates[1].Bounds();
     const bool north = sky->quarter % 4 < 2;
     const std::array projection{SourceProjection::PerpendicularTo(*sky, 0),
                                 SourceProjection::PerpendicularTo(*sky, 1)};
@@ -870,24 +873,32 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
         FilmVector film;
     };
     std::array<SourceSupport, kPointDetectorProbeBatchSize> proofs{};
-    for (const auto& row : angular->Rows(north)) {
-        if (row.entries.empty() || disjoint(latitude, row.latitude)) continue;
-        if (!row.Query(azimuth, [&](const AngularCatalogue::Entry& entry) {
-                if (remaining == 0 || (cancelled && cancelled())) return false;
-                --remaining;
-                if (disjoint(latitude, entry.latitude)) return true;
-                const Range signed_latitude = north ? entry.latitude : Range{} - entry.latitude;
-                const auto source =
-                    SourceFilmSupport(projection, azimuth, signed_latitude, entry.azimuth);
-                if (!source) return true;
-                IncludeFilm(support, *source);
-                if (candidates.count == candidates.indices.size()) return false;
-                proofs[candidates.count] = {&entry, *source};
-                candidates.indices[candidates.count++] = entry.source_index;
-                return true;
-            }))
-            return {};
-    }
+    const auto search = [&](bool hemisphere) {
+        if (sky->crosses_quarter &&
+            (hemisphere ? signed_latitude.hi < 0.0 : signed_latitude.lo > 0.0))
+            return true;
+        for (const auto& row : angular->Rows(hemisphere)) {
+            if (row.entries.empty() || disjoint(latitude, row.latitude)) continue;
+            if (!row.Query(azimuth, [&](const AngularCatalogue::Entry& entry) {
+                    if (remaining == 0 || (cancelled && cancelled())) return false;
+                    --remaining;
+                    if (disjoint(latitude, entry.latitude)) return true;
+                    const Range star_latitude =
+                        hemisphere ? entry.latitude : Range{} - entry.latitude;
+                    const auto source =
+                        SourceFilmSupport(projection, azimuth, star_latitude, entry.azimuth);
+                    if (!source) return true;
+                    IncludeFilm(support, *source);
+                    if (candidates.count == candidates.indices.size()) return false;
+                    proofs[candidates.count] = {&entry, *source};
+                    candidates.indices[candidates.count++] = entry.source_index;
+                    return true;
+                }))
+                return false;
+        }
+        return true;
+    };
+    if (!search(north) || (sky->crosses_quarter && !search(!north))) return {};
     std::ranges::sort(std::span(candidates.indices).first(candidates.count));
     if (support) {
         const FilmVector bounds{Range(cell.lower[0], cell.upper[0]),
@@ -902,6 +913,9 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
         const auto film = clip(*support);
         if (std::ranges::all_of(film, &Range::Finite)) {
             candidates.source_hull = FilmCell(film);
+            // A continuous sky bound excludes sources across the boundary.
+            // The derivative and ownership proof below uses one quarter.
+            if (sky->crosses_quarter) return candidates;
             if (!terminal && candidates.count > kPointDetectorRegularImageCapacity)
                 return candidates;
             auto sources = std::span(proofs).first(candidates.count);
