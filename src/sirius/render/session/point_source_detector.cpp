@@ -407,6 +407,34 @@ std::optional<PointDetectorCell> EncloseDetectorRoot(const PointDetectorFootprin
     return PointDetectorCell{{u.lo, v.lo}, {u.hi, v.hi}};
 }
 
+std::vector<PointDetectorCell> EncloseOriginalSupport(
+    std::span<const PointDetectorFootprint> footprints, Coordinate centre, double scale,
+    double root_error) {
+    using finite_tail::Range;
+    std::vector<PointDetectorCell> support;
+    if (!finite_tail::RoundingEnvironment()) return support;
+    support.reserve(footprints.size());
+    const Range radius = Range(4.0) + Range(root_error);
+    for (const auto& footprint : footprints) {
+        PointDetectorCell cell;
+        for (unsigned axis = 0; axis < 2; ++axis) {
+            const auto& row = footprint.chart_from_standard[axis];
+            // The largest coordinate of Mz on the original disk is the
+            // support radius times the Euclidean norm of this row of M.
+            const Range extent = radius * finite_tail::sqrt(finite_tail::Square(Range(row[0])) +
+                                                            finite_tail::Square(Range(row[1])));
+            const Range position = (Range(footprint.centre[axis]) - Range(centre[axis]) +
+                                    Range(-extent.hi, extent.hi)) /
+                                   Range(scale);
+            if (!position.Finite()) return {};
+            cell.lower[axis] = position.lo;
+            cell.upper[axis] = position.hi;
+        }
+        support.push_back(cell);
+    }
+    return support;
+}
+
 std::optional<PointDetectorCandidates> QueryTransformedSources(
     const PointDetectorFootprint& footprint, const PointDetectorCell& cell,
     const PointDetectorCandidateQuery& query, std::size_t& remaining) {
@@ -439,7 +467,8 @@ class Detector {
              const PointDetectorDarkCell& dark_cell, unsigned minimum_invisible_depth = 0,
              const ScalarCellBound* cell_bound = nullptr,
              const GroupedCellBound* grouped_cell_bound = nullptr,
-             const PointDetectorCandidateQuery* candidate_query = nullptr)
+             const PointDetectorCandidateQuery* candidate_query = nullptr,
+             std::span<const PointDetectorCell> original_support = {})
         : catalogue_(catalogue),
           brightness_(brightness),
           sampler_(sampler),
@@ -450,7 +479,8 @@ class Detector {
           minimum_invisible_depth_(minimum_invisible_depth),
           cell_bound_(cell_bound),
           grouped_cell_bound_(grouped_cell_bound),
-          candidate_query_(candidate_query) {}
+          candidate_query_(candidate_query),
+          original_support_(original_support) {}
 
     std::expected<PointDetectorResult, PointDetectorError> Run(
         std::vector<std::size_t>* images = nullptr) {
@@ -461,7 +491,7 @@ class Detector {
             probes_.reserve(policy_.maximum_probes);
             probe_slots_.assign(std::bit_ceil(2 * policy_.maximum_probes), kEmptyProbe);
             roots_.reserve(policy_.maximum_candidate_visits);
-            statistics_.reserved_cache_bytes = sizeof(searches_) +
+            statistics_.reserved_cache_bytes = original_support_.size_bytes() + sizeof(searches_) +
                                                probes_.capacity() * sizeof(CachedProbe) +
                                                roots_.capacity() * sizeof(ImageRoot) +
                                                probe_slots_.capacity() * sizeof(std::size_t);
@@ -1040,6 +1070,15 @@ class Detector {
             result.certified_dark = true;
             return result;
         }
+        if (!original_support_.empty() &&
+            std::ranges::none_of(original_support_, [&](const PointDetectorCell& support) {
+                return !FilmDisjoint({cell.lower, cell.upper}, support);
+            })) {
+            CheckCancellation();
+            ++statistics_.outside_original_support;
+            result.certified_dark = true;
+            return result;
+        }
         if (++statistics_.cells > policy_.maximum_cells) Fail(PointDetectorFailure::WorkLimit);
         CheckCancellation();
         if (inherited && MeasureCertified(cell, *inherited, result)) return result;
@@ -1492,6 +1531,7 @@ class Detector {
     const ScalarCellBound* cell_bound_;
     const GroupedCellBound* grouped_cell_bound_;
     const PointDetectorCandidateQuery* candidate_query_;
+    std::span<const PointDetectorCell> original_support_;
     PointDetectorStatistics statistics_;
     std::vector<CachedProbe> probes_;
     std::vector<std::size_t> probe_slots_;
@@ -1610,10 +1650,14 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
             normalized_candidates = [&](const PointDetectorCell& cell, std::size_t& remaining) {
                 return QueryTransformedSources(discovery_chart, cell, candidate_query, remaining);
             };
+        const auto support =
+            candidate_query ? EncloseOriginalSupport(footprints, centre, scale, policy.root_error)
+                            : std::vector<PointDetectorCell>{};
         std::vector<std::size_t> images;
         Detector engine(catalogue, brightness_scale, normalized, cancelled, discovery_policy,
                         normalized_batch, normalized_dark, policy.minimum_depth + extra_depth,
-                        nullptr, nullptr, normalized_candidates ? &normalized_candidates : nullptr);
+                        nullptr, nullptr, normalized_candidates ? &normalized_candidates : nullptr,
+                        support);
         const auto discovery = engine.Run(&images);
         if (!discovery) return std::unexpected(discovery.error());
         statistics = discovery->statistics;
@@ -1734,6 +1778,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
         statistics.candidate_visits += work.candidate_visits;
         statistics.newton_steps += work.newton_steps;
         statistics.roots += work.roots;
+        statistics.outside_original_support += work.outside_original_support;
         statistics.inner_attempts += work.inner_attempts;
         statistics.tail_attempts += work.tail_attempts;
         statistics.reserved_cache_bytes = std::max(
