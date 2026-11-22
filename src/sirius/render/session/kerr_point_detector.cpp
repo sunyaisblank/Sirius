@@ -705,13 +705,13 @@ RegularImageProof ProveRegularImage(
         return {};
     const FilmVector target{latitude, azimuth + Range(std::ceil(wraps.lo)) * period};
 
-    const auto patch = [&](const FilmVector& box, const FilmVector* source = nullptr) {
+    const auto patch = [&](const FilmVector& box, const FilmVector* source = nullptr,
+                           FilmMapMode mode = FilmMapMode::Tight) {
         if (cancelled && cancelled()) return std::optional<AffineFilmMap>{};
         const auto x = PupilAffine::Coordinate(box[0], true);
         const auto y = PupilAffine::Coordinate(box[1], false);
         const auto state = EvaluateFilmLaunch(lens, camera, metric, launch, origin, {}, x, y);
-        return state ? EncloseAffineFilmMap(metric.M, metric.a, *state, cancelled,
-                                            FilmMapMode::Tight, source)
+        return state ? EncloseAffineFilmMap(metric.M, metric.a, *state, cancelled, mode, source)
                      : std::nullopt;
     };
     const auto restrict_film = [&](const FilmVector& normalized) {
@@ -737,8 +737,11 @@ RegularImageProof ProveRegularImage(
         if (!restrict_film(*root)) return {};
         if (!std::ranges::all_of(support, &Range::Finite)) return {.empty = true};
         if (use_source_phase) {
-            if (const auto residual = patch(support, &target);
-                residual && residual->quarter == outer_sky.quarter) {
+            auto residual = patch(support, &target, FilmMapMode::TightSourceSupport);
+            if (!residual) residual = patch(support, &target);
+            if (residual && residual->quarter == outer_sky.quarter) {
+                if (residual->latitude_conditioned_longitude)
+                    residual->coordinates[1] = *residual->latitude_conditioned_longitude;
                 auto local = FilmVector{Range(-1.0, 1.0), Range(-1.0, 1.0)};
                 const std::array rows{SourceProjection::PerpendicularTo(*residual, 0),
                                       SourceProjection::PerpendicularTo(*residual, 1)};

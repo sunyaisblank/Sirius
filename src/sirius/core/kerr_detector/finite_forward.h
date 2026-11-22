@@ -14,14 +14,22 @@ struct AffineFilmMap {
     unsigned quarter;
     std::optional<Range> source_latitude;
     bool crosses_quarter = false;
+    // Longitude residual evaluated on the zero set of the time residual.
+    std::optional<PupilAffine> latitude_conditioned_longitude;
 };
 
-enum class FilmMapMode { Fast, Tight, CoverAdjacentQuarter };
+enum class FilmMapMode { Fast, Tight, CoverAdjacentQuarter, TightSourceSupport };
 
-inline std::optional<AffinePhase> EncloseAffineFlight(double mass, double spin,
-                                                      const AffineLaunch& launch,
-                                                      const PupilAffine& lambda,
-                                                      const std::function<bool()>& cancelled) {
+struct AffineRadialFlight {
+    AffinePhase phase;
+    std::optional<PupilAffine> turn_drag;
+};
+
+inline std::optional<AffineRadialFlight> EncloseAffineFlight(double mass, double spin,
+                                                             const AffineLaunch& launch,
+                                                             const PupilAffine& lambda,
+                                                             const std::function<bool()>& cancelled,
+                                                             bool subtract_turn_drag) {
     using namespace core::relativity::kerr_infinity_detail;
     if (!launch.inward) return {};
     const auto minimum = EncloseRadialMinimum(launch);
@@ -79,7 +87,11 @@ inline std::optional<AffinePhase> EncloseAffineFlight(double mass, double spin,
 
     const Range twice_mass = Range(2.0) * Range(mass), a2 = Square(Range(spin));
     const Range drag_linear = Range{} - twice_mass * Range(spin);
-    AffinePhase flight;
+    AffineRadialFlight flight;
+    if (subtract_turn_drag)
+        flight.turn_drag =
+            turn * (PupilAffine(drag_linear) + turn * (lambda * PupilAffine(a2))) /
+            (PupilAffine(1.0) - PupilAffine(twice_mass) * turn + PupilAffine(a2) * Square(turn));
     for (const auto& limit : {sqrt(turn - PupilAffine(launch.start)), sqrt(turn)}) {
         if (!limit.Bounds().Finite()) return {};
         const auto integrate = [&](auto fraction) {
@@ -95,7 +107,18 @@ inline std::optional<AffinePhase> EncloseAffineFlight(double mass, double spin,
                 std::array{lift(factor[0]), lift(factor[1]), lift(factor[2]), lift(factor[3])}, u);
             const N time = N(2.0) * lift(limit) / sqrt(h);
             const N d = N(1.0) - N(twice_mass) * u + N(a2) * u2;
-            const N phi = (N(drag_linear) * u + lift(lambda) * N(a2) * u2) / d;
+            const N quadratic = lift(lambda) * N(a2);
+            if (flight.turn_drag) {
+                // Factor the difference of the local and turning-point drag.
+                // The numerator vanishes at the turn, where u - turn = -q².
+                const N sum = u + lift(turn);
+                const N phi = (q * q) *
+                              (lift(*flight.turn_drag) * (N(a2) * sum - N(twice_mass)) -
+                               N(drag_linear) - quadratic * sum) /
+                              d;
+                return std::array{time, time * phi};
+            }
+            const N phi = (N(drag_linear) * u + quadratic * u2) / d;
             return std::array{time, time * phi};
         };
         constexpr unsigned panels = 16;
@@ -103,10 +126,12 @@ inline std::optional<AffinePhase> EncloseAffineFlight(double mass, double spin,
             if (cancelled && cancelled()) return {};
             const auto panel = PhaseGaussPanel<PupilAffine>(
                 Range(double(i) / panels), Range(double(i + 1) / panels), integrate);
-            for (unsigned j = 0; j < panel.size(); ++j) flight[j] = flight[j] + panel[j];
+            for (unsigned j = 0; j < panel.size(); ++j)
+                flight.phase[j] = flight.phase[j] + panel[j];
         }
     }
-    if (!std::ranges::all_of(flight, [](const auto& p) { return p.Bounds().Finite(); })) return {};
+    if (!std::ranges::all_of(flight.phase, [](const auto& p) { return p.Bounds().Finite(); }))
+        return {};
     return flight;
 }
 
@@ -260,7 +285,8 @@ inline std::optional<AffineFilmMap> EncloseAffineFilmMap(double mass, double spi
         !(positive_lambda || lambda.Bounds().hi < 0.0))
         return {};
 
-    const auto flight = EncloseAffineFlight(mass, spin, launch, lambda, cancelled);
+    const auto flight = EncloseAffineFlight(mass, spin, launch, lambda, cancelled,
+                                            source && mode == FilmMapMode::TightSourceSupport);
     if (!flight) return {};
     const PupilAffine a(spin), a2(Square(Range(spin)));
     const PupilAffine eta = normalized_carter - Square(lambda - a);
@@ -278,7 +304,8 @@ inline std::optional<AffineFilmMap> EncloseAffineFilmMap(double mass, double spi
     };
     const PupilAffine half_pi(kPiBounds * Range(.5));
     const PupilAffine initial_angle = AffineAsin(launch.mu / amplitude);
-    const auto radial_time = sqrt(omega2) * (*flight)[0];
+    const auto root_omega = sqrt(omega2);
+    const auto radial_time = root_omega * flight->phase[0];
     const auto polar_start = [&] {
         const auto quarter_correction = integrate(half_pi);
         const auto initial_correction = integrate(initial_angle);
@@ -366,13 +393,31 @@ inline std::optional<AffineFilmMap> EncloseAffineFilmMap(double mass, double spi
     const Range fixed_phi = AtanUnit((launch.ny / launch.nx).Bounds()) +
                             spin_range / (Range(2.0) * distance) *
                                 LogBounds((Range(1.0) - lo * u) / (Range(1.0) - hi * u));
-    const auto azimuth = PupilAffine(fixed_phi) + (*flight)[1] +
+    const auto azimuth = PupilAffine(fixed_phi) + flight->phase[1] +
                          (positive_lambda ? PupilAffine{} - phase_phi : phase_phi);
     if (source) {
         const auto time_residual = target - angle - endpoint_correction[0];
-        const auto longitude_residual = azimuth - PupilAffine((*source)[1]);
-        if (!time_residual.Bounds().Finite() || !longitude_residual.Bounds().Finite()) return {};
-        return AffineFilmMap{{time_residual, longitude_residual}, quarter, (*source)[0]};
+        const auto longitude_offset = azimuth - PupilAffine((*source)[1]);
+        AffineFilmMap result{{time_residual, longitude_offset}, quarter, (*source)[0]};
+        if (flight->turn_drag) {
+            // At a zero of the time residual, the polar phase gives the
+            // elapsed radial time directly. Substitute it in the longitude
+            // residual to keep the common radial time out of the comparison.
+            const auto initial_time = initial_angle + initial_correction[0];
+            const auto start_time =
+                northbound ? initial_time : PupilAffine(2.0) * quarter_time - initial_time;
+            const auto end_time = angle + endpoint_correction[0];
+            const auto elapsed = (increases ? PupilAffine(quarter) * quarter_time + end_time
+                                            : PupilAffine(quarter + 1) * quarter_time - end_time) -
+                                 start_time;
+            const auto conditioned = longitude_offset + *flight->turn_drag * (elapsed / root_omega);
+            if (conditioned.Bounds().Finite()) result.latitude_conditioned_longitude = conditioned;
+            result.coordinates[1] = longitude_offset + *flight->turn_drag * flight->phase[0];
+        }
+        if (!time_residual.Bounds().Finite() ||
+            (!result.coordinates[1].Bounds().Finite() && !result.latitude_conditioned_longitude))
+            return {};
+        return result;
     }
     const auto absolute = amplitude * AffineSine(angle);
     const auto latitude = north ? absolute : PupilAffine{} - absolute;
