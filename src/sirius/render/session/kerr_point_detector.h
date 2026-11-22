@@ -26,9 +26,9 @@ class KerrDetectorCatalogue;
 [[nodiscard]] std::shared_ptr<const KerrDetectorCatalogue> PrepareKerrDetectorCatalogue(
     const core::StarfieldSpatialIndex& stars);
 
-// An enclosed film rectangle contributes zero when its sky window contains no
-// catalogue source. Each queried entry is charged to the caller.
-[[nodiscard]] bool CertifyEmptyKerrSky(
+// Sources enclosed by the continuous sky window of a film rectangle.
+// Each queried catalogue entry is charged to the caller.
+[[nodiscard]] std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
     const KerrDetectorCatalogue& catalogue, core::LensType lens, const core::CameraConfig& camera,
     const backend::DetectorLaunchFrame& launch, const DetectorCoordinate& film_origin,
     const PointDetectorCell& cell, const std::function<bool()>& cancelled, std::size_t& remaining);

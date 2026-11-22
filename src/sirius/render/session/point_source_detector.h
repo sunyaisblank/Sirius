@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <expected>
 #include <functional>
 #include <optional>
@@ -111,9 +112,16 @@ struct PointDetectorCell {
     DetectorCoordinate lower, upper;
 };
 
-// An optional proof that a continuous film rectangle contains no point image.
-// The proof debits each entry it examines from the current detector's ledger.
-using PointDetectorEmptyCell = std::function<bool(const PointDetectorCell&, std::size_t&)>;
+struct PointDetectorCandidates {
+    std::array<std::uint32_t, kPointDetectorProbeBatchSize> indices{};
+    std::size_t count = 0;
+};
+
+// Return every possible source in the continuous film rectangle, including
+// a complete empty set. An unavailable or oversized set leaves the regular
+// catalogue traversal in charge. Each examined entry is debited immediately.
+using PointDetectorCandidateQuery =
+    std::function<std::optional<PointDetectorCandidates>(const PointDetectorCell&, std::size_t&)>;
 
 // A terminal cell of an original footprint may be enclosed by an absolute
 // RGB bound. The callback debits every catalogue visit from the remaining
@@ -160,7 +168,7 @@ EvaluatePointDetectorBatch(const core::StarfieldSpatialIndex& catalogue, double 
                            const PointDetectorPolicy& policy = {},
                            const PointDetectorProbeBatchSampler& sample_batch = {},
                            const PointDetectorDarkCell& dark_cell = {},
-                           const PointDetectorEmptyCell& empty_cell = {});
+                           const PointDetectorCandidateQuery& candidate_query = {});
 
 // Try common discovery, bisect declined regions along their widest film axis,
 // and finish unresolved leaves with the original scalar detector. The shared
@@ -177,6 +185,6 @@ EvaluatePointDetectorGroup(const core::StarfieldSpatialIndex& catalogue, double 
                            const PointDetectorDarkCell& dark_cell = {},
                            const PointDetectorCellBound& cell_bound = {},
                            const PointDetectorGroupedCellBound& grouped_cell_bound = {},
-                           const PointDetectorEmptyCell& empty_cell = {});
+                           const PointDetectorCandidateQuery& candidate_query = {});
 
 }  // namespace sirius::render

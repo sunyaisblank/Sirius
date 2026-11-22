@@ -62,6 +62,7 @@ class AngularCatalogue {
         Range weighted_temperature;
         double longitude_key;
         float temperature_kelvin;
+        std::uint32_t source_index;
     };
 
     struct Row {
@@ -172,7 +173,8 @@ class AngularCatalogue {
             row.longitude_error = std::max(row.longitude_error, MidpointError(azimuth));
             row.weighted_temperature = row.weighted_temperature + weighted;
             row.entries.push_back({latitude, azimuth, weighted,
-                                   std::midpoint(azimuth.lo, azimuth.hi), star.temperature_K});
+                                   std::midpoint(azimuth.lo, azimuth.hi), star.temperature_K,
+                                   static_cast<std::uint32_t>(i)});
         }
         for (auto& hemisphere : index.rows_)
             for (auto& row : hemisphere) {

@@ -591,38 +591,43 @@ std::optional<core::LensType> FixedPointDetectorLens(const core::ICamera& camera
     return lens;
 }
 
-bool CertifyEmptyKerrSky(const KerrDetectorCatalogue& catalogue, core::LensType lens,
-                         const core::CameraConfig& camera,
-                         const backend::DetectorLaunchFrame& launch,
-                         const DetectorCoordinate& origin, const PointDetectorCell& cell,
-                         const std::function<bool()>& cancelled, std::size_t& remaining) {
+std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
+    const KerrDetectorCatalogue& catalogue, core::LensType lens, const core::CameraConfig& camera,
+    const backend::DetectorLaunchFrame& launch, const DetectorCoordinate& origin,
+    const PointDetectorCell& cell, const std::function<bool()>& cancelled, std::size_t& remaining) {
     const auto& [mass, spin, charge, cosmological_constant] = launch.metric;
     if (!(mass > spin && spin > 0.0) || charge != 0.0 || cosmological_constant != 0.0 ||
         !core::camera_detail::SupportsFixedPupilFilm(lens, camera) || remaining == 0 ||
         (cancelled && cancelled()))
-        return false;
+        return {};
     const core::KerrSchildParams metric{mass, spin, charge, cosmological_constant};
     const auto x = PupilAffine::Coordinate(Range(cell.lower[0], cell.upper[0]), true);
     const auto y = PupilAffine::Coordinate(Range(cell.lower[1], cell.upper[1]), false);
     const auto state = EvaluateFilmLaunch(lens, camera, metric, launch, origin, {}, x, y);
-    if (!state) return false;
+    if (!state) return {};
     const auto sky = EncloseAffineSky(mass, spin, *state, cancelled);
-    if (!sky) return false;
+    if (!sky) return {};
     const auto* angular = catalogue.Get(cancelled);
-    if (!angular) return false;
+    if (!angular) return {};
     const Range latitude = Abs(sky->latitude);
     const auto disjoint = [](Range a, Range b) { return a.hi < b.lo || b.hi < a.lo; };
+    PointDetectorCandidates candidates;
     for (const auto& row : angular->Rows(sky->quarter % 4 < 2)) {
         if (row.entries.empty() || disjoint(latitude, row.latitude)) continue;
         if (!row.Query(sky->azimuth, [&](const AngularCatalogue::Entry& entry) {
                 if (remaining == 0 || (cancelled && cancelled())) return false;
                 --remaining;
-                return disjoint(latitude, entry.latitude) ||
-                       !AzimuthMayMatch(sky->azimuth, entry.azimuth);
+                if (disjoint(latitude, entry.latitude) ||
+                    !AzimuthMayMatch(sky->azimuth, entry.azimuth))
+                    return true;
+                if (candidates.count == candidates.indices.size()) return false;
+                candidates.indices[candidates.count++] = entry.source_index;
+                return true;
             }))
-            return false;
+            return {};
     }
-    return true;
+    std::ranges::sort(std::span(candidates.indices).first(candidates.count));
+    return candidates;
 }
 
 std::optional<std::array<double, 3>> BoundKerrDetectorCells(

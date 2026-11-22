@@ -273,7 +273,7 @@ class Detector {
              const PointDetectorDarkCell& dark_cell, unsigned minimum_invisible_depth = 0,
              const ScalarCellBound* cell_bound = nullptr,
              const GroupedCellBound* grouped_cell_bound = nullptr,
-             const PointDetectorEmptyCell* empty_cell = nullptr)
+             const PointDetectorCandidateQuery* candidate_query = nullptr)
         : catalogue_(catalogue),
           brightness_(brightness),
           sampler_(sampler),
@@ -284,7 +284,7 @@ class Detector {
           minimum_invisible_depth_(minimum_invisible_depth),
           cell_bound_(cell_bound),
           grouped_cell_bound_(grouped_cell_bound),
-          empty_cell_(empty_cell) {}
+          candidate_query_(candidate_query) {}
 
     std::expected<PointDetectorResult, PointDetectorError> Run(
         std::vector<std::size_t>* images = nullptr) {
@@ -759,9 +759,14 @@ class Detector {
             result.regular = false;
             return result;
         }
-        if (empty_cell_ && QueryCatalogueBound([&](std::size_t& remaining) {
-                return (*empty_cell_)({cell.lower, cell.upper}, remaining);
-            })) {
+        const auto certified_sources =
+            candidate_query_ ? QueryCatalogueBound([&](std::size_t& remaining) {
+                return (*candidate_query_)({cell.lower, cell.upper}, remaining);
+            })
+                             : std::nullopt;
+        if (certified_sources && certified_sources->count > certified_sources->indices.size())
+            Fail(PointDetectorFailure::InvalidInput);
+        if (certified_sources && certified_sources->count == 0) {
             result.certified_dark = true;
             return result;
         }
@@ -786,7 +791,8 @@ class Detector {
         result.has_hidden_probe = std::any_of(
             nodes.begin(), nodes.end(), [&](std::size_t i) { return !probes_[i].value.visible; });
         if (seed == nodes.end()) {
-            result.regular = std::none_of(nodes.begin(), nodes.end(),
+            result.regular = !certified_sources &&
+                             std::none_of(nodes.begin(), nodes.end(),
                                           [&](std::size_t i) { return probes_[i].value.visible; });
             return result;
         }
@@ -976,62 +982,72 @@ class Detector {
             }
             pending_count = 0;
         };
-        catalogue_.ForEachCandidateWhile(
-            static_cast<float>(n[0]), static_cast<float>(n[1]), static_cast<float>(n[2]),
-            query_sigma,
-            CandidateCellFilter(n, matrix, anchor.z,
-                                {2 * residual_by_axis[0] + policy_.root_error,
-                                 2 * residual_by_axis[1] + policy_.root_error},
-                                cell, query_radius, mixed, source_reach),
-            [&](std::uint32_t star) {
-                if (statistics_.candidate_visits == policy_.maximum_candidate_visits) {
-                    flush();
-                    Fail(PointDetectorFailure::WorkLimit);
-                }
-                ++statistics_.candidate_visits;
-                CheckCancellation();
-                const auto& candidate = catalogue_.Stars()[star];
-                const auto separation = core::relativity::MeasureCelestialSeparation(
-                    n,
-                    Direction{candidate.direction_x, candidate.direction_y, candidate.direction_z});
-                if (separation.angle > query_radius) return true;
-                const auto offset = SkyOffset(
-                    n,
-                    Direction{candidate.direction_x, candidate.direction_y, candidate.direction_z});
-                const auto predicted = offset ? Solve(matrix, *offset) : std::nullopt;
-                if (!mixed && offset &&
-                    (std::abs((*offset)[0]) > source_reach[0] ||
-                     std::abs((*offset)[1]) > source_reach[1]))
-                    return true;
-                if (predicted) {
-                    for (int axis = 0; axis < 2; ++axis) {
-                        const double value = anchor.z[axis] + (*predicted)[axis];
-                        const double margin = 2 * residual_by_axis[axis] + policy_.root_error;
-                        if (value < cell.lower[axis] - margin || value > cell.upper[axis] + margin)
-                            return true;
+        const auto offer = [&](std::uint32_t star) {
+            has_candidate = true;
+            // An irregular cell only needs an existence witness before
+            // subdivision; further catalogue visits cannot change its estimate.
+            if (!result.regular) return false;
+            if (!sample_batch_)
+                return accumulate(star,
+                                  FindImage(star, cell, *seed, true, image_margin, unresolved));
+            if (refine_dense_cell && pending_count == pending.size()) {
+                // Subdivide before spending root probes on a broad cell.
+                pending_count = 0;
+                result.regular = false;
+                return false;
+            }
+            pending[pending_count++] = star;
+            if (!refine_dense_cell && pending_count == pending.size()) flush();
+            return true;
+        };
+        if (certified_sources) {
+            // The continuous sky enclosure already performed and accounted
+            // for the whole query. Keep its candidates through the existing
+            // stencil, root correction and physical response checks.
+            for (const auto star :
+                 std::span(certified_sources->indices).first(certified_sources->count)) {
+                if (star >= catalogue_.Size()) Fail(PointDetectorFailure::InvalidInput);
+                if (!offer(star)) break;
+            }
+        } else
+            catalogue_.ForEachCandidateWhile(
+                static_cast<float>(n[0]), static_cast<float>(n[1]), static_cast<float>(n[2]),
+                query_sigma,
+                CandidateCellFilter(n, matrix, anchor.z,
+                                    {2 * residual_by_axis[0] + policy_.root_error,
+                                     2 * residual_by_axis[1] + policy_.root_error},
+                                    cell, query_radius, mixed, source_reach),
+                [&](std::uint32_t star) {
+                    if (statistics_.candidate_visits == policy_.maximum_candidate_visits) {
+                        flush();
+                        Fail(PointDetectorFailure::WorkLimit);
                     }
-                }
-                has_candidate = true;
-                // An irregular cell only needs an existence witness before
-                // subdivision; further catalogue visits cannot change its estimate.
-                if (!result.regular) return false;
-                if (!sample_batch_)
-                    return accumulate(star,
-                                      FindImage(star, cell, *seed, true, image_margin, unresolved));
-                if (refine_dense_cell && pending_count == pending.size()) {
-                    // A shared cell with more candidates than one probe
-                    // cohort can contain many images from a broad query.
-                    // Discover them in the smaller children before spending
-                    // root probes on this envelope. No partial estimate
-                    // enters convergence.
-                    pending_count = 0;
-                    result.regular = false;
-                    return false;
-                }
-                pending[pending_count++] = star;
-                if (!refine_dense_cell && pending_count == pending.size()) flush();
-                return true;
-            });
+                    ++statistics_.candidate_visits;
+                    CheckCancellation();
+                    const auto& candidate = catalogue_.Stars()[star];
+                    const auto separation = core::relativity::MeasureCelestialSeparation(
+                        n, Direction{candidate.direction_x, candidate.direction_y,
+                                     candidate.direction_z});
+                    if (separation.angle > query_radius) return true;
+                    const auto offset =
+                        SkyOffset(n, Direction{candidate.direction_x, candidate.direction_y,
+                                               candidate.direction_z});
+                    const auto predicted = offset ? Solve(matrix, *offset) : std::nullopt;
+                    if (!mixed && offset &&
+                        (std::abs((*offset)[0]) > source_reach[0] ||
+                         std::abs((*offset)[1]) > source_reach[1]))
+                        return true;
+                    if (predicted) {
+                        for (int axis = 0; axis < 2; ++axis) {
+                            const double value = anchor.z[axis] + (*predicted)[axis];
+                            const double margin = 2 * residual_by_axis[axis] + policy_.root_error;
+                            if (value < cell.lower[axis] - margin ||
+                                value > cell.upper[axis] + margin)
+                                return true;
+                        }
+                    }
+                    return offer(star);
+                });
         flush();
         result.regular = !unresolved && (result.regular || !has_candidate);
         std::sort(result.images.begin(), result.images.end());
@@ -1197,7 +1213,7 @@ class Detector {
     unsigned minimum_invisible_depth_;
     const ScalarCellBound* cell_bound_;
     const GroupedCellBound* grouped_cell_bound_;
-    const PointDetectorEmptyCell* empty_cell_;
+    const PointDetectorCandidateQuery* candidate_query_;
     PointDetectorStatistics statistics_;
     std::vector<CachedProbe> probes_;
     std::vector<std::size_t> probe_slots_;
@@ -1220,7 +1236,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
     std::span<const PointDetectorFootprint> footprints, const PointDetectorSampler& sample,
     const std::function<bool()>& cancelled, const PointDetectorPolicy& policy,
     const PointDetectorProbeBatchSampler& sample_batch, const PointDetectorDarkCell& dark_cell,
-    const PointDetectorEmptyCell& empty_cell) {
+    const PointDetectorCandidateQuery& candidate_query) {
     PointDetectorStatistics statistics;
     const auto failure = [&](PointDetectorFailure reason) {
         return std::unexpected(PointDetectorError{reason, statistics});
@@ -1311,16 +1327,16 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                 const auto region = EncloseFilmCell(discovery_chart, {box_lower, box_upper});
                 return region && dark_cell(region->lower, region->upper, splits);
             };
-        PointDetectorEmptyCell normalized_empty;
-        if (empty_cell)
-            normalized_empty = [&](const PointDetectorCell& cell, std::size_t& remaining) {
+        PointDetectorCandidateQuery normalized_candidates;
+        if (candidate_query)
+            normalized_candidates = [&](const PointDetectorCell& cell, std::size_t& remaining) {
                 const auto region = EncloseFilmCell(discovery_chart, cell);
-                return region && empty_cell(*region, remaining);
+                return region ? candidate_query(*region, remaining) : std::nullopt;
             };
         std::vector<std::size_t> images;
         Detector engine(catalogue, brightness_scale, normalized, cancelled, discovery_policy,
                         normalized_batch, normalized_dark, policy.minimum_depth + extra_depth,
-                        nullptr, nullptr, normalized_empty ? &normalized_empty : nullptr);
+                        nullptr, nullptr, normalized_candidates ? &normalized_candidates : nullptr);
         const auto discovery = engine.Run(&images);
         if (!discovery) return std::unexpected(discovery.error());
         statistics = discovery->statistics;
@@ -1419,7 +1435,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
     const PointDetectorProbeBatchSampler& sample_batch, const PointDetectorDarkCell& dark_cell,
     const PointDetectorCellBound& cell_bound,
     const PointDetectorGroupedCellBound& grouped_cell_bound,
-    const PointDetectorEmptyCell& empty_cell) {
+    const PointDetectorCandidateQuery& candidate_query) {
     PointDetectorStatistics statistics;
     const auto failure = [&](PointDetectorFailure reason) {
         return std::unexpected(PointDetectorError{reason, statistics});
@@ -1476,9 +1492,9 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                 auto shared_policy = policy;
                 shared_policy.maximum_probes =
                     std::min(policy.maximum_probes, remaining_shared_probes);
-                const auto batch = EvaluatePointDetectorBatch(catalogue, brightness_scale, packets,
-                                                              sample, cancelled, shared_policy,
-                                                              sample_batch, dark_cell, empty_cell);
+                const auto batch = EvaluatePointDetectorBatch(
+                    catalogue, brightness_scale, packets, sample, cancelled, shared_policy,
+                    sample_batch, dark_cell, candidate_query);
                 const auto& work = batch ? batch->statistics : batch.error().statistics;
                 account(work);
                 remaining_shared_probes -= std::min(remaining_shared_probes, work.probes);
@@ -1538,12 +1554,12 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                             const auto region = EncloseFilmCell(footprint, {lower, upper});
                             return region && dark_cell(region->lower, region->upper, splits);
                         };
-                    PointDetectorEmptyCell original_empty;
-                    if (empty_cell)
-                        original_empty = [&](const PointDetectorCell& cell,
-                                             std::size_t& remaining) {
+                    PointDetectorCandidateQuery original_candidates;
+                    if (candidate_query)
+                        original_candidates = [&](const PointDetectorCell& cell,
+                                                  std::size_t& remaining) {
                             const auto region = EncloseFilmCell(footprint, cell);
-                            return region && empty_cell(*region, remaining);
+                            return region ? candidate_query(*region, remaining) : std::nullopt;
                         };
                     ScalarCellBound original_bound;
                     if (cell_bound)
@@ -1562,7 +1578,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                                  original_batch, original_dark, 0,
                                  original_bound ? &original_bound : nullptr,
                                  original_grouped_bound ? &original_grouped_bound : nullptr,
-                                 original_empty ? &original_empty : nullptr)
+                                 original_candidates ? &original_candidates : nullptr)
                             .Run();
                     account(leaf ? leaf->statistics : leaf.error().statistics);
                     if (!leaf) return leaf.error().reason;
