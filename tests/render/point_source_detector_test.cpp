@@ -861,7 +861,7 @@ TEST(PointSourceDetector, AdjacentFourByFourBeamsShareOneImageDiscovery) {
         }
         result.count = 1;
         result.source_hull = root;
-        if (contained) result.unique_root = root;
+        if (contained) result.regular_roots.emplace()[0] = root;
         return std::optional{result};
     };
     const auto result =

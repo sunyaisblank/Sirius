@@ -114,6 +114,8 @@ struct PointDetectorCell {
     DetectorCoordinate lower, upper;
 };
 
+inline constexpr std::size_t kPointDetectorRegularImageCapacity = 3;
+
 struct PointDetectorCandidates {
     std::array<std::uint32_t, kPointDetectorProbeBatchSize> indices{};
     std::size_t count = 0;
@@ -121,8 +123,9 @@ struct PointDetectorCandidates {
     // wrappers test it against outward transforms of their actual children.
     std::optional<PointDetectorCell> source_hull;
     unsigned occupied_children = 0b1111;
-    // Present for a complete single source with one regular image.
-    std::optional<PointDetectorCell> unique_root;
+    // Present when every listed source has one enclosed regular image and
+    // the listed images account for the complete rectangle.
+    std::optional<std::array<PointDetectorCell, kPointDetectorRegularImageCapacity>> regular_roots;
 };
 
 // Return every possible source in the continuous film rectangle, including

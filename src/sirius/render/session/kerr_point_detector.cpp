@@ -830,7 +830,11 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
     std::optional<FilmVector> support;
     const auto disjoint = [](Range a, Range b) { return a.hi < b.lo || b.hi < a.lo; };
     PointDetectorCandidates candidates;
-    const AngularCatalogue::Entry* sole_source = nullptr;
+    struct SourceSupport {
+        const AngularCatalogue::Entry* entry;
+        FilmVector film;
+    };
+    std::array<SourceSupport, kPointDetectorRegularImageCapacity> proofs{};
     for (const auto& row : angular->Rows(north)) {
         if (row.entries.empty() || disjoint(latitude, row.latitude)) continue;
         if (!row.Query(azimuth, [&](const AngularCatalogue::Entry& entry) {
@@ -843,8 +847,8 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
                 if (!source) return true;
                 IncludeFilm(support, *source);
                 if (candidates.count == candidates.indices.size()) return false;
+                if (candidates.count < proofs.size()) proofs[candidates.count] = {&entry, *source};
                 candidates.indices[candidates.count++] = entry.source_index;
-                sole_source = &entry;
                 return true;
             }))
             return {};
@@ -853,18 +857,42 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
     if (support) {
         const FilmVector bounds{Range(cell.lower[0], cell.upper[0]),
                                 Range(cell.lower[1], cell.upper[1])};
-        auto film = MapFilmSupport(bounds, *support);
-        for (unsigned axis = 0; axis < 2; ++axis)
-            film[axis] = Range(std::max(film[axis].lo, bounds[axis].lo),
-                               std::min(film[axis].hi, bounds[axis].hi));
+        const auto clip = [&](const FilmVector& normalized) {
+            auto film = MapFilmSupport(bounds, normalized);
+            for (unsigned axis = 0; axis < 2; ++axis)
+                film[axis] = Range(std::max(film[axis].lo, bounds[axis].lo),
+                                   std::min(film[axis].hi, bounds[axis].hi));
+            return film;
+        };
+        const auto film = clip(*support);
         if (std::ranges::all_of(film, &Range::Finite)) {
             candidates.source_hull = FilmCell(film);
-            if (candidates.count == 1) {
-                const auto root = ProveRegularImage(lens, camera, metric, launch, origin, bounds,
-                                                    film, *sky, *sole_source, cancelled);
-                if (root.empty) return PointDetectorCandidates{};
-                if (root.root) candidates.unique_root = FilmCell(*root.root);
+            if (candidates.count > proofs.size()) return candidates;
+            auto sources = std::span(proofs).first(candidates.count);
+            std::ranges::sort(sources, {},
+                              [](const auto& source) { return source.entry->source_index; });
+            PointDetectorCandidates certified;
+            auto& roots = certified.regular_roots.emplace();
+            std::optional<FilmVector> enclosed_support;
+            for (const auto& source : sources) {
+                const auto image =
+                    ProveRegularImage(lens, camera, metric, launch, origin, bounds,
+                                      clip(source.film), *sky, *source.entry, cancelled);
+                if (image.empty) continue;
+                if (!image.root) return candidates;
+                for (const auto& prior : std::span(roots).first(certified.count))
+                    if (!disjoint((*image.root)[0], Range(prior.lower[0], prior.upper[0])) &&
+                        !disjoint((*image.root)[1], Range(prior.lower[1], prior.upper[1])))
+                        return candidates;
+                IncludeFilm(enclosed_support, *image.root);
+                roots[certified.count] = FilmCell(*image.root);
+                certified.indices[certified.count++] = source.entry->source_index;
             }
+            if (!enclosed_support) return PointDetectorCandidates{};
+            certified.source_hull = candidates.count == 1
+                                        ? candidates.source_hull
+                                        : std::optional{FilmCell(*enclosed_support)};
+            return certified;
         }
     }
     return candidates;

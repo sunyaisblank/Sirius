@@ -269,6 +269,12 @@ struct CertifiedImage {
     PointDetectorCell root;
 };
 
+struct CertifiedImages {
+    std::array<CertifiedImage, kPointDetectorRegularImageCapacity> images{};
+    std::size_t count = 0;
+    auto Values() const { return std::span(images).first(count); }
+};
+
 bool FilmContains(const PointDetectorCell& outer, const PointDetectorCell& inner) {
     return outer.lower[0] <= inner.lower[0] && inner.upper[0] <= outer.upper[0] &&
            outer.lower[1] <= inner.lower[1] && inner.upper[1] <= outer.upper[1];
@@ -311,7 +317,7 @@ class FilmCertificateCache {
             result.indices[0] = image->source;
             result.count = 1;
             result.source_hull = image->root;
-            result.unique_root = image->root;
+            result.regular_roots.emplace()[0] = image->root;
             return result;
         }
         return {};
@@ -320,11 +326,10 @@ class FilmCertificateCache {
     void Remember(const PointDetectorCell& domain, const PointDetectorCandidates& candidates) {
         std::optional<CertifiedImage> image;
         if (candidates.count != 0) {
-            if (candidates.count != 1 || !candidates.unique_root ||
-                !FilmContains(domain, *candidates.unique_root) ||
-                !GridScale(*candidates.unique_root))
-                return;
-            image = CertifiedImage{candidates.indices[0], *candidates.unique_root};
+            if (candidates.count != 1 || !candidates.regular_roots) return;
+            const auto& root = candidates.regular_roots->front();
+            if (!FilmContains(domain, root) || !GridScale(root)) return;
+            image = CertifiedImage{candidates.indices[0], root};
         }
         const auto level = GridScale(domain);
         if (!level) return;
@@ -396,7 +401,7 @@ struct Estimate {
     bool bounded_omission = false;
     bool whole_sky_query = false;
     unsigned occupied_children = 0b1111;
-    std::optional<CertifiedImage> certificate;
+    std::optional<CertifiedImages> certificates;
 };
 
 std::optional<PointDetectorCell> EncloseFilmCell(const PointDetectorFootprint& footprint,
@@ -468,8 +473,17 @@ std::optional<PointDetectorCandidates> QueryTransformedSources(
     if (!region) return {};
     auto sources = query(*region, remaining);
     if (!sources) return sources;
-    if (sources->unique_root)
-        sources->unique_root = EncloseDetectorRoot(footprint, *sources->unique_root);
+    if (sources->regular_roots) {
+        if (sources->count > sources->regular_roots->size()) return {};
+        for (auto& root : std::span(*sources->regular_roots).first(sources->count)) {
+            const auto transformed = EncloseDetectorRoot(footprint, root);
+            if (!transformed) {
+                sources->regular_roots.reset();
+                break;
+            }
+            root = *transformed;
+        }
+    }
     if (!sources->source_hull) return sources;
     const auto& hull = *sources->source_hull;
     const auto children = Cell{cell.lower, cell.upper, 0}.Children();
@@ -1043,18 +1057,14 @@ class Detector {
         return;
     }
 
-    bool MeasureCertified(const Cell& cell, const CertifiedImage& certificate, Estimate& result) {
+    bool AccumulateCertified(const Cell& cell, const CertifiedImage& certificate,
+                             Estimate& result) {
         using finite_tail::Range;
-        bool disjoint = false, interior = true;
+        bool interior = true;
         for (unsigned axis = 0; axis < 2; ++axis) {
             const Range root(certificate.root.lower[axis], certificate.root.upper[axis]);
             if (!root.Finite()) return false;
-            disjoint |= root.hi < cell.lower[axis] || cell.upper[axis] < root.lo;
             interior &= cell.lower[axis] < root.lo && root.hi < cell.upper[axis];
-        }
-        if (disjoint) {
-            result.certified_dark = true;
-            return true;
         }
         // A root shared by child edges retains the ordinary ownership checks.
         if (!interior || certificate.source >= catalogue_.Stars().size()) return false;
@@ -1106,16 +1116,31 @@ class Detector {
             image = FinishImageSearch(state, unresolved);
             if (!image || unresolved || !reconcile(*image)) return false;
         }
-        Estimate estimate;
         bool unresolved = false;
-        AccumulateImage(cell, certificate.source, *image, estimate, unresolved);
-        if (unresolved) return false;
-        estimate.certificate = certificate;
+        AccumulateImage(cell, certificate.source, *image, result, unresolved);
+        return !unresolved;
+    }
+
+    bool MeasureCertified(const Cell& cell, const CertifiedImages& certificates, Estimate& result) {
+        Estimate estimate;
+        estimate.certificates.emplace();
+        auto& contained = *estimate.certificates;
+        for (const auto& certificate : certificates.Values()) {
+            for (unsigned axis = 0; axis < 2; ++axis)
+                if (!finite_tail::Range(certificate.root.lower[axis], certificate.root.upper[axis])
+                         .Finite())
+                    return false;
+            if (FilmDisjoint({cell.lower, cell.upper}, certificate.root)) continue;
+            if (!AccumulateCertified(cell, certificate, estimate)) return false;
+            contained.images[contained.count++] = certificate;
+        }
+        estimate.certified_dark = contained.count == 0;
+        std::sort(estimate.images.begin(), estimate.images.end());
         result = std::move(estimate);
         return true;
     }
 
-    Estimate Measure(const Cell& cell, const std::optional<CertifiedImage>& inherited = {}) {
+    Estimate Measure(const Cell& cell, const std::optional<CertifiedImages>& inherited = {}) {
         Estimate result;
         if (!cell.IntersectsSupport()) {
             result.certified_dark = true;
@@ -1159,10 +1184,15 @@ class Detector {
             return result;
         }
         if (certified_sources) {
-            if (certified_sources->count == 1 && certified_sources->unique_root &&
-                MeasureCertified(
-                    cell, {certified_sources->indices[0], *certified_sources->unique_root}, result))
-                return result;
+            if (certified_sources->regular_roots &&
+                certified_sources->count <= kPointDetectorRegularImageCapacity) {
+                CertifiedImages certificates;
+                certificates.count = certified_sources->count;
+                for (std::size_t i = 0; i < certificates.count; ++i)
+                    certificates.images[i] = {certified_sources->indices[i],
+                                              (*certified_sources->regular_roots)[i]};
+                if (MeasureCertified(cell, certificates, result)) return result;
+            }
             result.occupied_children = certified_sources->occupied_children;
             if (result.occupied_children == 0) {
                 result.certified_dark = true;
@@ -1506,12 +1536,14 @@ class Detector {
             // The parent proof already accounts for these disjoint areas.
             // Only surviving regions enter the cell evaluator and its ledger.
             if ((parent.occupied_children & (1U << i)) == 0 ||
-                (parent.certificate &&
-                 FilmDisjoint({child.lower, child.upper}, parent.certificate->root))) {
+                (parent.certificates &&
+                 std::ranges::all_of(parent.certificates->Values(), [&](const auto& image) {
+                     return FilmDisjoint({child.lower, child.upper}, image.root);
+                 }))) {
                 estimates[i].certified_dark = true;
                 continue;
             }
-            estimates[i] = Measure(child, parent.certificate);
+            estimates[i] = Measure(child, parent.certificates);
         }
         return estimates;
     }
