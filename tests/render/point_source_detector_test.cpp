@@ -880,6 +880,50 @@ TEST(PointSourceDetector, AdjacentFourByFourBeamsShareOneImageDiscovery) {
     }
 }
 
+TEST(PointSourceDetector, FourByFourProbeLoanPreservesCachedRaysAndCancellation) {
+    const core::StarfieldSpatialIndex catalogue(std::vector<core::StarEntry>{});
+    std::array<PointDetectorFootprint, 16> footprints;
+    for (unsigned i = 0; i < footprints.size(); ++i)
+        footprints[i] = {{double(i % 4), double(i / 4)}, {{{.73, 0}, {0, .73}}}};
+    PointDetectorPolicy policy;
+    policy.maximum_probes = 16;
+    const PointDetectorCandidateQuery query = [](const PointDetectorCell& cell, std::size_t&) {
+        // This tile needs real visibility samples at two levels. All other
+        // tiles can prove that they have no catalogue sources.
+        if (cell.lower[0] > -1.1 && cell.lower[1] > -1.1 && cell.upper[0] < 1.51 &&
+            cell.upper[1] < 1.51 && cell.upper[0] - cell.lower[0] > 1.0)
+            return std::optional<PointDetectorCandidates>{};
+        return std::optional{PointDetectorCandidates{}};
+    };
+    std::set<DetectorCoordinate> coordinates;
+    std::size_t calls = 0;
+    const PointDetectorSampler sample = [&](DetectorCoordinate q) {
+        ++calls;
+        coordinates.insert(q);
+        return PointDetectorProbe{};
+    };
+    const auto batch = BulkSampler(sample);
+    const auto complete = EvaluatePointDetectorGroup(catalogue, 1, footprints, sample, {}, policy,
+                                                     batch, {}, {}, {}, query);
+    ASSERT_TRUE(complete) << static_cast<int>(complete.error().reason);
+    EXPECT_EQ(complete->samples.size(), footprints.size());
+    ASSERT_GT(calls, policy.maximum_probes);
+    EXPECT_EQ(calls, coordinates.size());
+    EXPECT_EQ(complete->statistics.probes, calls);
+    EXPECT_LE(calls, footprints.size() * policy.maximum_probes);
+
+    calls = 0;
+    coordinates.clear();
+    const auto cancelled = EvaluatePointDetectorGroup(
+        catalogue, 1, footprints, sample, [&] { return calls > policy.maximum_probes; }, policy,
+        batch, {}, {}, {}, query);
+    ASSERT_FALSE(cancelled);
+    EXPECT_EQ(cancelled.error().reason, PointDetectorFailure::Cancelled);
+    EXPECT_GT(calls, policy.maximum_probes);
+    EXPECT_EQ(calls, coordinates.size());
+    EXPECT_EQ(cancelled.error().statistics.probes, calls);
+}
+
 TEST(PointSourceDetector, NewlyDetectedHiddenRegionRetainsOriginalSamplingDepth) {
     core::StarfieldSpatialIndex catalogue({Star(.1, .1)});
     std::array<PointDetectorFootprint, 2> footprints{};

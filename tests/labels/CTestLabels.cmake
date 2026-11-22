@@ -1448,6 +1448,7 @@ set_tests_properties(
     PointSourceDetector.GroupNeverPublishesEarlierLeavesAfterFailureOrCancellation
     PointSourceDetector.GroupSplitsAnUnrepresentedGapAndKeepsOriginalOutputOrder
     PointSourceDetector.AdjacentFourByFourBeamsShareOneImageDiscovery
+    PointSourceDetector.FourByFourProbeLoanPreservesCachedRaysAndCancellation
     PointSourceDetector.HighWindingKerrLongitudeSlopeStaysNegative
     PointSourceDetector.ImageFrequencyAndTransmissionAreAppliedOnce
     PointSourceDetector.LargeSharedRegionMatchesOriginalMovingKerrPackets

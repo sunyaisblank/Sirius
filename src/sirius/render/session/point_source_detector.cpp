@@ -25,6 +25,7 @@ using Direction = std::array<double, 3>;
 namespace finite_tail = core::relativity::finite_tail_detail;
 
 inline constexpr std::size_t kFourByFourFilmRegions = 16;
+inline constexpr std::size_t kMaximumProbeCache = 65536;
 
 bool Positive(double value) { return std::isfinite(value) && value > 0; }
 
@@ -33,7 +34,7 @@ bool ValidPolicy(const PointDetectorPolicy& policy) {
            Positive(policy.geometry_error) && Positive(policy.root_error) &&
            Positive(policy.maximum_linearization_residual) &&
            policy.maximum_linearization_residual < 1 && policy.maximum_probes > 0 &&
-           policy.maximum_probes <= 65536 && policy.maximum_cells > 0 &&
+           policy.maximum_probes <= kMaximumProbeCache && policy.maximum_cells > 0 &&
            policy.maximum_candidate_visits > 0 && policy.maximum_candidate_visits <= 1048576 &&
            policy.maximum_newton_steps > 0 && policy.maximum_depth <= 20 &&
            policy.minimum_depth <= policy.maximum_depth;
@@ -508,19 +509,14 @@ class Detector {
           original_support_(original_support) {}
 
     std::expected<PointDetectorResult, PointDetectorError> Run(
-        std::vector<std::size_t>* images = nullptr,
-        const Cell& support = Cell{{-4, -4}, {4, 4}, 0}) {
+        std::vector<std::size_t>* images = nullptr, const Cell& support = Cell{{-4, -4}, {4, 4}, 0},
+        std::size_t initial_probes = 0) {
         try {
             if (!sampler_ || !std::isfinite(brightness_) || brightness_ < 0 ||
                 !ValidPolicy(policy_))
                 Fail(PointDetectorFailure::InvalidInput);
-            probes_.reserve(policy_.maximum_probes);
-            probe_slots_.assign(std::bit_ceil(2 * policy_.maximum_probes), kEmptyProbe);
             roots_.reserve(policy_.maximum_candidate_visits);
-            statistics_.reserved_cache_bytes = original_support_.size_bytes() + sizeof(searches_) +
-                                               probes_.capacity() * sizeof(CachedProbe) +
-                                               roots_.capacity() * sizeof(ImageRoot) +
-                                               probe_slots_.capacity() * sizeof(std::size_t);
+            ReserveProbeCache(initial_probes ? initial_probes : policy_.maximum_probes);
             CheckCancellation();
             auto result = Refine(support, Measure(support));
             if (result.bounded_omission) {
@@ -561,6 +557,35 @@ class Detector {
     void CheckCancellation() const {
         if (cancelled_ && cancelled_()) Fail(PointDetectorFailure::Cancelled);
     }
+    std::size_t ReservedCacheBytes() const {
+        return original_support_.size_bytes() + sizeof(searches_) +
+               probes_.capacity() * sizeof(CachedProbe) + roots_.capacity() * sizeof(ImageRoot) +
+               probe_slots_.capacity() * sizeof(std::size_t);
+    }
+    void ReserveProbeCache(std::size_t capacity) {
+        const auto previous_probes = probes_.capacity();
+        probes_.reserve(capacity);
+        statistics_.reserved_cache_bytes =
+            std::max(statistics_.reserved_cache_bytes,
+                     ReservedCacheBytes() + previous_probes * sizeof(CachedProbe));
+        const auto slots_needed = std::bit_ceil(2 * capacity);
+        if (slots_needed <= probe_slots_.size()) return;
+        std::vector<std::size_t> slots(slots_needed, kEmptyProbe);
+        probe_slots_.swap(slots);
+        statistics_.reserved_cache_bytes =
+            std::max(statistics_.reserved_cache_bytes,
+                     ReservedCacheBytes() + slots.capacity() * sizeof(std::size_t));
+        // Only the slots move. Roots and in-flight searches keep probe indices.
+        for (std::size_t i = 0; i < probes_.size(); ++i) probe_slots_[ProbeSlot(probes_[i].z)] = i;
+    }
+    void PrepareProbes(std::size_t count) {
+        if (count > policy_.maximum_probes - statistics_.probes)
+            Fail(PointDetectorFailure::WorkLimit);
+        const auto required = probes_.size() + count;
+        if (required > probes_.capacity())
+            ReserveProbeCache(
+                std::min(policy_.maximum_probes, std::max(required, 2 * probes_.capacity())));
+    }
     std::size_t ProbeSlot(const Coordinate& z) {
         const std::size_t mask = probe_slots_.size() - 1;
         std::size_t slot = CoordinateHash(z) & mask;
@@ -592,9 +617,11 @@ class Detector {
     std::size_t Probe(Coordinate z) {
         CheckCancellation();
         ++statistics_.probe_requests;
-        const auto slot = ProbeSlot(z);
+        auto slot = ProbeSlot(z);
         if (probe_slots_[slot] != kEmptyProbe) return probe_slots_[slot];
-        if (statistics_.probes == policy_.maximum_probes) Fail(PointDetectorFailure::WorkLimit);
+        const auto slots_before = probe_slots_.size();
+        PrepareProbes(1);
+        if (slots_before != probe_slots_.size()) slot = ProbeSlot(z);
         auto value = sampler_(z);
         ++statistics_.probes;
         ++statistics_.probe_batches;
@@ -630,8 +657,7 @@ class Detector {
             if (found == end) missing[count++] = coordinates[i];
         }
         if (count == 0) return indices;
-        if (count > policy_.maximum_probes - statistics_.probes)
-            Fail(PointDetectorFailure::WorkLimit);
+        PrepareProbes(count);
         auto values = sample_batch_(std::span(missing).first(count));
         statistics_.probes += count;
         ++statistics_.probe_batches;
@@ -913,8 +939,7 @@ class Detector {
                 if (found == end) missing[count++] = state.next;
             }
             if (count == 0) continue;
-            if (count > policy_.maximum_probes - statistics_.probes)
-                Fail(PointDetectorFailure::WorkLimit);
+            PrepareProbes(count);
             auto values = sample_batch_(std::span(missing).first(count));
             statistics_.probes += count;
             ++statistics_.probe_batches;
@@ -1174,7 +1199,8 @@ class Detector {
                                           [&](std::size_t i) { return probes_[i].value.visible; });
             return result;
         }
-        const auto& anchor = probes_[*seed];
+        // Catalogue traversal can grow the probe cache while searching roots.
+        const auto anchor = probes_[*seed];
         double residual_bound = 0;
         Coordinate residual_by_axis{};
         Coordinate source_residual{};
@@ -1697,21 +1723,29 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
         PointDetectorBatchResult result;
         result.samples.resize(footprints.size());
         for (std::size_t region = 0; region < regions.size(); ++region) {
-            // Continue in the same chart and detector when a quadrant needs
-            // more cells. Only completed quadrants can lend unused cells.
-            auto region_policy = discovery_policy;
+            // Only completed regions can lend their unused allocation. A
+            // probe loan retains this tile's stencil and in-flight roots.
             const auto completed = sector_work.first(sector_work.empty() ? 0 : region);
-            for (const auto& prior : completed) {
-                const auto spare = policy.maximum_cells - prior.cells;
-                region_policy.maximum_cells += std::min(
-                    spare, std::numeric_limits<std::size_t>::max() - region_policy.maximum_cells);
-            }
+            const auto spendable = [&](std::size_t base, std::size_t limit,
+                                       std::size_t PointDetectorStatistics::*used) {
+                auto total = base;
+                for (const auto& prior : completed)
+                    total += std::min(base - prior.*used, limit - total);
+                return total;
+            };
+            auto region_policy = discovery_policy;
+            region_policy.maximum_cells =
+                spendable(policy.maximum_cells, std::numeric_limits<std::size_t>::max(),
+                          &PointDetectorStatistics::cells);
+            if (sector_work.size() == tiles.size())
+                region_policy.maximum_probes = spendable(policy.maximum_probes, kMaximumProbeCache,
+                                                         &PointDetectorStatistics::probes);
             std::vector<std::size_t> images;
             Detector engine(catalogue, brightness_scale, normalized, cancelled, region_policy,
                             normalized_batch, normalized_dark, policy.minimum_depth + extra_depth,
                             nullptr, nullptr,
                             normalized_candidates ? &normalized_candidates : nullptr, support);
-            const auto discovery = engine.Run(&images, regions[region]);
+            const auto discovery = engine.Run(&images, regions[region], policy.maximum_probes);
             const auto& work = discovery ? discovery->statistics : discovery.error().statistics;
             AccountDiscovery(statistics, work,
                              sector_work.size() == tiles.size() ? sizeof(tiles) : 0);
@@ -1719,14 +1753,22 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                 sector_work[region] = work;
                 // Attribute only evaluated cells to the donor quadrants. A
                 // refused cell still counts against the current scalar retry.
-                auto borrowed = std::min(work.cells, region_policy.maximum_cells) -
-                                std::min(work.cells, policy.maximum_cells);
-                for (auto& prior : completed) {
-                    const auto charged = std::min(borrowed, policy.maximum_cells - prior.cells);
-                    prior.cells += charged;
-                    sector_work[region].cells -= charged;
-                    borrowed -= charged;
-                }
+                const auto charge = [&](std::size_t base, std::size_t limit,
+                                        std::size_t PointDetectorStatistics::*used) {
+                    auto& current = sector_work[region].*used;
+                    auto borrowed = std::min(current, limit) - std::min(current, base);
+                    for (auto& prior : completed) {
+                        auto& spent = prior.*used;
+                        const auto charged = std::min(borrowed, base - spent);
+                        spent += charged;
+                        current -= charged;
+                        borrowed -= charged;
+                    }
+                };
+                charge(policy.maximum_cells, region_policy.maximum_cells,
+                       &PointDetectorStatistics::cells);
+                charge(policy.maximum_probes, region_policy.maximum_probes,
+                       &PointDetectorStatistics::probes);
             }
             if (!discovery) return failure(discovery.error().reason);
             if (!sector_work.empty()) {
