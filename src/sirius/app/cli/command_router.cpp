@@ -118,7 +118,9 @@ void CommandRouter::PrintHelp() {
     std::cout << "  SIRIUS_TILE_SIZE, SIRIUS_THREADS, SIRIUS_OUTPUT, SIRIUS_METRIC,\n";
     std::cout << "  SIRIUS_MASS, SIRIUS_SPIN, SIRIUS_CHARGE, SIRIUS_DISTANCE,\n";
     std::cout << "  SIRIUS_INCLINATION, SIRIUS_AZIMUTH, SIRIUS_FOV, SIRIUS_BLOOM,\n";
-    std::cout << "  SIRIUS_EXPOSURE, SIRIUS_BACKEND, SIRIUS_CUDA_DEVICE\n";
+    std::cout << "  SIRIUS_EXPOSURE, SIRIUS_BACKEND\n";
+    std::cout << "Vulkan device and memory controls use SIRIUS_VULKAN_DEVICE and\n";
+    std::cout << "  SIRIUS_MEMORY_BUDGET_MB.\n";
     std::cout << "\n";
 
     std::cout << "Commands:\n";
