@@ -1149,10 +1149,9 @@ void RenderSession::OnSessionEnd(SessionState state) {
         } catch (...) {
             std::cerr << "[Session] completion callback threw; terminal state retained"
                       << std::endl;
-            callback = {};
         }
     }
-    if (!callback && state == SessionState::Failed && !external_step_executor_) {
+    if (state == SessionState::Failed && !external_step_executor_) {
         std::cerr << "[Session] " << message << std::endl;
     }
 

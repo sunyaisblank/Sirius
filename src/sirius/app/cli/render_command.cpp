@@ -617,8 +617,8 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
             cli::Success("Render complete: " + config.render.output_path);
         } else if (result == render::SessionState::Cancelled) {
             cli::Warning("Render cancelled");
-        } else {
-            cli::Error("Render failed: " + error_message);
+        } else if (error_message.empty()) {
+            cli::Error("Render session did not start");
         }
     }
 
