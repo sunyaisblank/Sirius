@@ -1071,9 +1071,12 @@ FilmImageProof ProveConditionedStrip(const FilmVector& outer,
         const FilmVector root{
             Range(x) + Range(half_u) * image[0],
             Range(y) + Range(slope) * Range(half_u) * image[0] + Range(half_v) * image[1]};
-        if (!(outer[0].lo < root[0].lo && root[0].hi < outer[0].hi && outer[1].lo < root[1].lo &&
-              root[1].hi < outer[1].hi))
-            continue;
+        if (!std::ranges::all_of(root, &Range::Finite)) return {};
+        const bool interior = outer[0].lo < root[0].lo && root[0].hi < outer[0].hi &&
+                              outer[1].lo < root[1].lo && root[1].hi < outer[1].hi;
+        const bool exterior = root[0].hi < outer[0].lo || outer[0].hi < root[0].lo ||
+                              root[1].hi < outer[1].lo || outer[1].hi < root[1].lo;
+        if (!interior && !exterior) continue;
         unsigned queries = 0;
         const auto cover = [&](auto&& self, Range u, Range v, unsigned depth) -> bool {
             if (u.lo > u.hi || v.lo > v.hi) return true;
@@ -1094,7 +1097,7 @@ FilmImageProof ProveConditionedStrip(const FilmVector& outer,
             cover(cover, Range(std::max(du.lo, half_u), du.hi), dv, 0) &&
             cover(cover, between, Range(dv.lo, std::min(dv.hi, -half_v)), 0) &&
             cover(cover, between, Range(std::max(dv.lo, half_v), dv.hi), 0))
-            return {.root = root};
+            return exterior ? FilmImageProof{.empty = true} : FilmImageProof{.root = root};
     }
     return {};
 }
