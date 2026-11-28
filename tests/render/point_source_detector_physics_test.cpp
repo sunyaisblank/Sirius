@@ -95,6 +95,17 @@ TEST(PointSourceDetector, HighWindingKerrLongitudeSlopeStaysNegative) {
     EXPECT_GT(derivative->latitude_log_slope_magnitude.lo, 0.0);
     EXPECT_GT(derivative->mu_speed.lo, 0.0);
 
+    // These finite winding separations must retain a positive upper bound.
+    constexpr double smallest = std::numeric_limits<double>::denorm_min();
+    const Range subnormal_boundary = Range(-1074.0) * detector::LogPoint(2.0);
+    const auto boundary = detector::ExpBounds(subnormal_boundary);
+    EXPECT_TRUE(boundary.Finite());
+    EXPECT_LE(boundary.lo, smallest);
+    EXPECT_GE(boundary.hi, smallest);
+    const auto deep = detector::ExpBounds(Range(-1199.0, -1198.0));
+    EXPECT_EQ(deep.lo, 0.0);
+    EXPECT_EQ(deep.hi, smallest);
+
     // A regular source close to the polar turn in the dense Kerr fixture.
     const Range turning_radius(0.28663738403840983, 0.28663963355250599);
     const Range turning_scale(0.0, 0x1p-21);

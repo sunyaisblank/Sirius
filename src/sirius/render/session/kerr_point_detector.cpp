@@ -1550,9 +1550,18 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidatesOnce(
                              tight_map ? FilmMapMode::CoverAdjacentQuarter : FilmMapMode::Fast);
     if (!sky) {
         if (!terminal || (cancelled && cancelled())) return {};
+        const auto evaluate = [&](const FilmVector& region) {
+            return EvaluateFilmChart(lens, camera, metric, launch, origin, {}, region);
+        };
+        const auto chart = evaluate(bounds);
+        if (chart && chart->positive_radial_endpoints) {
+            // The inward ray cannot turn if the sole radial minimum is positive.
+            const Range minimum = CoverEscapingChart(bounds, *chart, evaluate)[1];
+            if (minimum.Finite() && minimum.lo > 0.0 && !(cancelled && cancelled()))
+                return PointDetectorCandidates{};
+        }
         // A closed film box can cross a polar turn. The regular chart
         // needs one quarter, so prove emptiness over the full flight.
-        const auto chart = EvaluateFilmChart(lens, camera, metric, launch, origin, {}, bounds);
         const auto* angular = catalogue.Get(cancelled);
         if (chart && angular &&
             CertifyEmptyFiniteTurn(mass, spin, *chart, *angular, remaining, cancelled))

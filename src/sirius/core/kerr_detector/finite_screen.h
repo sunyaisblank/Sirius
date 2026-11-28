@@ -4,6 +4,7 @@
 #include "sirius/core/kerr_detector/finite_phase.h"
 
 #include <functional>
+#include <limits>
 #include <span>
 #include <vector>
 
@@ -141,7 +142,14 @@ inline std::optional<PolarIntegralTable> MakePolarIntegralTable(FinitePolarShape
 }
 
 inline Range ExpPoint(double value) {
-    if (!std::isfinite(value) || std::abs(value) > 700.0) return InvalidRange();
+    if (!std::isfinite(value) || value > 700.0) return InvalidRange();
+    if (value < -700.0) {
+        constexpr int minimum_exponent =
+            std::numeric_limits<double>::min_exponent - std::numeric_limits<double>::digits;
+        const Range minimum_log = Range(minimum_exponent) * LogPoint(2.0);
+        // Retain a positive upper word when the true separation is subnormal.
+        if (value < minimum_log.lo) return {0.0, std::numeric_limits<double>::denorm_min()};
+    }
     const int n = int(std::floor(value / 0x1.62e42fefa39efp-1));
     const Range r = Range(value) - Range(n) * LogPoint(2.0);
     if (Magnitude(r) > .75) return InvalidRange();
@@ -153,7 +161,8 @@ inline Range ExpPoint(double value) {
     // Taylor remainder using exp(x) < 3 for |x| <= 3/4.
     const double error = (Range(3.0) * Abs(term * r) / Range(25.0)).hi;
     const Range reduced = sum + Range(-error, error);
-    return Widen(std::scalbn(reduced.lo, n), std::scalbn(reduced.hi, n));
+    const Range enclosed = Widen(std::scalbn(reduced.lo, n), std::scalbn(reduced.hi, n));
+    return {std::max(0.0, enclosed.lo), enclosed.hi};
 }
 
 inline Range ExpBounds(Range value) {
