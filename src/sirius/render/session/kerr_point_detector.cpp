@@ -794,11 +794,10 @@ class ConditionedPolarScreen {
     std::array<std::optional<Arc>, 2> arcs_;
 };
 
-template <typename Exclude>
-bool CertifyEmptyConditionedPolarFlight(const ConditionedPolarScreen& screen,
-                                        const AngularCatalogue& catalogue, std::size_t& remaining,
-                                        const std::function<bool()>& cancelled,
-                                        const Exclude& extra_exclusion) {
+template <typename Resolve>
+bool ScreenConditionedPolarFlight(const ConditionedPolarScreen& screen,
+                                  const AngularCatalogue& catalogue, std::size_t& remaining,
+                                  const std::function<bool()>& cancelled, const Resolve& resolve) {
     bool covered = false;
     for (const auto& arc : screen.Arcs()) {
         if (!arc) continue;
@@ -819,7 +818,7 @@ bool CertifyEmptyConditionedPolarFlight(const ConditionedPolarScreen& screen,
                     if (!source_angle.Finite()) return true;
                     const auto longitude = screen.Longitude(source_angle, arc->quarter);
                     return (longitude && !AzimuthMayMatch(*longitude, entry.azimuth)) ||
-                           extra_exclusion(arc->quarter, entry);
+                           resolve(arc->quarter, entry);
                 }))
                 return false;
         }
@@ -830,7 +829,7 @@ bool CertifyEmptyConditionedPolarFlight(const ConditionedPolarScreen& screen,
 bool ExcludesConditionedSource(core::LensType lens, const core::CameraConfig& camera,
                                const core::KerrSchildParams& metric,
                                const backend::DetectorLaunchFrame& launch,
-                               const DetectorCoordinate& origin, std::array<PupilAffine, 2> film,
+                               const DetectorCoordinate& origin, std::array<PupilAffine, 2>& film,
                                const AffineLaunch& initial, unsigned quarter,
                                const AngularCatalogue::Entry& entry,
                                const std::function<bool()>& cancelled) {
@@ -857,7 +856,8 @@ bool ExcludesConditionedSource(core::LensType lens, const core::CameraConfig& ca
         if (!AzimuthMayMatch(longitude, entry.azimuth)) return true;
         if (i == refinements || (cancelled && cancelled())) return false;
 
-        if (i == 0) {
+        FilmVector local{unit, unit};
+        {
             const Range period = Range(2.0) * kPiBounds;
             const auto wraps = (longitude - entry.azimuth) / period;
             if (wraps.Finite() && std::ceil(wraps.lo) == std::floor(wraps.hi)) {
@@ -865,7 +865,6 @@ bool ExcludesConditionedSource(core::LensType lens, const core::CameraConfig& ca
                 bound->coordinates[1] = *bound->latitude_conditioned_longitude;
                 const std::array projection{SourceProjection::PerpendicularTo(*bound, 0),
                                             SourceProjection::PerpendicularTo(*bound, 1)};
-                FilmVector local{unit, unit};
                 if (!projection[0].Constrain({}, lift, 1, local) ||
                     !projection[1].Constrain({}, lift, 0, local) ||
                     !projection[0].Constrain({}, lift, 1, local))
@@ -878,16 +877,17 @@ bool ExcludesConditionedSource(core::LensType lens, const core::CameraConfig& ca
         const auto b = swap_axes ? time.first : time.second;
         if (!a.Finite() || !b.Finite() || !(Abs(b).lo > 0.0)) return false;
         const Range slope(-std::midpoint(a.lo, a.hi) / std::midpoint(b.lo, b.hi));
+        const auto u_limit = local[swap_axes ? 1 : 0], v_limit = local[swap_axes ? 0 : 1];
         // At a zero of c + a*u + b*v + r, the offset v - slope*u
         // belongs to this interval. It defines a parallelogram that
         // retains every possible image while keeping u and v coupled.
         const auto residual =
-            divide(Range{} - time.centre - time.remainder - (a + b * slope) * unit, b);
+            divide(Range{} - time.centre - time.remainder - (a + b * slope) * u_limit, b);
         if (!residual.Finite()) return false;
-        const auto offset = intersect(residual, unit - slope * unit);
+        const auto offset = intersect(residual, v_limit - slope * u_limit);
         if (offset.lo > offset.hi) return true;
         const auto along =
-            slope.IsPoint(0.0) ? unit : intersect(unit, divide(unit - offset, slope));
+            slope.IsPoint(0.0) ? u_limit : intersect(u_limit, divide(v_limit - offset, slope));
         if (along.lo > along.hi) return true;
         if (!along.Finite()) return false;
         const auto u = PupilAffine::Coordinate(along, true);
@@ -937,6 +937,108 @@ std::optional<FilmVector> SourceFilmSupport(const std::array<SourceProjection, 2
 }
 PointDetectorCell FilmCell(const FilmVector& box) {
     return {{box[0].lo, box[1].lo}, {box[0].hi, box[1].hi}};
+}
+
+std::optional<FilmVector> ProveConditionedImage(
+    core::LensType lens, const core::CameraConfig& camera, const core::KerrSchildParams& metric,
+    const backend::DetectorLaunchFrame& launch, const DetectorCoordinate& origin,
+    const AffineLaunch& initial, const FilmVector& outer, const std::array<PupilAffine, 2>& film,
+    unsigned quarter, const AngularCatalogue::Entry& entry,
+    const std::function<bool()>& cancelled) {
+    const FilmVector hull{film[0].Bounds(), film[1].Bounds()};
+    if (!std::ranges::all_of(hull, &Range::Finite) || hull[0].hi - hull[0].lo > 0x1p-16 ||
+        hull[1].hi - hull[1].lo > 0x1p-16 || (cancelled && cancelled()))
+        return {};
+    const auto latitude = quarter % 4 < 2 ? entry.latitude : Range{} - entry.latitude;
+    FilmVector target{latitude, entry.azimuth};
+    const auto enclose = [&](const AffineLaunch& state) {
+        return EncloseAffineFilmMap(metric.M, metric.a, state, cancelled,
+                                    FilmMapMode::TightSourceSupport, &target, quarter);
+    };
+    const auto residual = enclose(initial);
+    if (!residual || !residual->latitude_conditioned_longitude) return {};
+    const Range period = Range(2.0) * kPiBounds;
+    const auto winding = residual->latitude_conditioned_longitude->Bounds() / period;
+    if (!winding.Finite() || Magnitude(winding) > 1000000.0 ||
+        std::ceil(winding.lo) != std::floor(winding.hi))
+        return {};
+    target[1] = target[1] + Range(std::ceil(winding.lo)) * period;
+
+    const auto& time = residual->coordinates[0];
+    if (!(Abs(time.second).lo > 0.0)) return {};
+    const double slope = -std::midpoint(time.first.lo, time.first.hi) /
+                         std::midpoint(time.second.lo, time.second.hi);
+    const double ox = std::midpoint(hull[0].lo, hull[0].hi);
+    const double oy = std::midpoint(hull[1].lo, hull[1].hi);
+    const auto dx = film[0] - PupilAffine(ox);
+    const auto dy = film[1] - PupilAffine(oy) - PupilAffine(slope) * dx;
+    const auto u = dx.Bounds(), v = dy.Bounds();
+    if (!u.Finite() || !v.Finite()) return {};
+
+    const auto at = [&](PupilAffine x, PupilAffine y) {
+        const auto state = EvaluateFilmLaunch(lens, camera, metric, launch, origin, {}, x, y);
+        return state ? enclose(*state) : std::nullopt;
+    };
+    const auto anchor = at(PupilAffine(ox), PupilAffine(oy));
+    if (!anchor || !anchor->latitude_conditioned_longitude) return {};
+    const FilmVector value{anchor->coordinates[0].Bounds(),
+                           anchor->latitude_conditioned_longitude->Bounds()};
+    const Range unit(-1.0, 1.0);
+    for (const double pad : {1.25, 2.0, 4.0}) {
+        const double du = std::max(pad * Magnitude(u), 0x1p-28);
+        const double dv = std::max(pad * Magnitude(v), 0x1p-28);
+        const double tangent_y = slope * du;
+        const auto normalized_u = dx / PupilAffine(du);
+        const auto normalized_v =
+            (film[1] - PupilAffine(oy) - PupilAffine(tangent_y) * normalized_u) / PupilAffine(dv);
+        if (!(Magnitude(normalized_u.Bounds()) <= 1.0 && Magnitude(normalized_v.Bounds()) <= 1.0))
+            continue;
+        const auto s = PupilAffine::Coordinate(unit, true),
+                   t = PupilAffine::Coordinate(unit, false);
+        const auto x = PupilAffine(ox) + PupilAffine(du) * s;
+        const auto y = PupilAffine(oy) + PupilAffine(tangent_y) * s + PupilAffine(dv) * t;
+        const auto xb = x.Bounds(), yb = y.Bounds();
+        if (!xb.Finite() || !yb.Finite() || outer[0].lo >= xb.lo || xb.hi >= outer[0].hi ||
+            outer[1].lo >= yb.lo || yb.hi >= outer[1].hi)
+            continue;
+        const auto enclosed = at(x, y);
+        if (!enclosed) continue;
+
+        // Differentiate along the film strip before taking intervals. This
+        // retains the shared radial sensitivity in both coordinate rows.
+        const FilmJet jx(xb, {Range(du), Range{}}), jy(yb, {Range(tangent_y), Range(dv)});
+        const auto state = EvaluateFilmLaunch(lens, camera, metric, launch, origin, {}, jx, jy);
+        const auto derivative =
+            state ? EncloseForwardDerivative(metric.M, metric.a, *state, *enclosed, 128, true)
+                  : std::nullopt;
+        const auto chart = derivative ? ProveForwardImageChart(*derivative) : std::nullopt;
+        if (!chart) continue;
+        const auto& [inverse, departure, _] = *chart;
+        if (!(Abs(inverse[0][0] * inverse[1][1] - inverse[0][1] * inverse[1][0]).lo > 0.0))
+            continue;
+        const FilmVector centre{Range{} - inverse[0][0] * value[0] - inverse[0][1] * value[1],
+                                Range{} - inverse[1][0] * value[0] - inverse[1][1] * value[1]};
+        const auto advance = [&](const FilmVector& domain) -> FilmVector {
+            return {centre[0] + departure[0][0] * domain[0] + departure[0][1] * domain[1],
+                    centre[1] + departure[1][0] * domain[0] + departure[1][1] * domain[1]};
+        };
+        auto image = advance({unit, unit});
+        if (!std::ranges::all_of(
+                image, [](Range axis) { return axis.Finite() && axis.lo > -1.0 && axis.hi < 1.0; }))
+            continue;
+        // The chart covers every candidate root and its strict inclusion
+        // gives one physical image inside the original detector cell.
+        for (unsigned i = 0; i < 4; ++i) {
+            const auto next = advance(image);
+            for (unsigned axis = 0; axis < 2; ++axis)
+                image[axis] = Range(std::max(image[axis].lo, next[axis].lo),
+                                    std::min(image[axis].hi, next[axis].hi));
+            if (!std::ranges::all_of(image, &Range::Finite)) return {};
+        }
+        return FilmVector{Range(ox) + Range(du) * image[0],
+                          Range(oy) + Range(tangent_y) * image[0] + Range(dv) * image[1]};
+    }
+    return {};
 }
 
 FilmVector MapFilmSupport(const FilmVector& bounds, const FilmVector& normalized) {
@@ -1145,24 +1247,64 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
     const auto state = EvaluateFilmLaunch(lens, camera, metric, launch, origin, {}, x, y);
     if (!state) return {};
     const bool terminal = mode == PointDetectorQueryMode::Terminal;
-    const auto exclude_conditioned = [&] {
+    const FilmVector bounds{Range(cell.lower[0], cell.upper[0]),
+                            Range(cell.lower[1], cell.upper[1])};
+    const auto prove_conditioned = [&]() -> std::optional<PointDetectorCandidates> {
         // Reserve this more expensive enclosure for small unresolved
         // terminal cells. The regular queries and image ownership proof
         // remain the primary path.
         constexpr double maximum_width = 0x1p-12;
         if (!terminal || remaining == 0 || cell.upper[0] - cell.lower[0] > maximum_width ||
             cell.upper[1] - cell.lower[1] > maximum_width || (cancelled && cancelled()))
-            return false;
+            return {};
         const auto* angular = catalogue.Get(cancelled);
         const auto screen =
             angular ? ConditionedPolarScreen::Make(mass, spin, *state, cancelled) : std::nullopt;
-        return screen &&
-               CertifyEmptyConditionedPolarFlight(
-                   *screen, *angular, remaining, cancelled,
-                   [&](unsigned quarter, const AngularCatalogue::Entry& entry) {
-                       return ExcludesConditionedSource(lens, camera, metric, launch, origin,
-                                                        {x, y}, *state, quarter, entry, cancelled);
-                   });
+        if (!screen) return {};
+        using Image = std::pair<std::uint32_t, FilmVector>;
+        std::array<Image, kPointDetectorRegularImageCapacity> images{};
+        std::size_t count = 0;
+        const auto resolved = [&](unsigned quarter, const AngularCatalogue::Entry& entry) {
+            std::array film{x, y};
+            if (ExcludesConditionedSource(lens, camera, metric, launch, origin, film, *state,
+                                          quarter, entry, cancelled))
+                return true;
+            const auto known = std::span(images).first(count);
+            if (count == images.size() || std::ranges::any_of(known, [&](const Image& image) {
+                    return image.first == entry.source_index;
+                }))
+                return false;
+            const auto root = ProveConditionedImage(lens, camera, metric, launch, origin, *state,
+                                                    bounds, film, quarter, entry, cancelled);
+            if (!root) return false;
+            if (std::ranges::any_of(known, [&](const Image& image) {
+                    const auto disjoint = [&](unsigned axis) {
+                        const auto& a = (*root)[axis];
+                        const auto& b = image.second[axis];
+                        return a.hi < b.lo || b.hi < a.lo;
+                    };
+                    return !disjoint(0) && !disjoint(1);
+                }))
+                return false;
+            images[count++] = {entry.source_index, *root};
+            return true;
+        };
+        if (!ScreenConditionedPolarFlight(*screen, *angular, remaining, cancelled, resolved) ||
+            (cancelled && cancelled()))
+            return {};
+        PointDetectorCandidates result;
+        if (count == 0) return result;
+        auto& roots = result.regular_roots.emplace();
+        const auto ordered = std::span(images).first(count);
+        std::ranges::sort(ordered, {}, &Image::first);
+        std::optional<FilmVector> support;
+        for (const auto& [source, root] : ordered) {
+            result.indices[result.count] = source;
+            roots[result.count++] = FilmCell(root);
+            IncludeFilm(support, root);
+        }
+        result.source_hull = FilmCell(*support);
+        return result;
     };
     // Use tighter discovery enclosures once the visit ledger is low.
     // They can avoid broader nearest-source searches late in a tile.
@@ -1175,15 +1317,12 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
         if (!terminal || (cancelled && cancelled())) return {};
         // A closed film box can cross a polar turn. The regular chart
         // needs one quarter, so prove emptiness over the full flight.
-        const auto chart = EvaluateFilmChart(
-            lens, camera, metric, launch, origin, {},
-            {Range(cell.lower[0], cell.upper[0]), Range(cell.lower[1], cell.upper[1])});
+        const auto chart = EvaluateFilmChart(lens, camera, metric, launch, origin, {}, bounds);
         const auto* angular = catalogue.Get(cancelled);
-        if ((chart && angular &&
-             CertifyEmptyFiniteTurn(mass, spin, *chart, *angular, remaining, cancelled)) ||
-            exclude_conditioned())
+        if (chart && angular &&
+            CertifyEmptyFiniteTurn(mass, spin, *chart, *angular, remaining, cancelled))
             return PointDetectorCandidates{};
-        return {};
+        return prove_conditioned();
     }
     const auto* angular = catalogue.Get(cancelled);
     if (!angular) return {};
@@ -1269,10 +1408,7 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
     const auto indexed_count = containing_sources.empty() ? std::nullopt : smaller_window();
     if (indexed_count && *indexed_count == 0) return candidates;
     if (containing_sources.empty() || indexed_count) {
-        if (!search(north) || (sky->crosses_quarter && !search(!north))) {
-            if (exclude_conditioned()) return PointDetectorCandidates{};
-            return {};
-        }
+        if (!search(north) || (sky->crosses_quarter && !search(!north))) return prove_conditioned();
     } else {
         for (const auto index : containing_sources) {
             if (!debit()) return {};
@@ -1285,8 +1421,6 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
     }
     std::ranges::sort(std::span(candidates.indices).first(candidates.count));
     if (support) {
-        const FilmVector bounds{Range(cell.lower[0], cell.upper[0]),
-                                Range(cell.lower[1], cell.upper[1])};
         const auto clip = [&](const FilmVector& normalized) {
             auto film = MapFilmSupport(bounds, normalized);
             for (unsigned axis = 0; axis < 2; ++axis)
@@ -1299,8 +1433,10 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
             candidates.source_hull = FilmCell(film);
             // A continuous sky bound excludes sources across the boundary.
             // The derivative and ownership proof below uses one quarter.
-            if (sky->crosses_quarter)
-                return exclude_conditioned() ? PointDetectorCandidates{} : candidates;
+            if (sky->crosses_quarter) {
+                if (auto proved = prove_conditioned()) return proved;
+                return candidates;
+            }
             if (!terminal && candidates.count > kPointDetectorRegularImageCapacity)
                 return candidates;
             auto sources = std::span(proofs).first(candidates.count);
@@ -1350,7 +1486,8 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
             }
             if (terminal && cancelled && cancelled()) return {};
             if (retained_count != certified.count) {
-                if (certified.count == 0 && exclude_conditioned()) return PointDetectorCandidates{};
+                if (certified.count == 0)
+                    if (auto proved = prove_conditioned()) return proved;
                 candidates.indices = retained;
                 candidates.count = retained_count;
                 return candidates;

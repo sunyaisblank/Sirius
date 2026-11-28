@@ -16,6 +16,8 @@ struct AffineFilmMap {
     bool crosses_quarter = false;
     // Longitude residual evaluated on the zero set of the time residual.
     std::optional<PupilAffine> latitude_conditioned_longitude;
+    // Physical flight time to the catalogue latitude in the chosen quarter.
+    std::optional<Range> source_elapsed;
 };
 
 enum class FilmMapMode { Fast, Tight, CoverAdjacentQuarter, TightSourceSupport };
@@ -419,7 +421,9 @@ inline std::optional<AffineFilmMap> EncloseAffineFilmMap(
             const auto elapsed = (increases ? PupilAffine(quarter) * quarter_time + end_time
                                             : PupilAffine(quarter + 1) * quarter_time - end_time) -
                                  start_time;
-            const auto conditioned = longitude_offset + *flight->turn_drag * (elapsed / root_omega);
+            const auto source_elapsed = elapsed / root_omega;
+            result.source_elapsed = source_elapsed.Bounds();
+            const auto conditioned = longitude_offset + *flight->turn_drag * source_elapsed;
             if (conditioned.Bounds().Finite()) result.latitude_conditioned_longitude = conditioned;
             result.coordinates[1] = longitude_offset + *flight->turn_drag * flight->phase[0];
         }

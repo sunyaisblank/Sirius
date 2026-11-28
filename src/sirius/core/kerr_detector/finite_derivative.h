@@ -7,11 +7,9 @@ namespace sirius::core::relativity::finite_tail_detail {
 using FilmRadialState = core::relativity::kerr_infinity_detail::DetectorRadialBounds<FilmJet>;
 using FilmPhase = std::array<FilmJet, 2>;
 
-inline std::optional<FilmPhase> EncloseForwardRadialDerivative(double mass, double spin,
-                                                               const StationaryChart& chart,
-                                                               const FilmJet& momentum,
-                                                               const FilmJet& carter,
-                                                               unsigned panels, bool tight) {
+inline std::optional<FilmPhase> EncloseForwardRadialDerivative(
+    double mass, double spin, const StationaryChart& chart, const FilmJet& momentum,
+    const FilmJet& carter, unsigned panels, bool tight, FilmJet* turn_drag = nullptr) {
     using namespace core::relativity::kerr_infinity_detail;
     const auto coefficients =
         RadialCoefficients(mass, spin, FilmJet(-1.0), FilmJet(0.0) - momentum, carter);
@@ -50,6 +48,12 @@ inline std::optional<FilmPhase> EncloseForwardRadialDerivative(double mass, doub
     FilmPhase result;
     const FilmJet two_mass(Range(2.0) * Range(mass)), a2(Square(Range(spin)));
     const auto drag_linear = (FilmJet{} - two_mass) * FilmJet(spin);
+    if (turn_drag) {
+        if (!tight) return {};
+        *turn_drag = turn * (drag_linear + turn * momentum * a2) /
+                     (FilmJet(1.0) - two_mass * turn + a2 * Square(turn));
+        if (!turn_drag->value.Finite()) return {};
+    }
     if (tight) {
         // Apply the enclosed Gauss rule to the parameter derivatives of the
         // deflated flight integrands themselves, including both leg lengths.
@@ -68,8 +72,17 @@ inline std::optional<FilmPhase> EncloseForwardRadialDerivative(double mass, doub
                                                              lift(factor[2]), lift(factor[3])},
                                                   u);
                     const Jet time = Jet(2.0) * lift(limit) / sqrt(h);
-                    const Jet drag = (lift(drag_linear) * u + lift(momentum) * lift(a2) * u2) /
-                                     (Jet(1.0) - lift(two_mass) * u + lift(a2) * u2);
+                    const Jet delta = Jet(1.0) - lift(two_mass) * u + lift(a2) * u2;
+                    const auto quadratic = lift(momentum) * lift(a2);
+                    // Take the same factored drag difference as the forward
+                    // residual before interval derivatives lose its cancellation.
+                    const Jet drag = turn_drag
+                                         ? (q * q) *
+                                               (lift(*turn_drag) *
+                                                    (lift(a2) * (u + lift(turn)) - lift(two_mass)) -
+                                                lift(drag_linear) - quadratic) /
+                                               delta
+                                         : (lift(drag_linear) * u + quadratic * u2) / delta;
                     return std::array{time.dual, (time * drag).dual};
                 };
                 for (unsigned i = 0; i < gauss_panels; ++i) {
@@ -128,7 +141,8 @@ inline std::optional<ChartProof> ProveForwardImageChart(const ForwardDerivative&
 inline std::optional<ForwardDerivative> EncloseForwardDerivative(double mass, double spin,
                                                                  const FilmRadialState& state,
                                                                  const AffineFilmMap& enclosure,
-                                                                 unsigned panels = 128) {
+                                                                 unsigned panels = 128,
+                                                                 bool source_conditioned = false) {
     const auto& source_latitude = enclosure.source_latitude;
     const auto chart = MakeStationaryChart(state, spin);
     if (!chart || !(chart->initial_mu.lo > 0.0) ||
@@ -139,8 +153,13 @@ inline std::optional<ForwardDerivative> EncloseForwardDerivative(double mass, do
     const auto lambda = (FilmJet{} - state.angular) / (FilmJet{} - state.energy);
     const auto carter = state.carter / Square(state.energy);
     const auto eta = carter - Square(lambda - FilmJet(spin));
+    FilmJet turn_drag;
+    if (source_conditioned &&
+        (!source_latitude || !enclosure.source_elapsed || !enclosure.source_elapsed->Finite()))
+        return {};
     const auto radial = EncloseForwardRadialDerivative(mass, spin, *chart, lambda, carter, panels,
-                                                       source_latitude.has_value());
+                                                       source_latitude.has_value(),
+                                                       source_conditioned ? &turn_drag : nullptr);
     if (!radial) return {};
     const FilmJet a2(Square(Range(spin)));
     const auto b = FilmJet(2.0) * a2 - carter - FilmJet(2.0) * FilmJet(spin) * lambda;
@@ -201,6 +220,9 @@ inline std::optional<ForwardDerivative> EncloseForwardDerivative(double mass, do
     const auto cos_endpoint = Range(CosPoint(endpoint.hi).lo, CosPoint(endpoint.lo).hi);
     result.endpoint_gain = {latitude_sign * amplitude.value * cos_endpoint,
                             azimuth_sign * end_sign * endpoint_density[1].value};
+    if (source_conditioned)
+        result.endpoint_gain[1] =
+            result.endpoint_gain[1] + turn_drag.value * end_sign * endpoint_density[0].value;
     const auto root_omega = source_latitude ? sqrt(omega2) : FilmJet{};
     const auto target_divisor =
         source_latitude ? sqrt(Range(1.0) - Square(target_ratio.value)) : Range{};
@@ -226,6 +248,15 @@ inline std::optional<ForwardDerivative> EncloseForwardDerivative(double mass, do
                 azimuth_sign *
                     (Range(increasing ? k : k + 1) * quarter_partial[1].derivative[axis] +
                      end_sign * final_fixed[1].derivative[axis] - polar_delta(1, axis));
+            if (source_conditioned) {
+                // Longitude uses the source's polar time instead of radial
+                // time. Include derivatives of the turn drag and that time.
+                const auto time_gradient =
+                    Range(increasing ? k : k + 1) * quarter_partial[0].derivative[axis] +
+                    end_sign * final_fixed[0].derivative[axis] - polar_delta(0, axis);
+                result.offset[1][axis] = result.offset[1][axis] + turn_drag.value * time_gradient +
+                                         turn_drag.derivative[axis] * *enclosure.source_elapsed;
+            }
             for (unsigned row = 0; row < 2; ++row)
                 derivative[row][axis] =
                     result.offset[row][axis] + result.endpoint_gain[row] * target_angle;
