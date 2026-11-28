@@ -939,12 +939,19 @@ PointDetectorCell FilmCell(const FilmVector& box) {
     return {{box[0].lo, box[1].lo}, {box[0].hi, box[1].hi}};
 }
 
-std::optional<FilmVector> ProveConditionedImage(
-    core::LensType lens, const core::CameraConfig& camera, const core::KerrSchildParams& metric,
-    const backend::DetectorLaunchFrame& launch, const DetectorCoordinate& origin,
-    const AffineLaunch& initial, const FilmVector& outer, const std::array<PupilAffine, 2>& film,
-    unsigned quarter, const AngularCatalogue::Entry& entry,
-    const std::function<bool()>& cancelled) {
+struct FilmImageProof {
+    std::optional<FilmVector> root{};
+    bool empty = false;
+};
+
+FilmImageProof ProveConditionedImage(core::LensType lens, const core::CameraConfig& camera,
+                                     const core::KerrSchildParams& metric,
+                                     const backend::DetectorLaunchFrame& launch,
+                                     const DetectorCoordinate& origin, const AffineLaunch& initial,
+                                     const FilmVector& outer,
+                                     const std::array<PupilAffine, 2>& film, unsigned quarter,
+                                     const AngularCatalogue::Entry& entry,
+                                     const std::function<bool()>& cancelled) {
     const FilmVector hull{film[0].Bounds(), film[1].Bounds()};
     if (!std::ranges::all_of(hull, &Range::Finite) || hull[0].hi - hull[0].lo > 0x1p-16 ||
         hull[1].hi - hull[1].lo > 0x1p-16 || (cancelled && cancelled()))
@@ -1061,11 +1068,15 @@ std::optional<FilmVector> ProveConditionedImage(
                 root = to_film(image);
             }
         }
-        // The strip may extend across a face. The enclosed image itself
-        // must be strictly inside the original cell before it can be owned.
+        if (!std::ranges::all_of(root, &Range::Finite)) return {};
+        // The strip covers every possible image in the cell. If its
+        // unique image is strictly outside, this source cannot reach the cell.
+        for (unsigned axis = 0; axis < 2; ++axis)
+            if (root[axis].hi < outer[axis].lo || outer[axis].hi < root[axis].lo)
+                return {.empty = true};
         if (outer[0].lo < root[0].lo && root[0].hi < outer[0].hi && outer[1].lo < root[1].lo &&
             root[1].hi < outer[1].hi)
-            return root;
+            return {.root = root};
     }
     return {};
 }
@@ -1076,16 +1087,13 @@ FilmVector MapFilmSupport(const FilmVector& bounds, const FilmVector& normalized
     return {x.centre + x.first * normalized[0], y.centre + y.second * normalized[1]};
 }
 
-struct RegularImageProof {
-    std::optional<FilmVector> root{};
-    bool empty = false;
-};
-
-RegularImageProof ProveRegularImage(
-    core::LensType lens, const core::CameraConfig& camera, const core::KerrSchildParams& metric,
-    const backend::DetectorLaunchFrame& launch, const DetectorCoordinate& origin,
-    const FilmVector& outer, FilmVector support, const AffineFilmMap& outer_sky, Range latitude,
-    Range azimuth, const std::function<bool()>& cancelled, bool use_source_phase = false) {
+FilmImageProof ProveRegularImage(core::LensType lens, const core::CameraConfig& camera,
+                                 const core::KerrSchildParams& metric,
+                                 const backend::DetectorLaunchFrame& launch,
+                                 const DetectorCoordinate& origin, const FilmVector& outer,
+                                 FilmVector support, const AffineFilmMap& outer_sky, Range latitude,
+                                 Range azimuth, const std::function<bool()>& cancelled,
+                                 bool use_source_phase = false) {
     const auto extent = [](Range range) { return range.hi - range.lo; };
     const double width = std::max(extent(outer[0]), extent(outer[1]));
     // Try one tight source exclusion on a regular subdivision cell.
@@ -1303,8 +1311,10 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
                     return image.first == entry.source_index;
                 }))
                 return false;
-            const auto root = ProveConditionedImage(lens, camera, metric, launch, origin, *state,
-                                                    bounds, film, quarter, entry, cancelled);
+            const auto proof = ProveConditionedImage(lens, camera, metric, launch, origin, *state,
+                                                     bounds, film, quarter, entry, cancelled);
+            if (proof.empty) return true;
+            const auto& root = proof.root;
             if (!root) return false;
             if (std::ranges::any_of(known, [&](const Image& image) {
                     const auto disjoint = [&](unsigned axis) {
