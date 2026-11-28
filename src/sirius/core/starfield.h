@@ -131,12 +131,11 @@ struct StarfieldConfig {
 // The exact Gaussian and angular cutoff remain in StarfieldGenerator; this
 // index only produces a conservative candidate superset, so it cannot change
 // the represented star field. A 100,000-star catalogue uses less than 2 MiB
-// for the index, including the grouped direction bounds.
+// for the index, including the packed per-bin direction bounds.
 class StarfieldSpatialIndex {
   public:
     static constexpr int kThetaBins = 256;
     static constexpr int kPhiBins = 512;
-    static constexpr int kBoundsStride = 2;
 
     struct DirectionBounds {
         std::array<float, 3> lower;
@@ -172,7 +171,7 @@ class StarfieldSpatialIndex {
     }
 
     // The cell predicate may skip a whole bin before visiting individual
-    // stars. Bounds are exact extrema of the catalogue's stored directions.
+    // stars. Bounds enclose the extrema of the catalogue's stored directions.
     template <typename CellPredicate, typename Callback>
     void ForEachCandidateWhile(float dir_x, float dir_y, float dir_z, float sigma,
                                CellPredicate&& cell_may_match, Callback&& callback) const {
@@ -217,22 +216,12 @@ class StarfieldSpatialIndex {
             std::min(static_cast<int>(std::ceil(phi_half_width / phi_bin_width)) + 1, kPhiBins);
         const bool all_phi = 2 * phi_radius + 1 >= kPhiBins;
 
-        constexpr int kBoundsColumns = kPhiBins / kBoundsStride;
-        std::array<std::optional<bool>, kBoundsColumns> tested{};
-        int active_row = -1;
         const auto visit = [&](int theta_bin, int phi_bin) {
             const auto cell = Cell(theta_bin, phi_bin);
-            if (offsets_[cell] == offsets_[cell + 1]) return true;
-            const int row = theta_bin / kBoundsStride;
-            const int column = phi_bin / kBoundsStride;
-            if (row != active_row) {
-                tested.fill(std::nullopt);
-                active_row = row;
-            }
-            auto& accepted = tested[column];
-            if (!accepted.has_value())
-                accepted = cell_may_match(direction_bounds_[row * kBoundsColumns + column]);
-            return !*accepted || VisitCell(theta_bin, phi_bin, callback);
+            if (offsets_[cell] == offsets_[cell + 1] ||
+                !cell_may_match(direction_bounds_[cell].Decode()))
+                return true;
+            return VisitCell(theta_bin, phi_bin, callback);
         };
 
         for (int theta_bin = first_theta; theta_bin <= last_theta; ++theta_bin) {
@@ -252,16 +241,65 @@ class StarfieldSpatialIndex {
 
     [[nodiscard]] std::size_t MemoryBytes() const {
         return offsets_.size() * sizeof(std::uint32_t) + indices_.size() * sizeof(std::uint32_t) +
-               direction_bounds_.size() * sizeof(DirectionBounds);
+               direction_bounds_.size() * sizeof(PackedDirectionBounds);
     }
     [[nodiscard]] std::span<const std::uint32_t> Offsets() const noexcept { return offsets_; }
     [[nodiscard]] std::span<const std::uint32_t> Indices() const noexcept { return indices_; }
 
   private:
+    // Keep an outward box for each bin within the original index budget.
+    // The two edge bins include the admitted direction-norm tolerance.
+    // All other endpoints are exact multiples of 1/512.
+    struct PackedDirectionBounds {
+        static constexpr unsigned kFieldBits = 10;
+        static constexpr std::uint64_t kFieldMask = (std::uint64_t{1} << kFieldBits) - 1;
+        static constexpr int kZero = 512;
+        static constexpr int kScale = 512;
+        static constexpr float kDirectionLimit = 1.0f + 0x1p-10f;
+        // Minima start at the largest code and maxima at the smallest.
+        std::uint64_t fields = (std::uint64_t{1} << (3 * kFieldBits)) - 1;
+
+        void Include(const StarEntry& star) {
+            const std::array direction{star.direction_x, star.direction_y, star.direction_z};
+            for (unsigned axis = 0; axis < direction.size(); ++axis) {
+                const int bin = static_cast<int>(std::floor(double(direction[axis]) * kScale));
+                const auto value = static_cast<std::uint64_t>(
+                    std::clamp(bin + kZero, 0, static_cast<int>(kFieldMask)));
+                Set(axis, std::min(value, Get(axis)));
+                Set(axis + 3, std::max(value, Get(axis + 3)));
+            }
+        }
+
+        DirectionBounds Decode() const {
+            DirectionBounds result;
+            for (unsigned axis = 0; axis < result.lower.size(); ++axis) {
+                const int lower = static_cast<int>(Get(axis));
+                const int upper = static_cast<int>(Get(axis + 3));
+                result.lower[axis] =
+                    lower == 0 ? -kDirectionLimit : static_cast<float>(lower - kZero) / kScale;
+                result.upper[axis] = upper == static_cast<int>(kFieldMask)
+                                         ? kDirectionLimit
+                                         : static_cast<float>(upper - kZero + 1) / kScale;
+            }
+            return result;
+        }
+
+      private:
+        std::uint64_t Get(unsigned field) const {
+            return (fields >> (kFieldBits * field)) & kFieldMask;
+        }
+
+        void Set(unsigned field, std::uint64_t value) {
+            const unsigned shift = kFieldBits * field;
+            fields = (fields & ~(kFieldMask << shift)) | (value << shift);
+        }
+    };
+    static_assert(sizeof(PackedDirectionBounds) == sizeof(std::uint64_t));
+
     std::vector<StarEntry> stars_;
     std::vector<std::uint32_t> offsets_;
     std::vector<std::uint32_t> indices_;
-    std::vector<DirectionBounds> direction_bounds_;
+    std::vector<PackedDirectionBounds> direction_bounds_;
 
     static std::size_t Cell(int theta_bin, int phi_bin) {
         return static_cast<std::size_t>(theta_bin) * kPhiBins + phi_bin;
@@ -272,10 +310,7 @@ class StarfieldSpatialIndex {
         constexpr float kStarfieldTwoPi = 2.0f * kStarfieldPi;
         constexpr std::size_t kCells = static_cast<std::size_t>(kThetaBins) * kPhiBins;
         offsets_.assign(kCells + 1, 0);
-        const float infinity = std::numeric_limits<float>::infinity();
-        direction_bounds_.assign(
-            kCells / (kBoundsStride * kBoundsStride),
-            {{infinity, infinity, infinity}, {-infinity, -infinity, -infinity}});
+        direction_bounds_.resize(kCells);
         std::vector<std::size_t> cells(stars_.size());
         for (std::size_t i = 0; i < stars_.size(); ++i) {
             const auto& star = stars_[i];
@@ -289,14 +324,7 @@ class StarfieldSpatialIndex {
                 static_cast<int>(std::floor(phi / kStarfieldTwoPi * kPhiBins)), 0, kPhiBins - 1);
             cells[i] = Cell(theta_bin, phi_bin);
             ++offsets_[cells[i] + 1];
-            auto& bounds =
-                direction_bounds_[(theta_bin / kBoundsStride) * (kPhiBins / kBoundsStride) +
-                                  phi_bin / kBoundsStride];
-            const std::array direction{star.direction_x, star.direction_y, star.direction_z};
-            for (std::size_t axis = 0; axis < direction.size(); ++axis) {
-                bounds.lower[axis] = std::min(bounds.lower[axis], direction[axis]);
-                bounds.upper[axis] = std::max(bounds.upper[axis], direction[axis]);
-            }
+            direction_bounds_[cells[i]].Include(star);
         }
         for (std::size_t cell = 1; cell < offsets_.size(); ++cell) {
             offsets_[cell] += offsets_[cell - 1];

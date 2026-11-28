@@ -532,10 +532,23 @@ TEST_F(StarfieldGeneratorTests, SpatialIndexIncludesStarsAcrossAngularCellBounda
     const StarfieldSpatialIndex index(stars);
     for (const auto& query : queries) {
         bool found = false;
-        index.ForEachCandidate(query.direction[0], query.direction[1], query.direction[2],
-                               query.sigma, [&](std::uint32_t at) {
-                                   if (at == query.star_index) found = true;
-                               });
+        StarfieldSpatialIndex::DirectionBounds current_bounds{};
+        index.ForEachCandidateWhile(
+            query.direction[0], query.direction[1], query.direction[2], query.sigma,
+            [&](const StarfieldSpatialIndex::DirectionBounds& bounds) {
+                current_bounds = bounds;
+                return true;
+            },
+            [&](std::uint32_t at) {
+                const auto& star = stars[at];
+                const std::array direction{star.direction_x, star.direction_y, star.direction_z};
+                for (unsigned axis = 0; axis < direction.size(); ++axis) {
+                    EXPECT_LE(current_bounds.lower[axis], direction[axis]);
+                    EXPECT_GE(current_bounds.upper[axis], direction[axis]);
+                }
+                if (at == query.star_index) found = true;
+                return true;
+            });
         EXPECT_TRUE(found) << "star " << query.star_index;
     }
 }
