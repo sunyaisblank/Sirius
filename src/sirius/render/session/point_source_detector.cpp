@@ -1707,6 +1707,12 @@ class Detector {
                 return std::move(*bound);
         }
         if (terminal) Fail(PointDetectorFailure::Unresolved);
+        // A complete proof of the parent also covers its final four children.
+        // An inconclusive proof leaves subdivision and its remaining budget in charge.
+        if (terminal_proof_ && cell.depth + 1 == policy_.maximum_depth) {
+            if (auto proof = TryTerminalProof(cell, coarse.containing_sources))
+                return std::move(*proof);
+        }
         const auto children = cell.Children();
         auto estimates =
             measured_children ? std::move(*measured_children) : MeasureChildren(children, coarse);
