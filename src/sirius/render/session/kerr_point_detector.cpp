@@ -171,11 +171,11 @@ struct ReachableCatalogue {
     ReachableCatalogueRows rows;
 };
 
-template <typename ExcludeTurn>
+template <typename CoverTurn>
 std::optional<ReachableCatalogue> CollectReachableSources(const AngularCatalogue& catalogue,
                                                           Range amplitude, std::size_t& remaining,
                                                           const std::function<bool()>& cancelled,
-                                                          const ExcludeTurn& exclude_turn) {
+                                                          const CoverTurn& cover_turn) {
     ReachableCatalogue result{};
     const auto add = [&](unsigned group, Range weight, double clearance) {
         auto& band = result.bands[group];
@@ -204,7 +204,7 @@ std::optional<ReachableCatalogue> CollectReachableSources(const AngularCatalogue
                 if (entry.latitude.lo > amplitude.hi) continue;
                 const Range star_gap = amplitude - entry.latitude;
                 if (!(star_gap.lo > 0.0)) {
-                    if (!exclude_turn(entry, north)) return {};
+                    if (!cover_turn(entry, north)) return {};
                     continue;
                 }
                 const unsigned band = LatitudeBand(star_gap.lo);
@@ -228,7 +228,7 @@ std::optional<ReachableCatalogue> CollectReachableSources(const AngularCatalogue
 
 struct FiniteTurnScreen {
     FiniteRadialPhase radial;
-    Range radial_time, fixed_azimuth;
+    Range radial_time, fixed_azimuth, log_scale;
     PhasePair half, initial;
 };
 
@@ -238,7 +238,8 @@ std::optional<FiniteTurnScreen> PrepareFiniteTurnScreen(double mass, double spin
                                                         Range amplitude) {
     const auto radial = EvaluateFiniteRadialPhase(mass, spin, radius, scale, chart.inverse_start);
     if (!radial) return {};
-    const Range time = Range(-2.0) * radial->leading * LogBounds(scale) + radial->time_residual;
+    const Range log_scale = LogBounds(scale);
+    const Range time = Range(-2.0) * radial->leading * log_scale + radial->time_residual;
     const Range azimuth = FixedPupilAzimuth(mass, spin, chart);
     const auto half = IntegratePolarPartial(shape, kPiBounds * Range(.5));
     const PhasePair period{Range(2.0) * half[0], Range(2.0) * half[1]};
@@ -248,38 +249,73 @@ std::optional<FiniteTurnScreen> PrepareFiniteTurnScreen(double mass, double spin
     if (!time.Finite() || !(time.lo > initial[0].hi) || !azimuth.Finite() ||
         !std::ranges::all_of(half, &Range::Finite) || !std::ranges::all_of(initial, &Range::Finite))
         return {};
-    return FiniteTurnScreen{*radial, time, azimuth, half, initial};
+    return FiniteTurnScreen{*radial, time, azimuth, log_scale, half, initial};
 }
 
-bool ExcludeFinitePolarTurn(const FiniteTurnScreen& screen, const FinitePolarShape& shape,
-                            Range amplitude, const AngularCatalogue::Entry& source, bool north,
-                            unsigned cutoff, std::size_t& remaining,
-                            const std::function<bool()>& cancelled) {
+std::optional<Range> BoundFinitePolarTurn(double mass, double spin, Range radius,
+                                          const StationaryChart& chart,
+                                          const FiniteTurnScreen& screen,
+                                          const FinitePolarShape& shape, Range amplitude,
+                                          const AngularCatalogue::Entry& source, bool north,
+                                          unsigned cutoff, std::size_t& remaining,
+                                          const std::function<bool()>& cancelled) {
     // The latitude restricts the endpoint on either side of the polar turn.
     // Reflection about pi/2 covers both legs without differentiating asin.
     const Range ratio = Range(source.latitude.lo) / Range(amplitude.hi);
     const Range lower_angle = AsinBounds(Range(ratio.lo));
-    if (!lower_angle.Finite()) return false;
+    if (!lower_angle.Finite()) return {};
     const auto lower = IntegratePolarPartial(shape, Range(lower_angle.lo));
-    const Range reflected_azimuth = Range(2.0) * screen.half[1] - lower[1];
-    const PhasePair endpoint{
-        Range(lower[0].lo, (Range(2.0) * screen.half[0] - lower[0]).hi),
-        shape.angular.hi < 0.0 ? Range(reflected_azimuth.lo, lower[1].hi)
-                               : Range(lower[1].lo, reflected_azimuth.hi),
+    const PhasePair period{Range(2.0) * screen.half[0], Range(2.0) * screen.half[1]};
+    const PhasePair first_leg{
+        Range(lower[0].lo, screen.half[0].hi),
+        shape.angular.hi < 0.0 ? Range(screen.half[1].lo, lower[1].hi)
+                               : Range(lower[1].lo, screen.half[1].hi),
     };
-    if (!std::ranges::all_of(endpoint, &Range::Finite)) return false;
+    const PhasePair second_leg{period[0] - first_leg[0], period[1] - first_leg[1]};
+    if (!std::ranges::all_of(first_leg, &Range::Finite) ||
+        !std::ranges::all_of(second_leg, &Range::Finite))
+        return {};
+
+    const Range polar_angle(lower_angle.lo, kPiBounds.hi * .5);
+    Range total;
     for (unsigned m = north ? 1U : 0U; m < cutoff; m += 2) {
-        if (remaining == 0 || (cancelled && cancelled())) return false;
+        if (remaining == 0 || (cancelled && cancelled())) return {};
         --remaining;
-        const Range time = Range(2.0 * m) * screen.half[0] + screen.initial[0] + endpoint[0];
-        if (!time.Finite()) return false;
-        if (time.hi < screen.radial_time.lo || time.lo > screen.radial_time.hi) continue;
-        const Range angle = Range(2.0 * m) * screen.half[1] + screen.initial[1] + endpoint[1];
-        const Range longitude = screen.fixed_azimuth - (angle + screen.radial.drag_at_turn * time +
-                                                        screen.radial.spin_residual);
-        if (!longitude.Finite() || AzimuthMayMatch(longitude, source.azimuth)) return false;
+        for (const bool approach : {false, true}) {
+            const auto& leg = approach ? second_leg : first_leg;
+            const Range time = Range(m) * period[0] + screen.initial[0] + leg[0];
+            if (!time.Finite()) return {};
+            const Range arrival(std::max(time.lo, screen.radial_time.lo),
+                                std::min(time.hi, screen.radial_time.hi));
+            if (arrival.lo > arrival.hi) continue;
+            const Range angle = Range(m) * period[1] + screen.initial[1] + leg[1];
+            const Range longitude =
+                screen.fixed_azimuth -
+                (angle + screen.radial.drag_at_turn * arrival + screen.radial.spin_residual);
+            const Range wraps = (longitude - source.azimuth) / (Range(2.0) * kPiBounds);
+            if (!wraps.Finite()) return {};
+            const double first = std::ceil(wraps.lo), last = std::floor(wraps.hi);
+            if (first > last) continue;
+
+            const Range from_time =
+                (screen.radial.time_residual - arrival) / (Range(2.0) * screen.radial.leading);
+            if (!from_time.Finite()) return {};
+            const Range log_scale(std::max(screen.log_scale.lo, from_time.lo),
+                                  std::min(screen.log_scale.hi, from_time.hi));
+            if (log_scale.lo > log_scale.hi) continue;
+            if (remaining == 0 || (cancelled && cancelled())) return {};
+            --remaining;
+            const Range separation = ExpBounds(log_scale);
+            const auto determinant = EnclosePolarTurnDeterminant(
+                mass, spin, radius, separation, log_scale, chart, m, approach, polar_angle);
+            if (!determinant) return {};
+            // The inverse film response changes log(s) back to H=-s^2.
+            // The turn can occur on both closed legs; any duplicate is an upper bound.
+            const Range roots = Range(last) - Range(first) + Range(1.0);
+            total = total + roots * Range(2.0) * Square(separation) / *determinant;
+        }
     }
-    return true;
+    return total.Finite() ? std::optional(total) : std::nullopt;
 }
 
 template <typename Scalar>
@@ -1882,31 +1918,41 @@ std::optional<std::array<double, 3>> BoundKerrDetectorCells(
     const auto* angular = catalogue.Get(cancelled);
     if (!angular) return {};
     std::optional<FiniteTurnScreen> turn_screen;
-    const auto exclude_turn = [&](const AngularCatalogue::Entry& source, bool north) {
+    const Range camera_frequency = Range(1.0) / (Range(0.0) - whole->energy);
+    Range turn_response;
+    const auto cover_turn = [&](const AngularCatalogue::Entry& source, bool north) {
         if (!finite_cutoff) return false;
         if (!turn_screen)
             turn_screen = PrepareFiniteTurnScreen(mass, spin, radius, finite_scale, *whole, *shape,
                                                   amplitude);
-        if (!turn_screen || !ExcludeFinitePolarTurn(*turn_screen, *shape, amplitude, source, north,
-                                                    *finite_cutoff, remaining, cancelled))
-            return false;
-        return true;
+        if (!turn_screen) return false;
+        const auto density =
+            BoundFinitePolarTurn(mass, spin, radius, *whole, *turn_screen, *shape, amplitude,
+                                 source, north, *finite_cutoff, remaining, cancelled);
+        if (!density) return false;
+        if (density->hi > 0.0)
+            turn_response = turn_response +
+                            (*density * source.weighted_temperature) *
+                                PlanckFraction(camera_frequency * Range(source.temperature_kelvin));
+        return turn_response.Finite();
     };
     const auto reachable =
-        CollectReachableSources(*angular, amplitude, remaining, cancelled, exclude_turn);
+        CollectReachableSources(*angular, amplitude, remaining, cancelled, cover_turn);
     if (!reachable) return {};
     double clearance = kInfinity;
     for (const auto& band : reachable->bands) clearance = std::min(clearance, band.clearance);
-    if (clearance == kInfinity) return std::array<double, 3>{};
+    if (clearance == kInfinity && turn_response.hi == 0.0) return std::array<double, 3>{};
+    const auto colour = ColourEnvelope(camera_frequency, Range(maximum_gaussian), brightness);
+    if (!colour) return {};
+    Range upper_bound = turn_response * *colour / determinant;
+    if (!upper_bound.Finite() || (cancelled && cancelled())) return {};
+    if (clearance == kInfinity) return std::array{upper_bound.hi, upper_bound.hi, upper_bound.hi};
     const auto latitude = EncloseLatitudeRootMonotonicity(mass, spin, radius, scale,
                                                           whole->initial_mu, clearance, *phase);
-    const Range camera_frequency = Range(1.0) / (Range(0.0) - whole->energy);
-    const auto colour = ColourEnvelope(camera_frequency, Range(maximum_gaussian), brightness);
-    if (!latitude || !colour) return {};
+    if (!latitude) return {};
     const Range full_colour =
         *colour * PlanckFraction(camera_frequency * Range(angular->MaximumTemperature()));
 
-    Range upper_bound;
     std::array<unsigned, 3> cutoffs{};
     for (std::size_t i = 0; i < reachable->bands.size(); ++i) {
         const auto& band = reachable->bands[i];

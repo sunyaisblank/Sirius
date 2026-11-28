@@ -126,6 +126,23 @@ TEST(PointSourceDetector, HighWindingKerrLongitudeSlopeStaysNegative) {
     ASSERT_TRUE(branch);
     EXPECT_GT(branch->conditioned_radial_slope.lo, 0.0);
 
+    // At the 63562 polar contact the latitude speed vanishes, but the
+    // absolute sky Jacobian can be bounded using the angle chart.
+    const Range contact_radius(0.28663957045020111, 0.28663957065020113);
+    const Range at_turn(detector::kPiBounds.lo * .5, detector::kPiBounds.hi * .5);
+    const Range contact_log(-100.0);
+    for (bool approach : {false, true}) {
+        const auto determinant = detector::EnclosePolarTurnDeterminant(
+            1.0, .9, contact_radius, detector::ExpBounds(contact_log), contact_log, northbound, 64,
+            approach, at_turn);
+        ASSERT_TRUE(determinant);
+        EXPECT_GT(determinant->lo, 0.0);
+    }
+    // The approaching leg in a wider phase box can contain a fold.
+    EXPECT_FALSE(detector::EnclosePolarTurnDeterminant(
+        1.0, .9, contact_radius, detector::ExpBounds(contact_log), contact_log, northbound, 64,
+        true, Range(1.46, at_turn.hi)));
+
     const Range finite_scale = detector::ExpBounds(branch_log);
     const Range finite_enclosure(0.0, finite_scale.hi);
     const auto finite_phase = detector::EncloseRegularizedRadialPhase(

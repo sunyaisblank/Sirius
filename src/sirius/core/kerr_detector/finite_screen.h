@@ -792,6 +792,82 @@ inline std::array<FilmJet, 2> IntegratePolarDerivatives(const FilmJet& phase, co
     return result;
 }
 
+// Enclose the sky determinant in (u, log(s)) without using latitude as a
+// polar coordinate at a turn. The auxiliary map is (|mu|, T_polar -
+// T_radial, total azimuth) in (u, log(s), angle). The angle runs from an
+// equator to the turn on each leg, reflected on the approaching leg.
+inline std::optional<Range> EnclosePolarTurnDeterminant(double mass, double spin, Range centre,
+                                                        Range s, Range log_s,
+                                                        const StationaryChart& chart,
+                                                        unsigned winding, bool approach,
+                                                        Range angle) {
+    const auto radial =
+        EncloseRegularizedRadialPhase(mass, spin, centre, s, chart.inverse_start, 128);
+    const FilmJet u(centre, {Range(1.0), Range(0.0)}), scale(s, {Range(0.0), Range(1.0)});
+    const auto constants =
+        InvertStationaryScalars(mass, spin, std::array{u, FilmJet(0.0) - Square(scale)});
+    if (!radial || !constants || !angle.Finite() || angle.lo <= 0.0 || angle.hi > kPiBounds.hi * .5)
+        return {};
+
+    const FilmJet a2 = Square(FilmJet(spin));
+    const FilmJet p = a2 - constants->eta - Square(constants->lambda);
+    const FilmJet omega2 = (sqrt(Square(p) + FilmJet(4.0) * a2 * constants->eta) - p) * FilmJet(.5);
+    const FilmJet amplitude2 = constants->eta / omega2, amplitude = sqrt(amplitude2);
+    const FilmJet modulation = a2 * amplitude2;
+    const FilmJet drag(radial->limiting_drag, radial->drag_gradient);
+    const auto integral = [&](const FilmJet& phase) {
+        return IntegratePolarDerivatives(phase, omega2, modulation, amplitude2, constants->lambda,
+                                         drag);
+    };
+    const FilmJet ratio = FilmJet(Abs(chart.initial_mu)) / amplitude;
+    const Range initial_cosine = sqrt(Range(1.0) - Square(ratio.value));
+    const FilmJet initial_angle(AsinBounds(ratio.value), {ratio.derivative[0] / initial_cosine,
+                                                          ratio.derivative[1] / initial_cosine});
+    const auto quarter = integral(FilmJet(Range(kPiBounds.lo * .5, kPiBounds.hi * .5)));
+    const std::array period{quarter[0] * FilmJet(2.0), quarter[1] * FilmJet(2.0)};
+    const auto initial = FirstEquatorTravel(period, integral(initial_angle), chart.mu_rate);
+    const auto endpoint = integral(FilmJet(angle));
+    std::array<FilmJet, 2> target;
+    for (unsigned i = 0; i < target.size(); ++i)
+        target[i] = period[i] * FilmJet(winding) + initial[i] +
+                    (approach ? period[i] - endpoint[i] : endpoint[i]);
+
+    const Range sine = SineLobe(angle), cosine(CosPoint(angle.hi).lo, CosPoint(angle.lo).hi);
+    const Range sine2 = Square(sine);
+    const Range time_density = Range(1.0) / sqrt(omega2.value + modulation.value * sine2);
+    const Range orientation(approach ? -1.0 : 1.0);
+    const Range time_angle = orientation * time_density;
+    const Range azimuth_angle =
+        time_angle *
+        (constants->lambda.value / (Range(1.0) - amplitude2.value * sine2) + drag.value);
+    const Range latitude_radial = amplitude.derivative[0] * sine;
+    const Range latitude_log = s * amplitude.derivative[1] * sine;
+    const Range latitude_angle = amplitude.value * cosine;
+    const Range time_radial = target[0].derivative[0] +
+                              Range(2.0) * radial->leading_gradient[0] * log_s -
+                              radial->time_remainder.radial;
+    const Range time_log = s * target[0].derivative[1] - radial->time_log_derivative;
+    const Range azimuth_radial = target[1].derivative[0] + radial->spin_remainder.radial;
+    const Range azimuth_log = s * target[1].derivative[1] + radial->spin_remainder.log_scale;
+
+    // The elimination encloses pivots of every matrix in the interval
+    // Jacobian. Its nonsingularity also applies to the mean Jacobian on
+    // each line segment of the box, giving at most one root per lift.
+    const Range latitude_sign(latitude_radial.lo > 0.0 ? 1.0 : -1.0);
+    const Range latitude_pivot = latitude_sign * latitude_radial;
+    const Range log_ratio = latitude_sign * latitude_log / latitude_pivot;
+    const Range angle_ratio = latitude_sign * latitude_angle / latitude_pivot;
+    const Range time_pivot = time_log - time_radial * log_ratio;
+    const Range time_after_latitude = time_angle - time_radial * angle_ratio;
+    const Range azimuth_after_latitude = azimuth_angle - azimuth_radial * angle_ratio;
+    const Range azimuth_after_time =
+        azimuth_after_latitude -
+        (azimuth_log - azimuth_radial * log_ratio) * (time_after_latitude / time_pivot);
+    const Range determinant = latitude_pivot * time_pivot * Abs(azimuth_after_time) / time_density;
+    if (!(determinant.Finite() && determinant.lo > 0.0)) return {};
+    return determinant;
+}
+
 inline std::optional<AzimuthDerivative> DifferentiateFiniteAzimuth(
     double mass, double spin, Range centre, Range s, Range log_s, const StationaryChart& chart,
     unsigned winding, bool approach, Range source_mu) {
