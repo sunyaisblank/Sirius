@@ -165,7 +165,12 @@ Windows, and macOS jobs. Pull requests compile and exercise the authority
 controls but cannot publish evidence. An explicit dispatch may additionally
 issue only the Windows/macOS compilation domains through the separate
 native-build gate. Neither path creates a Mandatory promotion receipt;
-physical/runtime attestations remain push-only or external-runbook evidence.
+runtime qualification requires the full CI dispatch, the macOS-only
+qualification dispatch, a protected-branch push, or the applicable external
+runbook. Set `macos_qualification_only` on a clean candidate ref to run the
+native macOS build and MoltenVK gates independently. The runtime producer
+streams native build and test progress to the job console, with the recorded
+JUnit and gate log available for verification.
 
 `windows-native-vulkan` separately requires a native Windows host, a physical
 Vulkan device, readiness, and runtime artifacts; Dozen is expressly rejected

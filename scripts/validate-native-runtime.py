@@ -88,6 +88,7 @@ def run(
     environment: dict[str, str] | None = None,
     accepted_returncodes: frozenset[int] = frozenset({0}),
     print_output: bool = True,
+    live: bool = False,
 ) -> str:
     print("+ " + " ".join(command), flush=True)
     process = subprocess.run(
@@ -95,17 +96,17 @@ def run(
         cwd=ROOT,
         env=environment,
         text=True,
-        stdout=subprocess.PIPE,
+        stdout=None if live else subprocess.PIPE,
         stderr=subprocess.STDOUT,
         check=False,
     )
-    if print_output:
+    if print_output and process.stdout is not None:
         print(process.stdout, end="", flush=True)
     if process.returncode not in accepted_returncodes:
         raise ValueError(
             f"command failed with exit code {process.returncode}: {' '.join(command)}"
         )
-    return process.stdout
+    return process.stdout or ""
 
 
 def clean_source_revision(expected_revision: str | None = None) -> str:
@@ -240,11 +241,11 @@ def write_runtime_attestation(args: argparse.Namespace) -> Path:
     ]
     if profile.platform == "windows":
         configure_command.append("-DCMAKE_CONFIGURATION_TYPES=Release")
-    run(configure_command)
+    run(configure_command, live=True)
     # Compile the complete strict topology without invoking the ALL Mandatory
     # target. Existing generators, governance and GTest discovery still run.
     run(["cmake", "--build", "--preset", profile.preset,
-         "--target", *NATIVE_COMPILE_TARGETS])
+         "--target", *NATIVE_COMPILE_TARGETS], live=True)
     binary = executable_for(profile)
     require(binary.is_file(), f"native Sirius executable is missing: {binary}")
     preflight = run_preflight(argparse.Namespace(
@@ -265,7 +266,7 @@ def write_runtime_attestation(args: argparse.Namespace) -> Path:
         )
     # Preserve the original complete Mandatory build after exact-candidate
     # preflight, with the same selected device as the later runtime estate.
-    run(["cmake", "--build", "--preset", profile.preset], environment=environment)
+    run(["cmake", "--build", "--preset", profile.preset], environment=environment, live=True)
     require({"path": str(binary.resolve()), **inspect_candidate_authority(binary, revision)}
             == preflight["candidate"],
             "qualification candidate authority changed after exact-candidate preflight")
@@ -359,7 +360,7 @@ def write_runtime_attestation(args: argparse.Namespace) -> Path:
         run(inventory_command, environment=environment, print_output=False),
         encoding="utf-8",
     )
-    run(ctest_command, environment=environment)
+    run(ctest_command, environment=environment, live=True)
     verifier.copy_qualification_test_inputs(
         mandatory_gate_path, ROOT / "bin" / profile.preset
     )

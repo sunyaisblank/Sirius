@@ -1096,9 +1096,9 @@ def native_runtime_preflight_errors(source: str) -> list[str]:
                         if isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
                         and node.func.id == "run"), key=lambda node: (node.lineno, node.col_offset))
     expected = (
-        "run(configure_command)",
-        'run(["cmake", "--build", "--preset", profile.preset, "--target", *NATIVE_COMPILE_TARGETS])',
-        'run(["cmake", "--build", "--preset", profile.preset], environment=environment)',
+        "run(configure_command, live=True)",
+        'run(["cmake", "--build", "--preset", profile.preset, "--target", *NATIVE_COMPILE_TARGETS], live=True)',
+        'run(["cmake", "--build", "--preset", profile.preset], environment=environment, live=True)',
     )
     direct_calls = [node.value for node in function.body if isinstance(node, ast.Expr)]
     if (len(run_calls) < 3 or any(not same(node, expression) or node not in direct_calls
@@ -1185,6 +1185,8 @@ def verify_native_runtime_preflight_policy(source: str) -> None:
             '    run(["cmake", "--build", "--preset", profile.preset])\n', 1),
         "early Mandatory build": source.replace(compile_block, mandatory_block + compile_block, 1),
         "missing Mandatory build": source.replace(mandatory_block, "", 1),
+        "buffered Mandatory build": source.replace(mandatory_block,
+            mandatory_block.replace(", live=True", ""), 1),
         "missing preflight": source.replace(preflight_block, "", 1),
         "late preflight": source.replace(preflight_block, "", 1).replace(
             mandatory_block, mandatory_block + preflight_block, 1),
