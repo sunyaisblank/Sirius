@@ -166,12 +166,29 @@ TEST(PointSourceDetector, HighWindingKerrLongitudeSlopeStaysNegative) {
         ASSERT_TRUE(latitude);
         const auto tail =
             detector::EncloseWindingTail(1.0, .9, turning_radius, turning_scale, launch_mu,
-                                         clearance, film_determinant, *radial, *latitude, 8);
+                                         clearance, film_determinant, *radial, *latitude, 8, 1024);
         ASSERT_TRUE(tail) << clearance;
         EXPECT_LE(tail->first_winding, 1024U);
         EXPECT_GT(tail->azimuth_slope_per_winding_lower, 0.0);
         EXPECT_GT(tail->source_polar_speed_lower, 0.0);
     }
+
+    // Original source 10800 has positive clearance but needs a longer
+    // finite prefix before the regular geometric certificate applies.
+    constexpr double close_clearance = 2.8997706594813262e-06;
+    const auto close_latitude = detector::EncloseLatitudeRootMonotonicity(
+        1.0, .9, turning_radius, turning_scale, launch_mu, close_clearance, *radial);
+    ASSERT_TRUE(close_latitude);
+    const auto prove_close = [&](unsigned winding_limit) {
+        return detector::EncloseWindingTail(1.0, .9, turning_radius, turning_scale, launch_mu,
+                                            close_clearance, film_determinant, *radial,
+                                            *close_latitude, 8, winding_limit);
+    };
+    EXPECT_FALSE(prove_close(1368));
+    const auto close_tail = prove_close(1369);
+    ASSERT_TRUE(close_tail);
+    EXPECT_EQ(close_tail->first_winding, 1369U);
+    EXPECT_GT(close_tail->azimuth_slope_per_winding_lower, 0.0);
 }
 
 TEST(PointSourceDetector, SignedPolarPhaseUsesFirstEquatorInTravelDirection) {

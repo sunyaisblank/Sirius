@@ -66,7 +66,7 @@ inline std::optional<unsigned> FiniteWindingCutoff(Range escaping_scale,
                          radial.time_remainder.value;
     const Range half_period = kPiBounds / sqrt(polar.omega2 + polar.modulation * Range(0.0, 1.0));
     const Range last = latest / half_period;
-    if (!last.Finite() || !(last.hi >= 0.0 && last.hi < kMaximumWindingTailSearch)) return {};
+    if (!last.Finite() || !(last.hi >= 0.0 && last.hi < kOrdinaryWindingScreenLimit)) return {};
     return static_cast<unsigned>(last.hi) + 1;
 }
 
@@ -567,6 +567,12 @@ inline std::optional<CatalogueScreen> ScreenFiniteWindings(
     CatalogueScreen result{{}, {}, edge_time, period, initial};
     for (unsigned m = 0; m < last; ++m) {
         if (cancelled && cancelled()) return {};
+        // A later regular tail needs additional finite half-libration
+        // screens. Charge those checks as well as the entries they reach.
+        if (m >= kOrdinaryWindingScreenLimit) {
+            if (remaining == 0) return {};
+            --remaining;
+        }
         const Range m_value(m);
         const Range full = m_value * period[0] + initial[0] + Range(0.0, period[0].hi);
         if (!can_arrive(full)) continue;

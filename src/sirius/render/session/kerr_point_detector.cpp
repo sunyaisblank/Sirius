@@ -2018,6 +2018,10 @@ std::optional<std::array<double, 3>> BoundKerrDetectorCells(
     const Range full_colour =
         *colour * PlanckFraction(camera_frequency * Range(angular->MaximumTemperature()));
 
+    constexpr std::size_t additional_winding_limit =
+        std::numeric_limits<unsigned>::max() - kOrdinaryWindingScreenLimit;
+    const unsigned winding_limit =
+        kOrdinaryWindingScreenLimit + unsigned(std::min(remaining, additional_winding_limit));
     std::array<unsigned, 3> cutoffs{};
     for (std::size_t i = 0; i < reachable->bands.size(); ++i) {
         const auto& band = reachable->bands[i];
@@ -2028,7 +2032,7 @@ std::optional<std::array<double, 3>> BoundKerrDetectorCells(
         }
         const auto tail =
             EncloseWindingTail(mass, spin, radius, scale, whole->initial_mu, band.clearance,
-                               determinant, *phase, *latitude, first_tail_winding);
+                               determinant, *phase, *latitude, first_tail_winding, winding_limit);
         if (!tail) return {};
         const double factor =
             (full_colour * band.weighted_temperature * Range(tail->tail_prefactor)).hi;

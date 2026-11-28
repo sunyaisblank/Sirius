@@ -39,7 +39,7 @@ struct WindingTail {
     int tail_exponent;
 };
 
-inline constexpr unsigned kMaximumWindingTailSearch = 1024;
+inline constexpr unsigned kOrdinaryWindingScreenLimit = 1024;
 
 inline Range IntegerPower(Range factor, unsigned exponent) {
     Range result(1.0);
@@ -54,7 +54,11 @@ inline Range IntegerPower(Range factor, unsigned exponent) {
 inline std::optional<WindingTail> EncloseWindingTail(
     double mass, double spin, Range centre, Range scale, Range launch_mu,
     double catalogue_clearance, Range film_determinant, const RegularizedRadialPhase& radial,
-    const LatitudeRootProof& latitude, unsigned first_requested) {
+    const LatitudeRootProof& latitude, unsigned first_requested, unsigned winding_limit) {
+    // The geometric tail stores -floor(7*m/2) as an int.
+    winding_limit = std::min(winding_limit, unsigned(std::numeric_limits<int>::max() / 7));
+    unsigned first = std::max(8U, first_requested);
+    if (first > winding_limit) return {};
     const FilmJet u(centre, {Range(1.0), Range(0.0)}), s(scale, {Range(0.0), Range(1.0)});
     const auto constants =
         InvertStationaryScalars(mass, spin, std::array{u, FilmJet(0.0) - Square(s)});
@@ -155,24 +159,41 @@ inline std::optional<WindingTail> EncloseWindingTail(
 
     const Range edge_time =
         Range(-2.0) * radial.leading_factor * LogPoint(scale.hi) + radial.time_remainder.value;
-    unsigned first = std::max(8U, first_requested);
-    Range error{};
-    for (; first <= kMaximumWindingTailSearch; ++first) {
-        const Range m(first);
+    const auto admissible = [&](unsigned winding) -> std::optional<Range> {
+        const Range m(winding);
         // For any m >= first, (B*m+C)(D*m+E) base^m decreases.
         // Each factor grows by at most (m+1)/m.
         const Range ratio = base * Square((m + Range(1.0)) / m);
-        if (!(ratio.hi < 1.0 && (m * period.value).lo > edge_time.hi)) continue;
+        if (!(ratio.hi < 1.0 && (m * period.value).lo > edge_time.hi)) return {};
         const Range shrinking =
-            multiplicative * IntegerPower(base, first) * (bw * m + bc) * (aw * m + ac);
-        error = az_end_radial + spin_radial + shrinking;
+            multiplicative * IntegerPower(base, winding) * (bw * m + bc) * (aw * m + ac);
+        const Range error = az_end_radial + spin_radial + shrinking;
         // The response below uses this actual lower slope. Any positive value
         // proves monotonicity and the inverse bound accounts for its size.
-        if ((half_azimuth.derivative[0] - error / m).lo > 0.0) break;
+        if ((half_azimuth.derivative[0] - error / m).lo > 0.0) return error;
+        return {};
+    };
+    unsigned rejected = first - 1;
+    auto error = admissible(first);
+    while (!error) {
+        if (first == winding_limit) return {};
+        rejected = first;
+        first += std::min(first, winding_limit - first);
+        error = admissible(first);
     }
-    if (first > kMaximumWindingTailSearch) return {};
-    const Range slope_lower = half_azimuth.derivative[0] - error / Range(first);
-    const Range slope_upper = half_azimuth.derivative[0] + error / Range(first);
+    // Keep a certified upper endpoint throughout the search. A rounded
+    // rejection can only leave the finite prefix longer.
+    while (first - rejected > 1) {
+        const unsigned middle = std::midpoint(rejected, first);
+        if (const auto candidate = admissible(middle)) {
+            first = middle;
+            error = candidate;
+        } else {
+            rejected = middle;
+        }
+    }
+    const Range slope_lower = half_azimuth.derivative[0] - *error / Range(first);
+    const Range slope_upper = half_azimuth.derivative[0] + *error / Range(first);
 
     // At a latitude root, d(mu)/dlog(s) is the polar velocity times
     // the latitude timing residual derivative. The source sphere area
