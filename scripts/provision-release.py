@@ -18,6 +18,7 @@ import sys
 import time
 import uuid
 import zipfile
+import zlib
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -65,7 +66,8 @@ def verify_package(package: Path, installed: Path, executable: Path, staging: Pa
                 relative = name[len(prefix):]
                 mode = member.external_attr >> 16
                 if member.is_dir():
-                    if relative != "" and relative[:-1] not in directories:
+                    if (stat.S_IFMT(mode) not in (0, stat.S_IFDIR)
+                            or relative != "" and relative[:-1] not in directories):
                         raise ValueError(f"release ZIP has an unexpected directory: {name}")
                     continue
                 expected = files.get(relative)
@@ -81,7 +83,7 @@ def verify_package(package: Path, installed: Path, executable: Path, staging: Pa
                             f"release ZIP file differs from the verified install: {name}")
             if len(names) != len(files):
                 raise ValueError("release ZIP is missing files from the verified install")
-    except (zipfile.BadZipFile, NotImplementedError, RuntimeError) as error:
+    except (zipfile.BadZipFile, EOFError, RuntimeError, zlib.error) as error:
         raise ValueError(f"release ZIP cannot be read: {error}") from error
 
     return list(files.values())
