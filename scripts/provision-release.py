@@ -27,7 +27,7 @@ def file_record(path: Path, root: Path) -> dict:
 
 
 def provision(preset: str, attestations: Path, output: Path,
-              software_vulkan_bundle: Path | None) -> None:
+              software_vulkan_bundle: Path | None, *, json_logs: bool = False) -> None:
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     run_id = uuid.uuid4().hex
     output.mkdir(parents=True, exist_ok=False)
@@ -41,16 +41,22 @@ def provision(preset: str, attestations: Path, output: Path,
             row = {"schema": "sirius-provision-v1", "event": event,
                    "timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
                    "run_id": run_id, "revision": revision, "preset": preset, **fields}
-            print(json.dumps(row, ensure_ascii=True), file=events, flush=True)
+            line = json.dumps(row, ensure_ascii=True)
+            print(line, file=events, flush=True)
+            if json_logs:
+                print(line, flush=True)
 
         def step(phase: str, command: list[str], *, cwd: Path = ROOT,
                  readiness: Path | None = None) -> None:
             start = time.monotonic_ns()
             record("step.started", phase=phase)
-            print(f"Sirius release | {phase}", flush=True)
+            if not json_logs:
+                print(f"Sirius release | {phase}", flush=True)
+            stdout = sys.stderr if json_logs else None
+            if readiness:
+                stdout = subprocess.PIPE
             try:
-                result = subprocess.run(command, cwd=cwd, check=False,
-                                        stdout=subprocess.PIPE if readiness else None)
+                result = subprocess.run(command, cwd=cwd, check=False, stdout=stdout)
                 if readiness:
                     readiness.write_bytes(result.stdout)
                 result.check_returncode()
@@ -60,8 +66,9 @@ def provision(preset: str, attestations: Path, output: Path,
                     if not isinstance(authority, dict) or status.get("release_ready") is not True \
                             or authority.get("source_revision") != revision:
                         raise ValueError("installed Sirius did not report release readiness")
-            except (OSError, ValueError, subprocess.CalledProcessError) as error:
-                record("step.finished", phase=phase, status="failed",
+            except (OSError, ValueError, subprocess.CalledProcessError, KeyboardInterrupt) as error:
+                status = "interrupted" if isinstance(error, KeyboardInterrupt) else "failed"
+                record("step.finished", phase=phase, status=status,
                        duration_ms=(time.monotonic_ns() - start) // 1_000_000,
                        exit_code=getattr(error, "returncode", None), detail=str(error))
                 raise
@@ -80,9 +87,11 @@ def provision(preset: str, attestations: Path, output: Path,
             step("mandatory", ["cmake", "--build", "--preset", preset, "--config", "Release",
                                "--target", "RunMandatoryTests"])
             stage_release = staging / "release"
-            install = stage_release / "installed"
+            stage_release.mkdir()
+            install = staging / "installed"
             step("install", ["cmake", "--install", str(build), "--config", "Release",
                              "--prefix", str(install)])
+            install.rename(stage_release / "installed")
             package_stage = staging / "package"
             step("package", ["cpack", "--config", str(build / "CPackConfig.cmake"),
                              "-C", "Release", "-G", "ZIP", "-B", str(package_stage)])
@@ -92,18 +101,19 @@ def provision(preset: str, attestations: Path, output: Path,
             package = stage_release / packages[0].name
             packages[0].rename(package)
 
-            stage_release.rename(release)
-            installed_binary = release / "installed" / "bin" / (
+            installed_binary = stage_release / "installed" / "bin" / (
                 "sirius.exe" if os.name == "nt" else "sirius")
-            readiness = release / "readiness.json"
+            readiness = stage_release / "readiness.json"
             step("relocated-readiness", [str(installed_binary), "--json", "info", "readiness"],
                  cwd=output, readiness=readiness)
             manifest = {"schema": "sirius-provisioned-release-v1", "run_id": run_id,
                         "revision": revision, "preset": preset,
-                        "artifacts": [file_record(path, output) for path in
-                                      (release / package.name, installed_binary, readiness)]}
-            (release / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n",
-                                                   encoding="utf-8")
+                        "artifacts": [file_record(path, staging) for path in
+                                      (package, installed_binary, readiness)]}
+            (stage_release / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n",
+                                                         encoding="utf-8")
+            # Publish the verified package, installation and manifest together.
+            stage_release.rename(release)
             shutil.rmtree(staging)
             record("provision.finished", status="passed")
         except (OSError, ValueError, subprocess.CalledProcessError, KeyboardInterrupt) as error:
@@ -122,11 +132,13 @@ def main() -> int:
     parser.add_argument("--attestations", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path, help="new release output directory")
     parser.add_argument("--software-vulkan-bundle", type=Path)
+    parser.add_argument("--json", action="store_true",
+                        help="stream lifecycle JSON Lines to stdout and diagnostics to stderr")
     args = parser.parse_args()
     try:
         bundle = args.software_vulkan_bundle
         provision(args.preset, args.attestations.resolve(), args.output.resolve(),
-                  bundle.resolve() if bundle else None)
+                  bundle.resolve() if bundle else None, json_logs=args.json)
     except KeyboardInterrupt:
         return 130
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

@@ -37,12 +37,13 @@ for release readiness at the same revision. The output directory contains an
 installable ZIP, the verified installed tree and a manifest with artifact hashes
 after successful completion.
 
-Use `events.jsonl` to consume provision lifecycle events. It records the run
+Add `--json` to stream provisioning events to stdout and child diagnostics
+to stderr. The run also writes the same events to `events.jsonl`, with a run
 ID, source revision, stage, UTC timestamp, result, exit status and duration.
-Read the terminal `provision.finished` event for completion. An interrupted
-process may leave only the earlier events. Compiler and application diagnostics
-stream to the console. CTest also writes a byte-preserving transcript and a
-JUnit result for the build gate.
+Use the terminal `provision.finished` event and process exit status to
+determine completion. The `release/` directory is published as one verified
+unit after relocated readiness passes. CTest writes a transcript and a JUnit
+result for the build gate.
 
 Use `sirius --json info readiness` for machine-readable health checks and
 `sirius --json render …` for the render result. Runtime render diagnostics use
