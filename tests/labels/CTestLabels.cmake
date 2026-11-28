@@ -1464,7 +1464,7 @@ set_tests_properties(
     PointSourceDetector.SharedDiscoveryDeclinesMalformedExhaustedAndCancelledBatches
     PointSourceDetector.SharedDiscoveryDeclinesUncertainOriginalSupportOwnership
     PointSourceDetector.SharedDiscoveryPreservesDistinctGaussianShapesAndTransfer
-    PointSourceDetector.SharedTerminalCellRequiresZeroForEveryOriginalBeam
+    PointSourceDetector.SharedTerminalCellChargesOmissionToEachOriginalBeam
     PointSourceDetector.SiblingBoundsChargeOneOriginalGaussianAndKeepRefusedVisits
     PointSourceDetector.SignedPolarPhaseUsesFirstEquatorInTravelDirection
     PointSourceDetector.ThousandFootprintsShareDiscoveryWithoutChangingTheirKernels

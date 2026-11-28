@@ -287,7 +287,29 @@ struct ContainingCandidates {
 using DetectorCandidateQuery = std::function<std::optional<PointDetectorCandidates>(
     const PointDetectorCell&, std::size_t&, PointDetectorQueryMode, const ContainingCandidates&)>;
 enum class TerminalProofMode { CatalogueThenBounds, BeamBoundsOnly };
-using TerminalProof = std::function<std::optional<CertifiedImages>(
+struct TerminalCertificate {
+    CertifiedImages images;
+    std::vector<Rgb> beam_omission;
+};
+
+struct SharedDiscovery {
+    std::vector<std::size_t> images;
+    std::vector<Rgb> beam_omission;
+};
+
+void AccumulateBeamOmissions(std::vector<Rgb>& total, std::span<const Rgb> omitted) {
+    if (omitted.empty()) return;
+    if (total.empty()) total.resize(omitted.size());
+    using finite_tail::Range;
+    for (std::size_t beam = 0; beam < omitted.size(); ++beam)
+        for (unsigned channel = 0; channel < 3; ++channel) {
+            const double bound = omitted[beam][channel];
+            auto& error = total[beam][channel];
+            if (bound > 0.0) error = (Range(error) + Range(bound)).hi;
+        }
+}
+
+using TerminalProof = std::function<std::optional<TerminalCertificate>(
     const Coordinate&, const Coordinate&, std::size_t&, const ContainingCandidates&, bool,
     TerminalProofMode)>;
 
@@ -437,6 +459,7 @@ struct Estimate {
     Rgb rgb{};
     Rgb error{};
     std::vector<std::size_t> images;
+    std::vector<Rgb> beam_omission;
     bool regular = true;
     bool has_hidden_probe = false;
     bool certified_dark = false;
@@ -617,7 +640,7 @@ class Detector {
           terminal_proof_(terminal_proof) {}
 
     std::expected<PointDetectorResult, PointDetectorError> Run(
-        std::vector<std::size_t>* images = nullptr, const Cell& support = Cell{{-4, -4}, {4, 4}, 0},
+        SharedDiscovery* shared = nullptr, const Cell& support = Cell{{-4, -4}, {4, 4}, 0},
         std::size_t initial_probes = 0) {
         try {
             if (!sampler_ || !std::isfinite(brightness_) || brightness_ < 0 ||
@@ -637,9 +660,12 @@ class Detector {
                         Fail(PointDetectorFailure::Unresolved);
                 }
             }
-            if (images) {
-                *images = std::move(result.images);
-                statistics_.reserved_cache_bytes += images->capacity() * sizeof(std::size_t);
+            if (shared) {
+                shared->images = std::move(result.images);
+                shared->beam_omission = std::move(result.beam_omission);
+                statistics_.reserved_cache_bytes +=
+                    shared->images.capacity() * sizeof(std::size_t) +
+                    shared->beam_omission.capacity() * sizeof(Rgb);
             }
             statistics_.roots = roots_.size();
             return PointDetectorResult{result.rgb, result.error, statistics_};
@@ -1271,16 +1297,26 @@ class Detector {
                                           root_already_screened, mode);
             });
         };
-        const auto proof = prove(TerminalProofMode::CatalogueThenBounds);
+        const auto accept_bound = [](std::vector<Rgb> beam_omission) {
+            Estimate estimate;
+            estimate.certified_dark = beam_omission.empty();
+            // A positive bound closes this leaf, but cannot establish
+            // agreement between two discovery-Gaussian image estimates.
+            estimate.regular = estimate.certified_dark;
+            estimate.beam_omission = std::move(beam_omission);
+            return estimate;
+        };
+        auto proof = prove(TerminalProofMode::CatalogueThenBounds);
         if (!proof) return {};
+        if (!proof->beam_omission.empty()) return accept_bound(std::move(proof->beam_omission));
         Estimate result;
-        if (MeasureCertified(cell, *proof, result) && WithinCellAllowance(cell, result))
+        if (MeasureCertified(cell, proof->images, result) && WithinCellAllowance(cell, result))
             return result;
         // A failed physical response does not rule out a separate proof
-        // that the original footprints all receive zero contribution.
-        if (proof->count != 0) {
-            const auto zero = prove(TerminalProofMode::BeamBoundsOnly);
-            if (zero && MeasureCertified(cell, *zero, result)) return result;
+        // that bounds the contribution to every original footprint.
+        if (proof->images.count != 0) {
+            auto bound = prove(TerminalProofMode::BeamBoundsOnly);
+            if (bound) return accept_bound(std::move(bound->beam_omission));
         }
         return {};
     }
@@ -1622,6 +1658,7 @@ class Detector {
     }
 
     static Estimate Sum(const std::array<Estimate, 4>& children) {
+        using finite_tail::Range;
         Estimate result;
         result.certified_dark = true;
         for (const auto& child : children) {
@@ -1630,13 +1667,13 @@ class Detector {
             result.has_hidden_probe = result.has_hidden_probe || child.has_hidden_probe;
             result.images.insert(result.images.end(), child.images.begin(), child.images.end());
             result.bounded_omission = result.bounded_omission || child.bounded_omission;
+            AccumulateBeamOmissions(result.beam_omission, child.beam_omission);
             for (int channel = 0; channel < 3; ++channel) {
                 result.rgb[channel] += child.rgb[channel];
-                result.error[channel] = result.bounded_omission && child.error[channel] > 0.0
-                                            ? (finite_tail::Range(result.error[channel]) +
-                                               finite_tail::Range(child.error[channel]))
-                                                  .hi
-                                            : result.error[channel] + child.error[channel];
+                result.error[channel] =
+                    result.bounded_omission && child.error[channel] > 0.0
+                        ? (Range(result.error[channel]) + Range(child.error[channel])).hi
+                        : result.error[channel] + child.error[channel];
             }
         }
         std::sort(result.images.begin(), result.images.end());
@@ -1749,7 +1786,8 @@ class Detector {
     Estimate Refine(const Cell& cell, const Estimate& coarse,
                     std::unique_ptr<ChildEstimates> measured_children = {}) {
         CheckCancellation();
-        if (coarse.certified_dark || !cell.IntersectsSupport()) return coarse;
+        if (coarse.certified_dark || !coarse.beam_omission.empty() || !cell.IntersectsSupport())
+            return coarse;
         if (AcceptCertifiedCell(cell, coarse)) return coarse;
         const bool terminal = cell.depth >= policy_.maximum_depth;
         if (terminal && dark_cell_ && coarse.has_hidden_probe) {
@@ -1967,26 +2005,33 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
             terminal_proof = [&](const Coordinate& box_lower, const Coordinate& box_upper,
                                  std::size_t& remaining, const ContainingCandidates& containing,
                                  bool root_already_screened,
-                                 TerminalProofMode mode) -> std::optional<CertifiedImages> {
+                                 TerminalProofMode mode) -> std::optional<TerminalCertificate> {
                 const auto film = EncloseFilmCell(discovery_chart, {box_lower, box_upper});
                 if (!film) return {};
-                // The artificial Gaussian can see a root with no contribution
-                // to any original beam. Only a zero bound for every original
-                // beam can discard it without adding per-beam RGB error.
-                const auto prove_zero = [&]() -> std::optional<CertifiedImages> {
-                    if (cancelled && cancelled()) return {};
-                    const bool all_zero =
-                        std::ranges::all_of(footprints, [&](const auto& footprint) {
-                            const auto original = EncloseDetectorRoot(footprint, *film);
-                            if (!original) return false;
-                            const auto bound =
-                                grouped_cell_bound(footprint, std::span(&*original, 1), remaining);
-                            return bound && *bound == Rgb{};
-                        });
-                    return all_zero ? std::optional{CertifiedImages{}} : std::nullopt;
+                // An omission uses each original footprint's Gaussian and
+                // contributes only to that beam's own final RGB error.
+                const auto prove_beams = [&]() -> std::optional<TerminalCertificate> {
+                    TerminalCertificate proof;
+                    for (std::size_t beam = 0; beam < footprints.size(); ++beam) {
+                        if (cancelled && cancelled()) return {};
+                        const auto original = EncloseDetectorRoot(footprints[beam], *film);
+                        if (!original) return {};
+                        const auto bound = grouped_cell_bound(footprints[beam],
+                                                              std::span(&*original, 1), remaining);
+                        if (!bound || !std::ranges::all_of(*bound, [&](double value) {
+                                return std::isfinite(value) && value >= 0.0 &&
+                                       value <= policy.absolute_rgb_error;
+                            }))
+                            return {};
+                        if (*bound == Rgb{}) continue;
+                        if (proof.beam_omission.empty())
+                            proof.beam_omission.resize(footprints.size());
+                        proof.beam_omission[beam] = *bound;
+                    }
+                    return proof;
                 };
                 if (mode == TerminalProofMode::BeamBoundsOnly || !candidate_query)
-                    return prove_zero();
+                    return prove_beams();
                 // A bounded binary cover refines only the inconclusive boxes.
                 // Complete image lists here need no deeper physical stencil.
                 constexpr unsigned maximum_proof_depth = 8;
@@ -2039,8 +2084,8 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                 // per-beam RGB work only when the catalogue cover declines.
                 if (collect(collect, {film->lower, film->upper, 0},
                             ContainedSources(discovery_chart, *film, containing)))
-                    return complete;
-                return prove_zero();
+                    return TerminalCertificate{complete, {}};
+                return prove_beams();
             };
         const auto support =
             candidate_query ? EncloseOriginalSupport(footprints, centre, scale, policy.root_error)
@@ -2061,6 +2106,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
         }
         PointDetectorBatchResult result;
         result.samples.resize(footprints.size());
+        std::vector<Rgb> omitted;
         for (std::size_t region = 0; region < regions.size(); ++region) {
             // Only completed regions can lend their unused allocation. A
             // probe loan retains this tile's stencil and in-flight roots.
@@ -2079,13 +2125,13 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
             if (sector_work.size() == tiles.size())
                 region_policy.maximum_probes = spendable(policy.maximum_probes, kMaximumProbeCache,
                                                          &PointDetectorStatistics::probes);
-            std::vector<std::size_t> images;
+            SharedDiscovery shared;
             Detector engine(catalogue, brightness_scale, normalized, cancelled, region_policy,
                             normalized_batch, normalized_dark, policy.minimum_depth + extra_depth,
                             nullptr, nullptr,
                             normalized_candidates ? &normalized_candidates : nullptr, support,
                             terminal_proof ? &terminal_proof : nullptr);
-            const auto discovery = engine.Run(&images, regions[region], policy.maximum_probes);
+            const auto discovery = engine.Run(&shared, regions[region], policy.maximum_probes);
             const auto& work = discovery ? discovery->statistics : discovery.error().statistics;
             AccountDiscovery(statistics, work,
                              sector_work.size() == tiles.size() ? sizeof(tiles) : 0);
@@ -2115,8 +2161,9 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                 error.statistics = statistics;
                 return std::unexpected(error);
             }
+            AccumulateBeamOmissions(omitted, shared.beam_omission);
             if (!sector_work.empty()) {
-                for (const auto index : images) {
+                for (const auto index : shared.images) {
                     const auto image = engine.Image(index);
                     // A root whose uncertainty reaches an internal face
                     // cannot select a unique region owner.
@@ -2142,7 +2189,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                 for (auto& row : map)
                     for (auto& value : row) value /= scale;
                 auto& output = result.samples[packet];
-                for (const auto index : images) {
+                for (const auto index : shared.images) {
                     const auto image = engine.Image(index);
                     if (cancelled && cancelled()) return failure(PointDetectorFailure::Cancelled);
                     const Coordinate delta{(centre[0] - footprint.centre[0]) + scale * image.z[0],
@@ -2210,11 +2257,26 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                 }
             }
         }
-        for (const auto& output : result.samples)
-            for (int channel = 0; channel < 3; ++channel)
-                if (output.estimated_error[channel] >
-                    policy.absolute_rgb_error + policy.relative_rgb_error * output.rgb[channel])
+        for (std::size_t beam = 0; beam < result.samples.size(); ++beam) {
+            using finite_tail::Range;
+            auto& output = result.samples[beam];
+            for (unsigned channel = 0; channel < 3; ++channel) {
+                const double omission = omitted.empty() ? 0.0 : omitted[beam][channel];
+                if (omission > 0.0) {
+                    const Range error = Range(output.estimated_error[channel]) + Range(omission);
+                    const Range allowance =
+                        Range(policy.absolute_rgb_error) +
+                        Range(policy.relative_rgb_error) * Range(output.rgb[channel]);
+                    if (!error.Finite() || !allowance.Finite() || error.hi > allowance.lo)
+                        return failure(PointDetectorFailure::Unresolved);
+                    output.estimated_error[channel] = error.hi;
+                } else if (output.estimated_error[channel] >
+                           policy.absolute_rgb_error +
+                               policy.relative_rgb_error * output.rgb[channel]) {
                     return failure(PointDetectorFailure::Unresolved);
+                }
+            }
+        }
         result.statistics = statistics;
         return result;
     } catch (const std::bad_alloc&) {

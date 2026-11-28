@@ -1026,7 +1026,7 @@ TEST(PointSourceDetector, FourByFourProbeLoanPreservesCachedRaysAndCancellation)
     EXPECT_EQ(cancelled.error().statistics.probes, calls);
 }
 
-TEST(PointSourceDetector, SharedTerminalCellRequiresZeroForEveryOriginalBeam) {
+TEST(PointSourceDetector, SharedTerminalCellChargesOmissionToEachOriginalBeam) {
     const core::StarfieldSpatialIndex catalogue(std::vector<core::StarEntry>{});
     std::array<PointDetectorFootprint, 16> footprints;
     for (unsigned i = 0; i < footprints.size(); ++i)
@@ -1041,11 +1041,15 @@ TEST(PointSourceDetector, SharedTerminalCellRequiresZeroForEveryOriginalBeam) {
     for (const auto& [catalogue_result, bound] :
          {std::pair{CatalogueResult::Unknown, 0.0}, std::pair{CatalogueResult::Unknown, 1e-12},
           std::pair{CatalogueResult::Empty, 1e-12},
-          std::pair{CatalogueResult::InadmissibleImage, 0.0}}) {
+          std::pair{CatalogueResult::InadmissibleImage, 0.0},
+          std::pair{CatalogueResult::InadmissibleImage, 1e-12},
+          std::pair{CatalogueResult::Unknown, policy.absolute_rgb_error * .75},
+          std::pair{CatalogueResult::Unknown, -1e-12}}) {
         const bool catalogue_proves_empty = catalogue_result == CatalogueResult::Empty;
         std::set<DetectorCoordinate> checked;
         std::size_t visits = 0;
         std::size_t terminal_queries = 0;
+        std::size_t positive_cells = 0;
         const PointDetectorCandidateQuery unproved = [&](const PointDetectorCell& cell,
                                                          std::size_t& remaining,
                                                          PointDetectorQueryMode mode,
@@ -1072,27 +1076,39 @@ TEST(PointSourceDetector, SharedTerminalCellRequiresZeroForEveryOriginalBeam) {
             checked.insert(beam.centre);
             ++visits;
             --remaining;
-            return std::array{beam.centre == DetectorCoordinate{3, 3} ? bound : 0.0, 0.0, 0.0};
+            if (beam.centre != DetectorCoordinate{3, 3}) return std::array{0.0, 0.0, 0.0};
+            ++positive_cells;
+            return std::array{bound, bound * .25, 0.0};
         };
         const auto result =
             EvaluatePointDetectorGroup(catalogue, 1, footprints, sample, {}, policy,
                                        BulkSampler(sample), {}, {}, rgb_bound, unproved);
         EXPECT_GT(terminal_queries, 0U);
         EXPECT_EQ(checked.size(), catalogue_proves_empty ? 0 : footprints.size());
-        if (catalogue_proves_empty || bound == 0) {
+        const double expected = catalogue_proves_empty ? 0.0 : positive_cells * bound;
+        if (expected >= 0.0 && expected < policy.absolute_rgb_error) {
             ASSERT_TRUE(result) << static_cast<int>(result.error().reason);
             EXPECT_EQ(result->statistics.candidate_visits, visits);
             EXPECT_EQ(result->samples.size(), footprints.size());
-            for (const auto& beam : result->samples) {
+            for (std::size_t i = 0; i + 1 < result->samples.size(); ++i) {
+                const auto& beam = result->samples[i];
                 EXPECT_EQ(beam.rgb, (std::array<double, 3>{}));
                 EXPECT_EQ(beam.estimated_error, (std::array<double, 3>{}));
             }
+            const auto& last = result->samples.back();
+            EXPECT_EQ(last.rgb, (std::array<double, 3>{}));
+            EXPECT_GE(last.estimated_error[0], expected);
+            EXPECT_LE(last.estimated_error[0], expected * (1.0 + 1e-12));
+            EXPECT_GE(last.estimated_error[1], expected * .25);
+            EXPECT_LE(last.estimated_error[1], expected * .25 * (1.0 + 1e-12));
+            EXPECT_EQ(last.estimated_error[2], 0.0);
         } else {
             ASSERT_FALSE(result);
             EXPECT_EQ(result.error().reason, PointDetectorFailure::WorkLimit);
-            EXPECT_EQ(result.error().work_limit, PointDetectorWorkLimit::RetryAllowance);
             EXPECT_EQ(result.error().statistics.candidate_visits, visits);
-            EXPECT_EQ(result.error().statistics.probes, policy.maximum_probes);
+            if (bound >= 0.0) {
+                EXPECT_GT(positive_cells, 1U);
+            }
         }
     }
 }
