@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <new>
 #include <numbers>
 #include <numeric>
@@ -1668,7 +1669,11 @@ class Detector {
         return estimates;
     }
 
-    Estimate Refine(const Cell& cell, const Estimate& coarse) {
+    using ChildEstimates = std::array<Estimate, 4>;
+
+    Estimate Refine(const Cell& cell, const Estimate& coarse,
+                    std::unique_ptr<ChildEstimates> measured_children = {}) {
+        CheckCancellation();
         if (coarse.certified_dark || !cell.IntersectsSupport()) return coarse;
         if (AcceptCertifiedCell(cell, coarse)) return coarse;
         const bool terminal = cell.depth >= policy_.maximum_depth;
@@ -1703,9 +1708,12 @@ class Detector {
         }
         if (terminal) Fail(PointDetectorFailure::Unresolved);
         const auto children = cell.Children();
-        auto estimates = MeasureChildren(children, coarse);
+        auto estimates =
+            measured_children ? std::move(*measured_children) : MeasureChildren(children, coarse);
+        measured_children.reset();
         auto fine = Sum(estimates);
         if (fine.certified_dark) return fine;
+        std::array<std::unique_ptr<ChildEstimates>, 4> measured_grandchildren;
         if (cell.depth >= policy_.minimum_depth &&
             ((!coarse.has_hidden_probe && !fine.has_hidden_probe) ||
              cell.depth >= minimum_invisible_depth_) &&
@@ -1716,8 +1724,9 @@ class Detector {
                     validation[i] = estimates[i];
                     continue;
                 }
-                const auto grandchildren = children[i].Children();
-                validation[i] = Sum(MeasureChildren(grandchildren, estimates[i]));
+                measured_grandchildren[i] = std::make_unique<ChildEstimates>(
+                    MeasureChildren(children[i].Children(), estimates[i]));
+                validation[i] = Sum(*measured_grandchildren[i]);
             }
             auto checked = Sum(validation);
             if ((!checked.has_hidden_probe || cell.depth >= minimum_invisible_depth_) &&
@@ -1725,8 +1734,12 @@ class Detector {
                 return checked;
         }
         const auto grouped = BoundSiblingCells(children, estimates);
+        // Failed convergence changes the subdivision decision, not the
+        // rectangles or inputs already measured for its validation.
         for (unsigned i = 0; i < children.size(); ++i)
-            if (!(grouped & (1U << i))) estimates[i] = Refine(children[i], estimates[i]);
+            if (!(grouped & (1U << i)))
+                estimates[i] =
+                    Refine(children[i], estimates[i], std::move(measured_grandchildren[i]));
         return Sum(estimates);
     }
 
