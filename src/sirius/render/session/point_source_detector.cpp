@@ -287,7 +287,7 @@ struct ContainingCandidates {
 using DetectorCandidateQuery = std::function<std::optional<PointDetectorCandidates>(
     const PointDetectorCell&, std::size_t&, PointDetectorQueryMode, const ContainingCandidates&)>;
 using TerminalProof = std::function<std::optional<CertifiedImages>(
-    const Coordinate&, const Coordinate&, std::size_t&, const ContainingCandidates&)>;
+    const Coordinate&, const Coordinate&, std::size_t&, const ContainingCandidates&, bool)>;
 
 bool FilmContains(const PointDetectorCell& outer, const PointDetectorCell& inner) {
     return outer.lower[0] <= inner.lower[0] && inner.upper[0] <= outer.upper[0] &&
@@ -1261,9 +1261,11 @@ class Detector {
     }
 
     std::optional<Estimate> TryTerminalProof(const Cell& cell,
-                                             const ContainingCandidates& containing) {
+                                             const ContainingCandidates& containing,
+                                             bool root_already_screened = false) {
         const auto proof = QueryCatalogueBound([&](std::size_t& remaining) {
-            return (*terminal_proof_)(cell.lower, cell.upper, remaining, containing);
+            return (*terminal_proof_)(cell.lower, cell.upper, remaining, containing,
+                                      root_already_screened);
         });
         if (proof) {
             Estimate result;
@@ -1315,20 +1317,27 @@ class Detector {
         // rectangle before the shared detector traces its full stencil.
         const bool tighten = terminal_proof_ && cell.depth + 2 == policy_.maximum_depth;
         const bool may_subdivide = terminal_proof_ && cell.depth + 3 == policy_.maximum_depth;
+        const bool terminal_discovery = terminal_proof_ && cell.depth + 1 == policy_.maximum_depth;
         auto mode = PointDetectorQueryMode::Discovery;
         if (tighten) mode = PointDetectorQueryMode::TightDiscovery;
         if (may_subdivide) mode = PointDetectorQueryMode::RefiningDiscovery;
-        const auto certified_sources =
+        if (terminal_discovery) mode = PointDetectorQueryMode::TerminalDiscovery;
+        auto certified_sources =
             candidate_query_ ? QueryCatalogueBound([&](std::size_t& remaining) {
                 return (*candidate_query_)({cell.lower, cell.upper}, remaining, mode, containing);
             })
                              : std::nullopt;
         if (certified_sources && certified_sources->count > certified_sources->indices.size())
             Fail(PointDetectorFailure::InvalidInput);
+        bool root_already_screened = false;
         if (certified_sources && certified_sources->subdivide) {
-            if (!may_subdivide) Fail(PointDetectorFailure::InvalidInput);
-            result.regular = false;
-            return result;
+            if (may_subdivide) {
+                result.regular = false;
+                return result;
+            }
+            if (!terminal_discovery) Fail(PointDetectorFailure::InvalidInput);
+            root_already_screened = true;
+            certified_sources.reset();
         }
         if (certified_sources && certified_sources->count == 0) {
             result.certified_dark = true;
@@ -1368,7 +1377,8 @@ class Detector {
         // At the final two levels a conclusive proof can avoid both the
         // physical stencil and further subdivision.
         if (terminal_proof_ && cell.depth + 1 >= policy_.maximum_depth) {
-            if (auto proof = TryTerminalProof(cell, result.containing_sources))
+            if (auto proof =
+                    TryTerminalProof(cell, result.containing_sources, root_already_screened))
                 return std::move(*proof);
             result.terminal_proof_attempted = true;
         }
@@ -1944,10 +1954,9 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
             };
         TerminalProof terminal_proof;
         if (!sector_work.empty() && grouped_cell_bound && finite_tail::RoundingEnvironment())
-            terminal_proof =
-                [&](const Coordinate& box_lower, const Coordinate& box_upper,
-                    std::size_t& remaining,
-                    const ContainingCandidates& containing) -> std::optional<CertifiedImages> {
+            terminal_proof = [&](const Coordinate& box_lower, const Coordinate& box_upper,
+                                 std::size_t& remaining, const ContainingCandidates& containing,
+                                 bool root_already_screened) -> std::optional<CertifiedImages> {
                 const auto film = EncloseFilmCell(discovery_chart, {box_lower, box_upper});
                 if (!film) return {};
                 // The artificial Gaussian can see a root with no contribution
@@ -1973,8 +1982,10 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                     if (queries_remaining == 0) return false;
                     --queries_remaining;
                     const auto sources =
-                        candidate_query({child.lower, child.upper}, remaining,
-                                        PointDetectorQueryMode::Terminal, containing_sources);
+                        root_already_screened && child.depth == 0
+                            ? std::nullopt
+                            : candidate_query({child.lower, child.upper}, remaining,
+                                              PointDetectorQueryMode::Terminal, containing_sources);
                     if (sources && sources->subdivide) return false;
                     if (sources && sources->count == 0) return true;
                     if (!sources || !sources->regular_roots) {

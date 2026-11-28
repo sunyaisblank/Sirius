@@ -1478,13 +1478,15 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidatesOnce(
     const bool terminal = mode == PointDetectorQueryMode::Terminal;
     const FilmVector bounds{Range(cell.lower[0], cell.upper[0]),
                             Range(cell.lower[1], cell.upper[1])};
+    constexpr double maximum_conditioned_width = 0x1p-12;
+    const bool fits_conditioned = cell.upper[0] - cell.lower[0] <= maximum_conditioned_width &&
+                                  cell.upper[1] - cell.lower[1] <= maximum_conditioned_width;
+    const bool tight_map = terminal || remaining < kTightMapVisitThreshold;
     const auto prove_conditioned = [&]() -> std::optional<PointDetectorCandidates> {
         // Reserve this more expensive enclosure for small unresolved
         // terminal cells. The regular queries and image ownership proof
         // remain the primary path.
-        constexpr double maximum_width = 0x1p-12;
-        if (!terminal || remaining == 0 || cell.upper[0] - cell.lower[0] > maximum_width ||
-            cell.upper[1] - cell.lower[1] > maximum_width || (cancelled && cancelled()))
+        if (!terminal || remaining == 0 || !fits_conditioned || (cancelled && cancelled()))
             return {};
         const auto* angular = catalogue.Get(cancelled);
         const auto screen =
@@ -1539,10 +1541,9 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidatesOnce(
     };
     // Use tighter discovery enclosures once the visit ledger is low.
     // They can avoid broader nearest-source searches late in a tile.
-    const auto sky = EncloseAffineFilmMap(mass, spin, *state, cancelled,
-                                          (terminal || remaining < kTightMapVisitThreshold)
-                                              ? FilmMapMode::CoverAdjacentQuarter
-                                              : FilmMapMode::Fast);
+    const auto sky =
+        EncloseAffineFilmMap(mass, spin, *state, cancelled,
+                             tight_map ? FilmMapMode::CoverAdjacentQuarter : FilmMapMode::Fast);
     if (!sky) {
         if (!terminal || (cancelled && cancelled())) return {};
         // A closed film box can cross a polar turn. The regular chart
@@ -1575,12 +1576,16 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidatesOnce(
         --remaining;
         return true;
     };
+    bool list_overflow = false;
     const auto offer = [&](std::uint32_t index, const AngularCatalogue::Direction& direction) {
         if (disjoint(latitude, Abs(direction.signed_latitude))) return true;
         const auto source =
             SourceFilmSupport(projection, azimuth, direction.signed_latitude, direction.azimuth);
         if (!source) return true;
-        if (candidates.count == candidates.indices.size()) return false;
+        if (candidates.count == candidates.indices.size()) {
+            list_overflow = true;
+            return false;
+        }
         IncludeFilm(support, *source);
         proofs[candidates.count] = {index, direction, *source};
         candidates.indices[candidates.count++] = index;
@@ -1648,7 +1653,14 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidatesOnce(
         return PointDetectorCandidates{.subdivide = true};
     if (indexed_count && *indexed_count == 0) return candidates;
     if (containing_sources.empty() || indexed_count) {
-        if (!search(north) || (sky->crosses_quarter && !search(!north))) return prove_conditioned();
+        if (!search(north) || (sky->crosses_quarter && !search(!north))) {
+            // The terminal query would use the same window and cannot
+            // apply a conditioned proof to this wide a rectangle.
+            if (mode == PointDetectorQueryMode::TerminalDiscovery && tight_map &&
+                !fits_conditioned && list_overflow)
+                return PointDetectorCandidates{.subdivide = true};
+            return prove_conditioned();
+        }
     } else {
         for (const auto index : containing_sources) {
             if (!debit()) return {};

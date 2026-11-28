@@ -142,10 +142,18 @@ struct PointDetectorCandidates {
 
 // Return every possible source in the continuous film rectangle, including
 // a complete empty set. TightDiscovery prefers the tight catalogue map with
-// fallback to a distinct discovery map. RefiningDiscovery also permits a
-// subdivision request. Each examined entry is debited immediately.
+// fallback to a distinct discovery map. RefiningDiscovery may request film
+// subdivision. TerminalDiscovery may request that a terminal cover start
+// with the children of an already screened rectangle. Each examined entry
+// is debited immediately.
 // A nonempty input list is a complete superset from a containing film region.
-enum class PointDetectorQueryMode { Discovery, Terminal, RefiningDiscovery, TightDiscovery };
+enum class PointDetectorQueryMode {
+    Discovery,
+    Terminal,
+    RefiningDiscovery,
+    TightDiscovery,
+    TerminalDiscovery,
+};
 using PointDetectorCandidateQuery = std::function<std::optional<PointDetectorCandidates>(
     const PointDetectorCell&, std::size_t&, PointDetectorQueryMode,
     std::span<const std::uint32_t>)>;
