@@ -128,7 +128,9 @@ inline std::optional<AffineRadialFlight> EncloseAffineFlight(
             const N phi = (N(drag_linear) * u + quadratic * u2) / d;
             return std::array{time, time * phi};
         };
-        constexpr unsigned panels = 16;
+        // The fixed film point can need a tighter value to distinguish
+        // a nearby image from one lying across a cell face.
+        const unsigned panels = turn_coordinate == RadialTurnCoordinate::FixedFilmAnchor ? 32 : 16;
         for (unsigned i = 0; i < panels; ++i) {
             if (cancelled && cancelled()) return {};
             const auto panel = PhaseGaussPanel<PupilAffine>(

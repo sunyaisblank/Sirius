@@ -991,6 +991,13 @@ FilmImageProof ProveConditionedImage(core::LensType lens, const core::CameraConf
     };
     const auto anchor = at(PupilAffine(ox), PupilAffine(oy));
     if (!anchor || !anchor->latitude_conditioned_longitude) return {};
+    std::optional<std::optional<AffineFilmMap>> precise;
+    const auto precise_anchor = [&]() -> const std::optional<AffineFilmMap>& {
+        if (!precise)
+            precise.emplace(
+                at(PupilAffine(ox), PupilAffine(oy), RadialTurnCoordinate::FixedFilmAnchor));
+        return *precise;
+    };
     const Range unit(-1.0, 1.0);
     for (const double pad : {1.25, 2.0, 4.0}) {
         const double du = std::max(pad * Magnitude(u), 0x1p-28);
@@ -999,7 +1006,10 @@ FilmImageProof ProveConditionedImage(core::LensType lens, const core::CameraConf
         const auto normalized_u = dx / PupilAffine(du);
         const auto normalized_v =
             (film[1] - PupilAffine(oy) - PupilAffine(tangent_y) * normalized_u) / PupilAffine(dv);
-        if (!(Magnitude(normalized_u.Bounds()) <= 1.0 && Magnitude(normalized_v.Bounds()) <= 1.0))
+        const FilmVector support{normalized_u.Bounds(), normalized_v.Bounds()};
+        if (!std::ranges::all_of(support, [&](Range axis) {
+                return axis.Finite() && unit.lo <= axis.lo && axis.hi <= unit.hi;
+            }))
             continue;
         const auto s = PupilAffine::Coordinate(unit, true),
                    t = PupilAffine::Coordinate(unit, false);
@@ -1034,9 +1044,22 @@ FilmImageProof ProveConditionedImage(core::LensType lens, const core::CameraConf
                     centre[1] + departure[1][0] * domain[0] + departure[1][1] * domain[1]};
         };
         auto image = advance({unit, unit});
-        if (!std::ranges::all_of(
-                image, [](Range axis) { return axis.Finite() && axis.lo > -1.0 && axis.hi < 1.0; }))
+        if (!std::ranges::all_of(image, [](Range axis) {
+                return axis.Finite() && axis.lo > -1.0 && axis.hi < 1.0;
+            })) {
+            const auto& refined = precise_anchor();
+            if (!refined || !refined->latitude_conditioned_longitude) continue;
+            centre = image_centre(*refined);
+            // Any zero in the cell belongs to both the candidate support
+            // and its interval Newton image. Exclusion needs no existence
+            // proof in the surrounding strip.
+            const auto possible = advance(support);
+            if (!std::ranges::all_of(possible, &Range::Finite)) continue;
+            for (unsigned axis = 0; axis < 2; ++axis)
+                if (possible[axis].hi < support[axis].lo || support[axis].hi < possible[axis].lo)
+                    return {.empty = true};
             continue;
+        }
         // The strip covers every candidate root in the cell. Strict
         // inclusion establishes one image in the strip.
         const auto contract = [&] {
@@ -1060,10 +1083,9 @@ FilmImageProof ProveConditionedImage(core::LensType lens, const core::CameraConf
                                 [](Range axis) { return axis.hi - axis.lo > refinement_width; })) {
             // This only tightens an existing enclosure. The original
             // inclusion and film derivative still establish ownership.
-            const auto precise =
-                at(PupilAffine(ox), PupilAffine(oy), RadialTurnCoordinate::FixedFilmAnchor);
-            if (precise && precise->latitude_conditioned_longitude) {
-                centre = image_centre(*precise);
+            const auto& refined = precise_anchor();
+            if (refined && refined->latitude_conditioned_longitude) {
+                centre = image_centre(*refined);
                 if (!contract()) return {};
                 root = to_film(image);
             }
