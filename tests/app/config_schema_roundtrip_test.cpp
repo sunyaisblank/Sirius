@@ -94,6 +94,15 @@ TEST(ConfigSchema, LegacyFieldSpellingsParse) {
     EXPECT_FLOAT_EQ(*config.film.halation_strength, 0.1f);
     EXPECT_FLOAT_EQ(*config.film.vignette_strength, 0.4f);
     EXPECT_EQ(config.backend.preferred, "cpu");
+    const nlohmann::json current_backend = config.backend;
+    EXPECT_FALSE(current_backend.contains("enableDenoiser"));
+    EXPECT_FALSE(current_backend.contains("cudaDevice"));
+
+    config.backend.enable_denoiser = true;
+    config.backend.cuda_device = 1;
+    const auto restored = nlohmann::json(config.backend).get<BackendConfig>();
+    EXPECT_TRUE(restored.enable_denoiser);
+    EXPECT_EQ(restored.cuda_device, 1);
 }
 
 TEST(ConfigSchema, PartialPointCatalogueKeepsCanonicalDefaults) {

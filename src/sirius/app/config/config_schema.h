@@ -331,9 +331,11 @@ inline void from_json(const nlohmann::json& json, FilmFinishConfig& config) {
 }
 
 inline void to_json(nlohmann::json& json, const BackendConfig& config) {
-    json = {{"preferred", config.preferred},
-            {"enableDenoiser", config.enable_denoiser},
-            {"cudaDevice", config.cuda_device}};
+    json = {{"preferred", config.preferred}};
+    // Retain unsupported values through a configuration merge so
+    // validation can report them. Current defaults omit both fields.
+    if (config.enable_denoiser) json["enableDenoiser"] = true;
+    if (config.cuda_device != 0) json["cudaDevice"] = config.cuda_device;
 }
 
 inline void from_json(const nlohmann::json& json, BackendConfig& config) {
