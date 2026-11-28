@@ -56,3 +56,5 @@ Both references use 75/105-digit stability checks and frozen binary64 pairs.
 They are interpolation/projection witnesses, not full trajectory admission or
 event-root localization tests. Regenerate them explicitly with the same mpmath
 interpreter used above; normal builds consume the checked-in headers.
+Pass `--json-output <path>` to the dense or Dopri generator to inspect the
+full-precision reference report.

@@ -332,7 +332,8 @@ def render_header(cases, connected):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--generate", action="store_true", required=True)
-    parser.parse_args()
+    parser.add_argument("--json-output", type=Path, help="Write the full reference report here")
+    options = parser.parse_args()
     cases = fixtures()
     connected = kerr_connection()
     record = {"scope": "Finite represented-input quartic arithmetic and one independent Kerr connection; no event locator, trajectory or truncation certification.",
@@ -341,7 +342,8 @@ def main():
               "case_count": len(cases), "kinds": dict(Counter(row["kind"] for row in cases)),
               "coefficient_sum_exact": "0", "enclosure_padding": "1e-28*(1+abs(reference.high))",
               "accuracy_bound": "1e-10*(1+abs(reference.high))", "cases": cases, "connection": connected}
-    (FOLDER / "dopri_reference.json").write_text(json.dumps(record, indent=2) + "\n")
+    if options.json_output:
+        options.json_output.write_text(json.dumps(record, indent=2) + "\n")
     (FOLDER / "dopri_reference.h").write_text(render_header(cases, connected))
     print(json.dumps({"cases": len(cases), "rational_values": 200 * len(cases),
                       "connection_values": len(connected["reference"]), "precision": [75, 105]}))

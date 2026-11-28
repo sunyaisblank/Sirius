@@ -85,6 +85,8 @@ not claim equality with an unobserved historical production compiler context.
 `reference_cases.json` freezes independent 100/180-digit reference calculations
 and their observed precision gaps. Run `reference.py --freeze-cases` explicitly
 to regenerate these witnesses; ordinary builds never regenerate the oracle.
+To inspect the full camera witness report, pass `--json-output <path>` to
+`ray_reference.py`.
 The host test includes conversion rounding when comparing the retained error
 radius with a finite reference and separately requires relative error below
 `1e-11` for each scientific group. A wide radius cannot excuse inaccurate values.

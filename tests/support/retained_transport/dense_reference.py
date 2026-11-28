@@ -1,6 +1,7 @@
 """Independent cubic-basis/coordinate-variation dense-segment witnesses."""
 import sys
 sys.dont_write_bytecode = True
+import argparse
 import importlib.util
 import json
 from pathlib import Path
@@ -48,6 +49,9 @@ def sample(row):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--json-output', type=Path, help='Write the full reference report here')
+    options = parser.parse_args()
     mp.mp.dps=105
     originals=json.loads((folder/'reference_cases.json').read_text())['cases']
     cases=[]
@@ -90,7 +94,8 @@ def main():
                               'input':[word for v in row for word in transport.pair(v)],
                               'reference':[str(v) for v in samples[1]], 'precision_gap':[str(v) for v in gaps]})
                 print(cases[-1]['name'],'gap',max(gaps),flush=True)
-    (folder/'dense_reference.json').write_text(json.dumps({'precision':[75,105],'cases':cases},indent=2)+'\n')
+    if options.json_output:
+        options.json_output.write_text(json.dumps({'precision': [75, 105], 'cases': cases}, indent=2) + '\n')
     lines=['// Independent cubic Hermite and coordinate arrival derivatives.', '// clang-format off',
            '#pragma once','#include <array>','#include <cstdint>','namespace sirius::test::retained_dense {',
            'struct Wide {double high,low;};',

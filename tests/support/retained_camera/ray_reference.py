@@ -1,6 +1,7 @@
 """Freeze physical lens seeds for the independent complete-camera witnesses."""
 import sys
 sys.dont_write_bytecode = True
+import argparse
 import importlib.util
 import json
 from pathlib import Path
@@ -33,6 +34,9 @@ def seed(row):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--json-output', type=Path, help='Write the full reference report here')
+    options = parser.parse_args()
     originals=json.loads((folder/'reference_cases.json').read_text())['cases']
     continuous=json.loads((folder/'continuous_reference.json').read_text())['cases']
     cases=[]
@@ -49,7 +53,8 @@ def main():
         assert reference is not None and gaps is not None
         cases.append({'name':original['name'],'input':packet,'reference':reference,'reference_gap':gaps})
         print(original['name'],flush=True)
-    (folder/'ray_reference.json').write_text(json.dumps({'precision':[100,180],'cases':cases},indent=2)+'\n')
+    if options.json_output:
+        options.json_output.write_text(json.dumps({'precision': [100, 180], 'cases': cases}, indent=2) + '\n')
     lines=['// Independent physical lens seeds and full camera witnesses. See ray_reference.py.',
            '// clang-format off','#pragma once','#include <array>','#include <cstdint>',
            'namespace sirius::test::retained_ray_camera {',
