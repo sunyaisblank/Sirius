@@ -80,12 +80,19 @@ inline std::optional<FiniteRadialPhase> EvaluateFiniteRadialPhase(double mass, d
             LogBounds(highest + sqrt(span + gap)) - Range(.5) * LogBounds(roots->gap_over_s);
         time = time + Range(2.0) * leading * log_edge;
         if (!highest.Finite() || !time.Finite()) return {};
-        // The singular part was integrated exactly. Since q²/sqrt(q²+gap)
-        // <= q, the remaining contribution below cut is enclosed by cut².
+        // Bound the weight integral of 2 q²/sqrt(q²+gap) below cut.
+        // Replacing the denominator by its extrema gives bounds from the
+        // integral of 2 q². The zero-gap integral gives another upper bound.
         constexpr double cut = 0x1p-7;
-        const auto near = divided(Range(0.0, cut * cut));
-        time = time + Range(0.0, cut * cut) * near[0];
-        azimuth = azimuth + Range(0.0, cut * cut) * near[1];
+        const Range cut2(cut * cut);
+        const auto cubic = Range(2.0) * Range(cut) * cut2 / Range(3.0);
+        const auto lower = cubic / sqrt(cut2 + Range(gap.hi));
+        const auto upper = gap.lo > 0.0 ? cubic / sqrt(Range(gap.lo)) : cut2;
+        const Range weight(lower.lo, std::min(upper.hi, cut2.hi));
+        const auto near_weight = weight.Finite() ? weight : Range(0.0, cut2.hi);
+        const auto near = divided(Range(0.0, cut2.hi));
+        time = time + near_weight * near[0];
+        azimuth = azimuth + near_weight * near[1];
         if (highest.lo < cut) return {};
         double left = cut;
         while (left < highest.lo) {
