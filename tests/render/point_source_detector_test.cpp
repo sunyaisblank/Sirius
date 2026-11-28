@@ -1037,7 +1037,8 @@ TEST(PointSourceDetector, SharedTerminalCellRequiresZeroForEveryOriginalBeam) {
     PointDetectorPolicy policy;
     policy.minimum_depth = policy.maximum_depth = 2;
     policy.maximum_probes = kPointDetectorProbeBatchSize;
-    for (const double bound : {0.0, 1e-12}) {
+    for (const auto& [catalogue_proves_empty, bound] :
+         {std::pair{false, 0.0}, std::pair{false, 1e-12}, std::pair{true, 1e-12}}) {
         std::set<DetectorCoordinate> checked;
         std::size_t visits = 0;
         std::size_t terminal_queries = 0;
@@ -1048,6 +1049,7 @@ TEST(PointSourceDetector, SharedTerminalCellRequiresZeroForEveryOriginalBeam) {
                     ++terminal_queries;
                     ++visits;
                     --remaining;
+                    if (catalogue_proves_empty) return std::optional{PointDetectorCandidates{}};
                 }
                 return std::optional<PointDetectorCandidates>{};
             };
@@ -1062,9 +1064,9 @@ TEST(PointSourceDetector, SharedTerminalCellRequiresZeroForEveryOriginalBeam) {
         const auto result =
             EvaluatePointDetectorGroup(catalogue, 1, footprints, sample, {}, policy,
                                        BulkSampler(sample), {}, {}, rgb_bound, unproved);
-        EXPECT_EQ(checked.size(), footprints.size());
-        if (bound == 0) {
-            EXPECT_EQ(terminal_queries, 0U);
+        EXPECT_GT(terminal_queries, 0U);
+        EXPECT_EQ(checked.size(), catalogue_proves_empty ? 0 : footprints.size());
+        if (catalogue_proves_empty || bound == 0) {
             ASSERT_TRUE(result) << static_cast<int>(result.error().reason);
             EXPECT_EQ(result->statistics.candidate_visits, visits);
             EXPECT_EQ(result->samples.size(), footprints.size());
@@ -1073,7 +1075,6 @@ TEST(PointSourceDetector, SharedTerminalCellRequiresZeroForEveryOriginalBeam) {
                 EXPECT_EQ(beam.estimated_error, (std::array<double, 3>{}));
             }
         } else {
-            EXPECT_GT(terminal_queries, 0U);
             ASSERT_FALSE(result);
             EXPECT_EQ(result.error().reason, PointDetectorFailure::WorkLimit);
             EXPECT_EQ(result.error().work_limit, PointDetectorWorkLimit::RetryAllowance);

@@ -1962,15 +1962,18 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                 // The artificial Gaussian can see a root with no contribution
                 // to any original beam. Only a zero bound for every original
                 // beam can discard it without adding per-beam RGB error.
-                const bool all_zero = std::ranges::all_of(footprints, [&](const auto& footprint) {
-                    const auto original = EncloseDetectorRoot(footprint, *film);
-                    if (!original) return false;
-                    const auto bound =
-                        grouped_cell_bound(footprint, std::span(&*original, 1), remaining);
-                    return bound && *bound == Rgb{};
-                });
-                if (all_zero) return CertifiedImages{};
-                if (!candidate_query) return {};
+                const auto prove_zero = [&]() -> std::optional<CertifiedImages> {
+                    const bool all_zero =
+                        std::ranges::all_of(footprints, [&](const auto& footprint) {
+                            const auto original = EncloseDetectorRoot(footprint, *film);
+                            if (!original) return false;
+                            const auto bound =
+                                grouped_cell_bound(footprint, std::span(&*original, 1), remaining);
+                            return bound && *bound == Rgb{};
+                        });
+                    return all_zero ? std::optional{CertifiedImages{}} : std::nullopt;
+                };
+                if (!candidate_query) return prove_zero();
                 // A bounded binary cover refines only the inconclusive boxes.
                 // Complete image lists here need no deeper physical stencil.
                 constexpr unsigned maximum_proof_depth = 8;
@@ -2019,10 +2022,12 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                     }
                     return true;
                 };
-                if (!collect(collect, {film->lower, film->upper, 0},
-                             ContainedSources(discovery_chart, *film, containing)))
-                    return {};
-                return complete;
+                // A film certificate covers every footprint at once. Spend
+                // per-beam RGB work only when the catalogue cover declines.
+                if (collect(collect, {film->lower, film->upper, 0},
+                            ContainedSources(discovery_chart, *film, containing)))
+                    return complete;
+                return prove_zero();
             };
         const auto support =
             candidate_query ? EncloseOriginalSupport(footprints, centre, scale, policy.root_error)
