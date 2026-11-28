@@ -39,6 +39,8 @@ struct WindingTail {
     int tail_exponent;
 };
 
+inline constexpr unsigned kMaximumWindingTailSearch = 1024;
+
 inline Range IntegerPower(Range factor, unsigned exponent) {
     Range result(1.0);
     while (exponent != 0) {
@@ -155,7 +157,7 @@ inline std::optional<WindingTail> EncloseWindingTail(
         Range(-2.0) * radial.leading_factor * LogPoint(scale.hi) + radial.time_remainder.value;
     unsigned first = std::max(8U, first_requested);
     Range error{};
-    for (; first <= 1024; ++first) {
+    for (; first <= kMaximumWindingTailSearch; ++first) {
         const Range m(first);
         // For any m >= first, (B*m+C)(D*m+E) base^m decreases.
         // Each factor grows by at most (m+1)/m.
@@ -168,7 +170,7 @@ inline std::optional<WindingTail> EncloseWindingTail(
         // proves monotonicity and the inverse bound accounts for its size.
         if ((half_azimuth.derivative[0] - error / m).lo > 0.0) break;
     }
-    if (first > 1024) return {};
+    if (first > kMaximumWindingTailSearch) return {};
     const Range slope_lower = half_azimuth.derivative[0] - error / Range(first);
     const Range slope_upper = half_azimuth.derivative[0] + error / Range(first);
 

@@ -126,6 +126,20 @@ TEST(PointSourceDetector, HighWindingKerrLongitudeSlopeStaysNegative) {
     ASSERT_TRUE(branch);
     EXPECT_GT(branch->conditioned_radial_slope.lo, 0.0);
 
+    const Range finite_scale = detector::ExpBounds(branch_log);
+    const Range finite_enclosure(0.0, finite_scale.hi);
+    const auto finite_phase = detector::EncloseRegularizedRadialPhase(
+        1.0, .9, branch_radius, finite_enclosure, inverse_start, 128);
+    const auto finite_polar =
+        detector::MakeFinitePolarShape(1.0, .9, branch_radius, finite_enclosure);
+    ASSERT_TRUE(finite_phase);
+    ASSERT_TRUE(finite_polar);
+    const auto cutoff = detector::FiniteWindingCutoff(finite_scale, *finite_phase, *finite_polar);
+    ASSERT_TRUE(cutoff);
+    EXPECT_GT(*cutoff, 8U);
+    EXPECT_LE(*cutoff, 11U);
+    EXPECT_FALSE(detector::FiniteWindingCutoff(finite_enclosure, *finite_phase, *finite_polar));
+
     const auto radial = detector::EncloseRegularizedRadialPhase(1.0, .9, turning_radius,
                                                                 turning_scale, inverse_start, 128);
     ASSERT_TRUE(radial);

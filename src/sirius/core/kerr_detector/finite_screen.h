@@ -54,6 +54,22 @@ struct FinitePolarShape {
     Range omega2, modulation, amplitude2, angular;
 };
 
+inline std::optional<unsigned> FiniteWindingCutoff(Range escaping_scale,
+                                                   const RegularizedRadialPhase& radial,
+                                                   const FinitePolarShape& polar) {
+    if (!escaping_scale.Finite() || !(escaping_scale.lo > 0.0 && escaping_scale.hi < 1.0) ||
+        !(radial.leading_factor.lo > 0.0))
+        return {};
+    // A positive lower separation caps the radial time. Each completed
+    // polar half-libration consumes at least the lower period bound.
+    const Range latest = Range(-2.0) * radial.leading_factor * LogPoint(escaping_scale.lo) +
+                         radial.time_remainder.value;
+    const Range half_period = kPiBounds / sqrt(polar.omega2 + polar.modulation * Range(0.0, 1.0));
+    const Range last = latest / half_period;
+    if (!last.Finite() || !(last.hi >= 0.0 && last.hi < kMaximumWindingTailSearch)) return {};
+    return static_cast<unsigned>(last.hi) + 1;
+}
+
 inline std::optional<FinitePolarShape> MakeFinitePolarShape(double mass, double spin, Range u,
                                                             Range scale) {
     const auto constants = InvertStationaryScalars(

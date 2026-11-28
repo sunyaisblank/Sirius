@@ -1872,20 +1872,12 @@ std::optional<std::array<double, 3>> BoundKerrDetectorCells(
     if (!phase || !shape) return {};
     const Range amplitude = sqrt(shape->amplitude2);
 
-    // Each complete polar half-libration consumes at least the lower
-    // period bound, even when a source can lie on a turning latitude.
     constexpr unsigned first_tail_winding = 8;
     Range finite_scale;
     std::optional<unsigned> finite_cutoff;
     if (maximum_potential < 0.0) {
         finite_scale = Range(sqrt(Range(-maximum_potential)).lo, scale.hi);
-        const Range maximum_time = Range(-2.0) * phase->leading_factor * LogPoint(finite_scale.lo) +
-                                   phase->time_remainder.value;
-        const Range half_period =
-            kPiBounds / sqrt(shape->omega2 + shape->modulation * Range(0.0, 1.0));
-        const double maximum_winding = (maximum_time / half_period).hi;
-        if (maximum_winding >= 0.0 && maximum_winding < first_tail_winding)
-            finite_cutoff = static_cast<unsigned>(maximum_winding) + 1;
+        finite_cutoff = FiniteWindingCutoff(finite_scale, *phase, *shape);
     }
     const auto* angular = catalogue.Get(cancelled);
     if (!angular) return {};
