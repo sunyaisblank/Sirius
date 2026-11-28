@@ -48,10 +48,11 @@ CTest writes a transcript and a JUnit result for the build gate.
 
 Use `sirius --json info readiness` for machine-readable health checks and
 `sirius --json render …` for the render result. Runtime render diagnostics use
-standard error. Retained Vulkan reports changing progress at 30-second
-intervals and reports once while its counters stay unchanged. `--verbose`
-emits each sample with per-stage numerical and dispatch counters.
-The interactive progress bar is drawn only on a terminal.
+standard error. The render session reports its terminal state once. Retained
+Vulkan reports changing progress at 30-second intervals and reports once
+while its counters stay unchanged. `--verbose` adds state transitions and
+per-stage numerical and dispatch counters. The interactive progress bar is
+drawn only on a terminal.
 
 Pull requests run the three platform compile and authority checks. An explicit
 CI dispatch can produce native build records and can opt into runtime and

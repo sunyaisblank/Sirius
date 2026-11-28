@@ -467,9 +467,12 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
 void RenderSession::SetupActions() {
     fsm_.SetEntryAction([this](SessionState state) { OnEnterState(state); });
 
-    fsm_.SetTransitionAction([](SessionState from, SessionEvent event, SessionState to) {
-        std::clog << "[Session] " << StateName(from) << " --" << EventName(event) << "--> "
-                  << StateName(to) << std::endl;
+    fsm_.SetTransitionAction([this](SessionState from, SessionEvent event, SessionState to) {
+        if (config_.verbose_diagnostics) {
+            const auto component = external_step_executor_ ? "[Vulkan worker] " : "[Session] ";
+            std::clog << component << StateName(from) << " --" << EventName(event) << "--> "
+                      << StateName(to) << std::endl;
+        }
     });
 }
 
@@ -847,7 +850,6 @@ void RenderSession::ScheduleNextTile() {
         error_message_ = "Metric '" +
                          std::string(core::MetricInfoFor(config_.metric_id).canonical_name) +
                          "' is not supported on the CPU backend (GPU/Vulkan required)";
-        std::cerr << "[Session] " << error_message_ << std::endl;
         fsm_.Process(SessionEvent::Error);
         return;
     }
@@ -971,7 +973,6 @@ void RenderSession::RenderVulkanPath() {
             return;
         }
         error_message_ = stats.error().Description();
-        std::cerr << "[Session] Vulkan render declined: " << error_message_ << std::endl;
         fsm_.Process(SessionEvent::Error);
         return;
     }
@@ -992,7 +993,6 @@ void RenderSession::RenderVulkanPath() {
     fsm_.Process(SessionEvent::AllTilesComplete);
 #else
     error_message_ = "Vulkan backend not compiled in (build without Vulkan development files)";
-    std::cerr << "[Session] " << error_message_ << std::endl;
     fsm_.Process(SessionEvent::Error);
 #endif
 }
@@ -1029,8 +1029,6 @@ bool RenderSession::LoadStarfieldTexture(const std::string& path) {
 // Output writing.
 // =============================================================================
 base::Expected<void> RenderSession::WriteOutput() {
-    std::clog << "\n[Session] Writing output..." << std::endl;
-
     const int width = config_.width;
     const int height = config_.height;
 
@@ -1118,7 +1116,11 @@ base::Expected<void> RenderSession::WriteOutput() {
 // Session end.
 // =============================================================================
 void RenderSession::OnSessionEnd(SessionState state) {
-    std::clog << "\n[Session] Finished with state: " << StateName(state) << std::endl;
+    if (!external_step_executor_) {
+        std::clog << "\n[Session] Finished with state: " << StateName(state) << std::endl;
+    } else if (config_.verbose_diagnostics) {
+        std::clog << "[Vulkan worker] Finished with state: " << StateName(state) << std::endl;
+    }
 
     std::string message;
     switch (state) {
@@ -1127,7 +1129,6 @@ void RenderSession::OnSessionEnd(SessionState state) {
             break;
         case SessionState::Failed:
             message = error_message_;
-            std::cerr << "[Session] " << message << std::endl;
             break;
         case SessionState::Cancelled:
             message = "Render cancelled by user";
@@ -1148,7 +1149,11 @@ void RenderSession::OnSessionEnd(SessionState state) {
         } catch (...) {
             std::cerr << "[Session] completion callback threw; terminal state retained"
                       << std::endl;
+            callback = {};
         }
+    }
+    if (!callback && state == SessionState::Failed && !external_step_executor_) {
+        std::cerr << "[Session] " << message << std::endl;
     }
 
     stop_workers_ = true;
@@ -1172,8 +1177,6 @@ void RenderSession::RenderTilesParallel() {
     worker_threads_.clear();
     worker_threads_.reserve(num_threads_);
 
-    std::clog << "[Session] Starting " << num_threads_ << " worker threads..." << std::endl;
-
     for (int i = 0; i < num_threads_; ++i) {
         worker_threads_.emplace_back(&RenderSession::WorkerThread, this, i);
     }
@@ -1184,8 +1187,6 @@ void RenderSession::RenderTilesParallel() {
         }
     }
     worker_threads_.clear();
-
-    std::clog << "\n[Session] All worker threads completed" << std::endl;
 
     if (progress_.GetCancellationToken().IsCancelled()) {
         fsm_.Process(SessionEvent::Cancel);
