@@ -15,6 +15,8 @@
 #include <mutex>
 #include <new>
 #include <string_view>
+#include <system_error>
+#include <thread>
 #include <utility>
 
 #if defined(__linux__)
@@ -578,9 +580,7 @@ VulkanDevice::~VulkanDevice() {
         vkDestroyDescriptorPool(device_, descriptor_cache_pool_, nullptr);
         vkDestroyDescriptorPool(device_, descriptor_pool_, nullptr);
         for (auto& [key, pipeline] : pipelines_) {
-            vkDestroyPipeline(device_, pipeline.pipeline, nullptr);
-            vkDestroyPipelineLayout(device_, pipeline.layout, nullptr);
-            vkDestroyDescriptorSetLayout(device_, pipeline.set_layout, nullptr);
+            DestroyComputePipeline(pipeline);
         }
         for (const Kernel& kernel : kernels_) {
             vkDestroyShaderModule(device_, kernel.module, nullptr);
@@ -974,21 +974,26 @@ Expected<std::size_t> VulkanDevice::ReadBufferRowPrefixes(BufferHandle handle,
     return out.size() / row_stride * prefix_bytes;
 }
 
-Expected<VulkanDevice::Pipeline*> VulkanDevice::GetOrCreatePipeline(
-    KernelHandle kernel, std::span<const BufferHandle> buffers, bool* created) {
-    if (created != nullptr) *created = false;
+VulkanDevice::PipelineKey VulkanDevice::ComputePipelineKey(
+    KernelHandle kernel, std::span<const BufferHandle> buffers) const {
     PipelineKey key{.kernel = kernel.value, .bindings = {}};
     key.bindings.reserve(buffers.size());
     for (const BufferHandle handle : buffers) {
         key.bindings.push_back(buffers_[handle.value].usage);
     }
-    if (const auto found = pipelines_.find(key); found != pipelines_.end()) {
-        return &found->second;
-    }
+    return key;
+}
 
+void VulkanDevice::DestroyComputePipeline(Pipeline pipeline) const {
+    vkDestroyPipeline(device_, pipeline.pipeline, nullptr);
+    vkDestroyPipelineLayout(device_, pipeline.layout, nullptr);
+    vkDestroyDescriptorSetLayout(device_, pipeline.set_layout, nullptr);
+}
+
+Expected<VulkanDevice::Pipeline> VulkanDevice::CreateComputePipeline(const PipelineKey& key) const {
     std::vector<VkDescriptorSetLayoutBinding> bindings;
-    bindings.reserve(buffers.size());
-    for (std::uint32_t i = 0; i < buffers.size(); ++i) {
+    bindings.reserve(key.bindings.size());
+    for (std::uint32_t i = 0; i < key.bindings.size(); ++i) {
         bindings.push_back(VkDescriptorSetLayoutBinding{
             .binding = i,
             .descriptorType = key.bindings[i] == BufferUsage::kStorage
@@ -1031,7 +1036,7 @@ Expected<VulkanDevice::Pipeline*> VulkanDevice::GetOrCreatePipeline(
             VkPipelineShaderStageCreateInfo{
                 .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,
                 .stage = VK_SHADER_STAGE_COMPUTE_BIT,
-                .module = kernels_[kernel.value].module,
+                .module = kernels_[key.kernel].module,
                 .pName = "main",
             },
         .layout = pipeline.layout,
@@ -1044,11 +1049,101 @@ Expected<VulkanDevice::Pipeline*> VulkanDevice::GetOrCreatePipeline(
         return Fail(ErrorDomain::kKernel, "create compute pipeline", VkResultText(r));
     }
 
+    return pipeline;
+}
+
+Expected<VulkanDevice::Pipeline*> VulkanDevice::GetOrCreatePipeline(
+    KernelHandle kernel, std::span<const BufferHandle> buffers, bool* created) {
+    if (created != nullptr) *created = false;
+    auto key = ComputePipelineKey(kernel, buffers);
+    if (const auto found = pipelines_.find(key); found != pipelines_.end()) {
+        return &found->second;
+    }
+
+    auto pipeline = CreateComputePipeline(key);
+    if (!pipeline) return std::unexpected(std::move(pipeline.error()));
+    decltype(pipelines_)::iterator inserted;
+    try {
+        inserted = pipelines_.emplace(std::move(key), *pipeline).first;
+    } catch (...) {
+        DestroyComputePipeline(*pipeline);
+        throw;
+    }
+
     pipeline_cache_modified_ = pipeline_cache_ != VK_NULL_HANDLE;
 
-    auto [inserted, _] = pipelines_.emplace(std::move(key), pipeline);
     if (created != nullptr) *created = true;
     return &inserted->second;
+}
+
+std::size_t VulkanDevice::PreparePipelines(PipelinePreparation initial,
+                                           PipelinePreparation background,
+                                           std::span<const PipelinePreparation> foreground,
+                                           const std::function<bool()>& should_cancel) {
+    const auto cancelled = [&] { return should_cancel && should_cancel(); };
+    if (pending_dispatch_ || cancelled()) return 0;
+
+    std::size_t ready = 0;
+    const auto prepare = [&](PipelinePreparation item) {
+        if (!GetOrCreatePipeline(item.kernel, item.buffers, nullptr)) return false;
+        ++ready;
+        return true;
+    };
+    const auto prepare_foreground = [&] {
+        for (const auto item : foreground) {
+            if (cancelled() || !prepare(item)) break;
+        }
+    };
+
+    try {
+        if (!prepare(initial) || cancelled()) return ready;
+        auto key = ComputePipelineKey(background.kernel, background.buffers);
+        if (pipelines_.contains(key)) {
+            ++ready;
+            prepare_foreground();
+            return ready;
+        }
+
+        // Allocate the map node before compiling. The worker owns only this
+        // detached node and reads the immutable Vulkan module and layout inputs.
+        // Publish after join without allocating another node.
+        decltype(pipelines_) staging;
+        const auto slot = staging.try_emplace(std::move(key)).first;
+        const auto publish = [&] {
+            if (slot->second.pipeline == VK_NULL_HANDLE) return;
+            auto inserted = pipelines_.insert(staging.extract(slot));
+            if (!inserted.inserted) DestroyComputePipeline(inserted.node.mapped());
+            pipeline_cache_modified_ = pipeline_cache_ != VK_NULL_HANDLE;
+            ++ready;
+        };
+        try {
+            std::optional<std::jthread> worker;
+            try {
+                worker.emplace([&] {
+                    // The default Vulkan pipeline cache is internally
+                    // synchronized. This worker never touches the queue,
+                    // command pool, buffer state or owning pipeline map.
+                    try {
+                        if (auto pipeline = CreateComputePipeline(slot->first))
+                            slot->second = *pipeline;
+                    } catch (const std::bad_alloc&) {
+                        // Ordinary lazy creation remains available.
+                    }
+                });
+            } catch (const std::system_error&) {
+                return ready;
+            }
+            prepare_foreground();
+        } catch (...) {
+            publish();
+            throw;
+        }
+        publish();
+    } catch (const std::bad_alloc&) {
+        // Compilation is optional here. Successfully retained pipelines
+        // remain usable and outstanding keys follow the original lazy path.
+    }
+    return ready;
 }
 
 Expected<void> VulkanDevice::Dispatch(KernelHandle kernel, std::span<const BufferHandle> buffers,

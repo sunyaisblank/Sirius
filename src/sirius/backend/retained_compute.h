@@ -236,6 +236,10 @@ class RetainedCompute {
     // it cannot interrupt a synchronous Dispatch already in progress.
     [[nodiscard]] base::Expected<void> PrepareSoftwareRendererStages(
         PreparationStats& observation, const std::function<bool()>& should_cancel = {});
+    // Prepare the physical headless renderer's most common native pipelines.
+    // Like software setup, this runs on the caller before workers start.
+    [[nodiscard]] std::optional<std::size_t> PrepareDozenRendererPipelines(
+        const std::function<bool()>& should_cancel);
     [[nodiscard]] base::Expected<std::vector<RetainedCameraOutput>> Camera(
         std::span<const RetainedCameraInput> inputs, DispatchTiming* timing = nullptr);
     [[nodiscard]] base::Expected<std::vector<RetainedCameraOutput>> RayCamera(

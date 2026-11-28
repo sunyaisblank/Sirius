@@ -11,6 +11,7 @@
 #include <vulkan/vulkan.h>
 
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <map>
 #include <optional>
@@ -140,6 +141,18 @@ class VulkanDevice final : public ComputeDevice {
                                                 std::uint32_t groups_z,
                                                 DispatchTiming* timing = nullptr) override;
 
+    struct PipelinePreparation {
+        KernelHandle kernel;
+        std::span<const BufferHandle> buffers;
+    };
+    // Compile an initial pipeline, then overlap one pipeline with the
+    // caller's remaining preparations. Call on an idle serialized owner.
+    // An unavailable preparation remains eligible for lazy creation.
+    [[nodiscard]] std::size_t PreparePipelines(PipelinePreparation initial,
+                                               PipelinePreparation background,
+                                               std::span<const PipelinePreparation> foreground,
+                                               const std::function<bool()>& should_cancel);
+
     [[nodiscard]] bool SupportsIndependentPair() const noexcept override { return true; }
     [[nodiscard]] base::Expected<void> DispatchIndependentPair(
         const std::array<ComputeDispatch, 2>& commands,
@@ -181,6 +194,10 @@ class VulkanDevice final : public ComputeDevice {
         std::size_t count = 0;
     };
 
+    [[nodiscard]] PipelineKey ComputePipelineKey(KernelHandle kernel,
+                                                 std::span<const BufferHandle> buffers) const;
+    [[nodiscard]] base::Expected<Pipeline> CreateComputePipeline(const PipelineKey& key) const;
+    void DestroyComputePipeline(Pipeline pipeline) const;
     [[nodiscard]] base::Expected<Pipeline*> GetOrCreatePipeline(
         KernelHandle kernel, std::span<const BufferHandle> buffers, bool* created);
     [[nodiscard]] base::Expected<void> DispatchCommands(std::span<const ComputeDispatch> commands,

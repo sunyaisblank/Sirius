@@ -555,6 +555,26 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
         std::clog << "[Vulkan] software retained initialization wall: "
                   << preparation.wall_ms / 1000 << "s" << std::endl;
         if (!prepared) return std::unexpected(prepared.error());
+    } else if (!on_completed_tile && rung == PrecisionRung::Fp32) {
+        const auto started = std::chrono::steady_clock::now();
+        bool interrupted = false;
+        const auto stop = [&] {
+            interrupted = interrupted || (should_cancel && should_cancel());
+            return interrupted;
+        };
+        const auto prepared = compute->PrepareDozenRendererPipelines(stop);
+        if (prepared && *prepared != 0) {
+            std::clog << "[Vulkan] Dozen retained pipeline preparation: " << *prepared
+                      << " pipelines, "
+                      << std::chrono::duration<double, std::milli>(
+                             std::chrono::steady_clock::now() - started)
+                             .count()
+                      << " ms" << std::endl;
+        }
+        if (prepared && stop()) {
+            clean_cancellation = true;
+            return Fail(ErrorDomain::kPhysics, "prepare retained render", "render cancelled");
+        }
     }
     // Poll the owner on this thread; device workers consume only the atomic
     // result, so an ordinary stateful cancellation callback is never raced.
@@ -614,13 +634,14 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
                                       progress.camera_batches, progress.sample_batches,
                                       progress.accepted_intervals, progress.rejected_intervals};
             if (last_progress != counters || config.verbose_diagnostics) {
-                std::clog << std::format(
-                                 "[Vulkan] Retained progress: {}/{} work tiles, {} camera batches, "
-                                 "{} accepted intervals, {} rejected intervals, {} sample batches\n",
-                                 completed, tiles.GetTileCount(), progress.camera_batches,
-                                 progress.accepted_intervals, progress.rejected_intervals,
-                                 progress.sample_batches)
-                          << std::flush;
+                std::clog
+                    << std::format(
+                           "[Vulkan] Retained progress: {}/{} work tiles, {} camera batches, "
+                           "{} accepted intervals, {} rejected intervals, {} sample batches\n",
+                           completed, tiles.GetTileCount(), progress.camera_batches,
+                           progress.accepted_intervals, progress.rejected_intervals,
+                           progress.sample_batches)
+                    << std::flush;
                 last_progress = counters;
                 reported_unchanged = false;
             } else if (!reported_unchanged) {

@@ -1,5 +1,7 @@
 #include "sirius/backend/retained_compute.h"
 
+#include "sirius/backend/vulkan/vulkan_device.h"
+
 #include "retained_kernels.h"
 #include "retained_owner_kernels.h"
 #include "retained_owner_layout.h"
@@ -264,6 +266,22 @@ base::Expected<std::unique_ptr<RetainedCompute>> RetainedCompute::Create(Compute
                 .count();
     }
     return result;
+}
+
+std::optional<std::size_t> RetainedCompute::PrepareDozenRendererPipelines(
+    const std::function<bool()>& should_cancel) {
+    auto* vulkan = dynamic_cast<VulkanDevice*>(&device_);
+    if (!vulkan || device_.Info().driver_id != VK_DRIVER_ID_MESA_DOZEN ||
+        RetainedUsesPortableArithmetic(device_.Info()) || stage_seven_)
+        return std::nullopt;
+    const auto request = [](const Stage& stage) {
+        return VulkanDevice::PipelinePreparation{stage.kernel, stage.buffers};
+    };
+    // Compile Dense alone to reduce peak compiler memory, then overlap
+    // Endpoint with the remaining cold pipelines in known production layouts.
+    const std::array foreground{request(transport_), request(initialize_), request(ray_camera_),
+                                request(dopri_phase_)};
+    return vulkan->PreparePipelines(request(dense_), request(endpoint_), foreground, should_cancel);
 }
 
 base::Expected<void> RetainedCompute::PrepareSoftwareRendererStages(
