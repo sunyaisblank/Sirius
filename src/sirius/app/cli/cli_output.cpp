@@ -102,10 +102,10 @@ void Error(const std::string& message) {
 }
 
 void Warning(const std::string& message) {
-    if (g_color_enabled) {
-        std::cout << "\033[33m!\033[0m " << message << std::endl;
+    if (g_color_enabled && HasTerminal(stderr)) {
+        std::cerr << "\033[33m!\033[0m " << message << std::endl;
     } else {
-        std::cout << "[WARN] " << message << std::endl;
+        std::cerr << "[WARN] " << message << std::endl;
     }
 }
 
