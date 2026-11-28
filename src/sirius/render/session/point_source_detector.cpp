@@ -1093,38 +1093,63 @@ class Detector {
     }
 
     void AccumulateImage(const Cell& cell, std::uint32_t star, std::size_t image, Estimate& result,
-                         bool& unresolved) {
+                         bool& unresolved, bool certified = false) {
         const auto& root = roots_[image];
         const auto& point = probes_[root.probe].value;
-        const auto response = core::MakeRestrictedAffinePointResponse(
-            point.source_derivative, cell.lower, cell.upper, policy_.geometry_error);
+        if (certified) {
+            const double radius = std::hypot(root.z[0], root.z[1]);
+            const double rounding = 8 * std::numeric_limits<double>::epsilon() * radius;
+            if (std::abs(radius - 4.0) <= root.uncertainty + rounding) {
+                unresolved = true;
+                return;
+            }
+            if (radius > 4.0) return;
+        }
+        const auto measure =
+            [&](const Matrix& derivative) -> std::optional<std::pair<double, double>> {
+            if (certified) {
+                // Certified ownership supplies the catalogue lookup and
+                // cell restriction. Evaluate the original point response
+                // without approximating the whole cell by a sky ellipse.
+                constexpr Matrix identity{{{1.0, 0.0}, {0.0, 1.0}}};
+                const auto response =
+                    core::MakePointImageResponse(derivative, identity, policy_.geometry_error);
+                if (!response) return {};
+                const auto density = response->DensityAtOriginalRoot(root.z);
+                if (!density) Fail(PointDetectorFailure::Arithmetic);
+                return std::pair{*density, response->arithmetic_area_bound};
+            }
+            const auto response = core::MakeRestrictedAffinePointResponse(
+                derivative, cell.lower, cell.upper, policy_.geometry_error);
+            if (!response) return {};
+            const auto density = response->DensityAtOriginalRoot(root.z);
+            if (!density) Fail(PointDetectorFailure::Arithmetic);
+            return std::pair{*density, response->query.arithmetic_area_bound};
+        };
+        const auto response = measure(point.source_derivative);
         if (!response) {
             unresolved = true;
             return;
         }
-        const auto density = response->DensityAtOriginalRoot(root.z);
-        if (!density) Fail(PointDetectorFailure::Arithmetic);
-        if (*density == 0) return;
+        const auto [density, arithmetic_area_bound] = *response;
+        if (density == 0) return;
         const auto& entry = catalogue_.Stars()[star];
         const auto rgb = core::spectral::TransferPointSourceBand(
             entry.temperature_K, point.camera_over_source_frequency,
-            static_cast<double>(entry.Intensity()) * brightness_, *density);
+            static_cast<double>(entry.Intensity()) * brightness_, density);
         if (!rgb) Fail(PointDetectorFailure::Arithmetic);
         const auto& previous = probes_[root.previous_probe];
         const double correction = std::hypot(previous.z[0] - root.z[0], previous.z[1] - root.z[1]);
         Rgb prior_rgb{};
         if (correction > 0) {
-            const auto prior_response = core::MakeRestrictedAffinePointResponse(
-                previous.value.source_derivative, cell.lower, cell.upper, policy_.geometry_error);
+            const auto prior_response = measure(previous.value.source_derivative);
             if (!prior_response) {
                 unresolved = true;
                 return;
             }
-            const auto prior_density = prior_response->DensityAtOriginalRoot(root.z);
-            if (!prior_density) Fail(PointDetectorFailure::Arithmetic);
             const auto transferred = core::spectral::TransferPointSourceBand(
                 entry.temperature_K, previous.value.camera_over_source_frequency,
-                static_cast<double>(entry.Intensity()) * brightness_, *prior_density);
+                static_cast<double>(entry.Intensity()) * brightness_, prior_response->first);
             if (!transferred) Fail(PointDetectorFailure::Arithmetic);
             for (int channel = 0; channel < 3; ++channel)
                 prior_rgb[channel] = (*transferred)[channel] * previous.value.transmission;
@@ -1142,9 +1167,8 @@ class Detector {
             const double weight_error =
                 std::expm1(4 * root.uncertainty + .5 * root.uncertainty * root.uncertainty);
             result.error[channel] +=
-                smooth_error +
-                contribution * (weight_error + response->query.arithmetic_area_bound +
-                                128 * std::numeric_limits<double>::epsilon());
+                smooth_error + contribution * (weight_error + arithmetic_area_bound +
+                                               128 * std::numeric_limits<double>::epsilon());
             if (!std::isfinite(result.rgb[channel]) || !std::isfinite(result.error[channel]))
                 Fail(PointDetectorFailure::Arithmetic);
         }
@@ -1211,7 +1235,7 @@ class Detector {
             if (!image || unresolved || !reconcile(*image)) return false;
         }
         bool unresolved = false;
-        AccumulateImage(cell, certificate.source, *image, result, unresolved);
+        AccumulateImage(cell, certificate.source, *image, result, unresolved, true);
         return !unresolved;
     }
 
@@ -1315,8 +1339,9 @@ class Detector {
                 return result;
             }
         }
-        // A conclusive terminal proof can avoid the full ray stencil.
-        if (terminal_proof_ && cell.depth >= policy_.maximum_depth) {
+        // At the final two levels a conclusive proof can avoid both the
+        // physical stencil and further subdivision.
+        if (terminal_proof_ && cell.depth + 1 >= policy_.maximum_depth) {
             if (auto proof = TryTerminalProof(cell, result.containing_sources))
                 return std::move(*proof);
             result.terminal_proof_attempted = true;
@@ -1713,7 +1738,8 @@ class Detector {
         if (terminal) Fail(PointDetectorFailure::Unresolved);
         // A complete proof of the parent also covers its final four children.
         // An inconclusive proof leaves subdivision and its remaining budget in charge.
-        if (terminal_proof_ && cell.depth + 1 == policy_.maximum_depth) {
+        if (terminal_proof_ && cell.depth + 1 == policy_.maximum_depth &&
+            !coarse.terminal_proof_attempted) {
             if (auto proof = TryTerminalProof(cell, coarse.containing_sources))
                 return std::move(*proof);
         }
