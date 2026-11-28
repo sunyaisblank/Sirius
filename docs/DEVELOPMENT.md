@@ -47,8 +47,9 @@ result for the build gate.
 
 Use `sirius --json info readiness` for machine-readable health checks and
 `sirius --json render …` for the render result. Runtime render diagnostics use
-standard error, with one retained Vulkan progress line per 30 seconds of
-execution. `--verbose` enables the per-stage numerical and dispatch counters.
+standard error. Retained Vulkan reports changing progress at 30-second
+intervals and reports once while its counters stay unchanged. `--verbose`
+emits each sample with per-stage numerical and dispatch counters.
 The interactive progress bar is drawn only on a terminal.
 
 Pull requests run the three platform compile and authority checks. An explicit

@@ -36,6 +36,7 @@
 #include "stb_image.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -594,7 +595,10 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
     if (!session.Start())
         return Fail(ErrorDomain::kInternal, "start retained renderer",
                     "worker session did not start");
-    auto next_progress = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    constexpr auto progress_period = std::chrono::seconds(30);
+    auto next_progress = std::chrono::steady_clock::now() + progress_period;
+    std::optional<std::array<std::uint64_t, 5>> last_progress;
+    bool reported_unchanged = false;
     while (!session.IsComplete()) {
         if (session.IsStopping()) cancelled = true;
         if (should_cancel && should_cancel()) {
@@ -604,13 +608,28 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
         if (std::chrono::steady_clock::now() >= next_progress) {
             const auto progress = executor.Statistics();
             const auto& tiles = session.GetTileScheduler();
-            std::clog << std::format(
-                             "[Vulkan] Retained progress: {}/{} work tiles, {} camera batches, "
-                             "{} accepted intervals, {} rejected intervals\n",
-                             tiles.GetCompletedCount(), tiles.GetTileCount(),
-                             progress.camera_batches, progress.accepted_intervals,
-                             progress.rejected_intervals)
-                      << std::flush;
+            const auto completed = tiles.GetCompletedCount();
+            const std::array counters{static_cast<std::uint64_t>(completed),
+                                      progress.camera_batches, progress.sample_batches,
+                                      progress.accepted_intervals, progress.rejected_intervals};
+            if (last_progress != counters || config.verbose_diagnostics) {
+                std::clog << std::format(
+                                 "[Vulkan] Retained progress: {}/{} work tiles, {} camera batches, "
+                                 "{} accepted intervals, {} rejected intervals, {} sample batches\n",
+                                 completed, tiles.GetTileCount(), progress.camera_batches,
+                                 progress.accepted_intervals, progress.rejected_intervals,
+                                 progress.sample_batches)
+                          << std::flush;
+                last_progress = counters;
+                reported_unchanged = false;
+            } else if (!reported_unchanged) {
+                std::clog << std::format(
+                                 "[Vulkan] Retained progress counters unchanged for {} seconds "
+                                 "at {}/{} work tiles\n",
+                                 progress_period.count(), completed, tiles.GetTileCount())
+                          << std::flush;
+                reported_unchanged = true;
+            }
             if (config.verbose_diagnostics) {
                 std::clog << std::format(
                     "[Vulkan] Retained dispatcher first-request wait: completed_waits={}, "
@@ -699,7 +718,7 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
                 log_pair("Endpoint/Dense", progress.endpoint_dense_timing);
                 log_pair("DopriPhase/Endpoint", progress.dopri_endpoint_timing);
             }
-            next_progress = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+            next_progress = std::chrono::steady_clock::now() + progress_period;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
     }
