@@ -577,18 +577,29 @@ def run_ctest_logged(command: list[str], log: Path, failure_message: str) -> Non
         output.flush()
         header_end = output.tell()
         decoder = getincrementaldecoder("utf-8")(errors="replace")
+        line_start = True
+
+        def mirror(chunk: bytes) -> None:
+            nonlocal line_start
+            # Qualification runbooks also capture an independent CTest run.
+            # Mark the console copy so its summary identifies the build gate.
+            if line_start:
+                sys.stdout.write("[CTest gate] ")
+            sys.stdout.write(decoder.decode(chunk))
+            line_start = chunk.endswith(b"\n")
+
         with subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT) as process, \
                 log.open("rb") as transcript:
             transcript.seek(header_end)
             while process.poll() is None:
-                chunk = transcript.read1(65536)
+                chunk = transcript.readline(65536)
                 if chunk:
-                    sys.stdout.write(decoder.decode(chunk))
+                    mirror(chunk)
                     sys.stdout.flush()
                 else:
                     time.sleep(0.1)
-            while chunk := transcript.read1(65536):
-                sys.stdout.write(decoder.decode(chunk))
+            while chunk := transcript.readline(65536):
+                mirror(chunk)
             sys.stdout.write(decoder.decode(b"", final=True))
             sys.stdout.flush()
             return_code = process.returncode
@@ -1110,7 +1121,7 @@ def self_test_persistent_output(source: Path, build: Path, tested: dict,
         require(payload.endswith(b"first-\xff\r\nsecond-\xfe" +
                                  f"\nreturn_code: {return_code}\n".encode("utf-8")),
                 "completed CTest output bytes or return code changed")
-        require(console.getvalue() == "first-\ufffd\r\nsecond-\ufffd",
+        require(console.getvalue() == "[CTest gate] first-\ufffd\r\n[CTest gate] second-\ufffd",
                 "completed CTest console output was lost or duplicated")
 
     # Exercise the actual full/native gate until its real child is running.
