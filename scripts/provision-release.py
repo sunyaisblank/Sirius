@@ -12,10 +12,12 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import time
 import uuid
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,6 +28,63 @@ def file_record(path: Path, root: Path) -> dict:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
     return {"path": path.relative_to(root).as_posix(),
             "size_bytes": path.stat().st_size, "sha256": digest}
+
+
+def verify_package(package: Path, installed: Path, executable: Path, staging: Path) -> list[dict]:
+    executable_name = executable.relative_to(installed).as_posix()
+    files = {}
+    directories = set()
+    for path in sorted(installed.rglob("*")):
+        relative = path.relative_to(installed).as_posix()
+        if path.is_symlink():
+            raise ValueError(f"verified install contains a symbolic link: {relative}")
+        if path.is_dir():
+            directories.add(relative)
+        elif path.is_file():
+            files[relative] = file_record(path, staging)
+        else:
+            raise ValueError(f"verified install contains an unexpected entry: {relative}")
+
+    try:
+        with zipfile.ZipFile(package) as archive:
+            names = [member.filename for member in archive.infolist() if not member.is_dir()]
+            entries = [name for name in names if name == executable_name
+                       or name.endswith("/" + executable_name)]
+            if len(entries) != 1:
+                raise ValueError("release ZIP must contain exactly one Sirius executable")
+            prefix = entries[0][:-len(executable_name)]
+            if prefix not in ("", f"{package.stem}/"):
+                raise ValueError("release ZIP has an unexpected package root")
+
+            seen = set()
+            for member in archive.infolist():
+                name = member.filename
+                if name != member.orig_filename or name in seen or not name.startswith(prefix):
+                    raise ValueError(f"release ZIP has a duplicate or misplaced entry: {name}")
+                seen.add(name)
+                relative = name[len(prefix):]
+                mode = member.external_attr >> 16
+                if member.is_dir():
+                    if relative != "" and relative[:-1] not in directories:
+                        raise ValueError(f"release ZIP has an unexpected directory: {name}")
+                    continue
+                expected = files.get(relative)
+                if expected is None or stat.S_IFMT(mode) not in (0, stat.S_IFREG):
+                    raise ValueError(f"release ZIP has an unexpected file: {name}")
+                if relative == executable_name and os.name != "nt" and not mode & stat.S_IXUSR:
+                    raise ValueError("release ZIP does not preserve the Sirius executable bit")
+                if member.file_size != expected["size_bytes"]:
+                    raise ValueError(f"release ZIP file differs from the verified install: {name}")
+                with archive.open(member) as stream:
+                    if hashlib.file_digest(stream, "sha256").hexdigest() != expected["sha256"]:
+                        raise ValueError(
+                            f"release ZIP file differs from the verified install: {name}")
+            if len(names) != len(files):
+                raise ValueError("release ZIP is missing files from the verified install")
+    except (zipfile.BadZipFile, NotImplementedError, RuntimeError) as error:
+        raise ValueError(f"release ZIP cannot be read: {error}") from error
+
+    return list(files.values())
 
 
 def provision(preset: str, attestations: Path, output: Path,
@@ -118,11 +177,15 @@ def provision(preset: str, attestations: Path, output: Path,
                         or authority.get("source_revision") != revision):
                     raise ValueError("installed Sirius did not report release readiness")
                 readiness.write_bytes(result.stdout)
+            with step("verify-package"):
+                installed_files = verify_package(
+                    package, stage_release / "installed", installed_binary, staging)
             with step("publish"):
                 manifest = {"schema": "sirius-provisioned-release-v1", "run_id": run_id,
                             "revision": revision, "preset": preset,
                             "artifacts": [file_record(path, staging) for path in
-                                          (package, installed_binary, readiness)]}
+                                          (package, installed_binary, readiness)],
+                            "installed_files": installed_files}
                 (stage_release / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n",
                                                              encoding="utf-8")
                 stage_release.rename(release)
