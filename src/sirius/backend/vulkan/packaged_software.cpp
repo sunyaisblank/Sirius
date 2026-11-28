@@ -177,7 +177,7 @@ std::span<const std::uint32_t> SelectSealedRetainedModule(
     };
     for (const auto& module : known) {
         if (std::ranges::equal(requested, module.ordinary)) {
-            std::cout << "module " << module.name << ' ' << module.sealed.size_bytes() << ' '
+            std::clog << "module " << module.name << ' ' << module.sealed.size_bytes() << ' '
                       << module.digest << '\n';
             return module.sealed;
         }

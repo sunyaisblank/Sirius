@@ -519,19 +519,19 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
     const auto& plan = owner.plan.tiles;
     const auto capacity = owner.plan.capacity, ray_capacity = owner.plan.ray_capacity;
     const auto work_edge = owner.plan.work_edge;
-    std::cout << "[Vulkan] Retained renderer: " << device.Info().name << ", " << RungName(rung)
+    std::clog << "[Vulkan] Retained renderer: " << device.Info().name << ", " << RungName(rung)
               << "; budget " << (owner.plan.budget / (1024 * 1024)) << " MiB, " << ray_capacity
               << " ray rows, " << capacity << " projection slots, " << owner.plan.work_count
               << " host work tiles of " << work_edge << "px" << std::endl;
     backend::RetainedCompute::PreparationStats preparation;
     if (device.Info().kind == backend::DeviceKind::kSoftware) {
-        std::cout << "[Vulkan] initialising software retained kernels with zero active rays"
+        std::clog << "[Vulkan] initialising software retained kernels with zero active rays"
                   << std::endl;
         const auto prepared = compute->PrepareSoftwareRendererStages(preparation, should_cancel);
         for (std::size_t i = 0; i < preparation.stages.size(); ++i) {
             const auto& stage = preparation.stages[i];
             if (stage.attempts == 0) continue;
-            std::cout << "[Vulkan] software retained initialization: "
+            std::clog << "[Vulkan] software retained initialization: "
                       << backend::RetainedCompute::StageName(
                              static_cast<backend::RetainedCompute::KernelStage>(i))
                       << ", attempts=" << stage.attempts
@@ -550,7 +550,7 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
                       << ", header_restored=" << stage.header_restored << ", 0 active rays"
                       << std::endl;
         }
-        std::cout << "[Vulkan] software retained initialization wall: "
+        std::clog << "[Vulkan] software retained initialization wall: "
                   << preparation.wall_ms / 1000 << "s" << std::endl;
         if (!prepared) return std::unexpected(prepared.error());
     }
@@ -603,99 +603,102 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
         }
         if (std::chrono::steady_clock::now() >= next_progress) {
             const auto progress = executor.Statistics();
-            std::clog << "[Vulkan] Retained progress: "
-                      << session.GetTileScheduler().GetCompletedCount() << " work tiles of "
-                      << work_edge << "px, " << progress.camera_batches << " camera batches, "
-                      << progress.accepted_intervals << " accepted intervals, "
-                      << progress.rejected_intervals << " rejected intervals, "
-                      << progress.initialized_phases << " phase initializations, "
-                      << progress.reused_phases << " phase reuses, " << progress.batch_subdivisions
-                      << " batch subdivisions, " << progress.safety_fallbacks
-                      << " safety reductions, " << progress.coalescing_wait_ms / 1000
-                      << "s coalescing, " << progress.execute_ms / 1000 << "s batch execution, "
-                      << progress.acceleration_ms / 1000 << "s summed worker acceleration\n";
+            const auto& tiles = session.GetTileScheduler();
             std::clog << std::format(
-                "[Vulkan] Retained dispatcher first-request wait: completed_waits={}, "
-                "completed_wait_ms={:.6f}, maximum_completed_wait_ms={:.6f}, "
-                "awaiting_first_request={}, current_wait_ms={:.6f}\n",
-                progress.first_request_waits, progress.first_request_wait_ms,
-                progress.maximum_first_request_wait_ms, progress.awaiting_first_request,
-                progress.current_first_request_wait_ms);
-            const auto measured = progress.interval_measurements;
-            std::clog << std::format(
-                "[Vulkan] Retained attempt attribution: measured_rows={}, "
-                "h_min={:.9g}, h_mean={:.9g}, h_max={:.9g}, "
-                "h_frequency_over_length_min={:.9g}, h_frequency_over_length_mean={:.9g}, "
-                "h_frequency_over_length_max={:.9g}, dense_growth_limits={}, tracer_rollbacks={}\n",
-                measured, progress.interval_min,
-                measured ? progress.interval_sum / static_cast<double>(measured) : 0,
-                progress.interval_max, progress.scaled_interval_min,
-                measured ? progress.scaled_interval_sum / static_cast<double>(measured) : 0,
-                progress.scaled_interval_max, progress.dense_growth_limits,
-                progress.tracer_rollbacks);
-            constexpr std::array check_names{"embedded_phase", "projected_physical",
-                                             "dense_midpoint_physical", "refined_physical"};
-            for (std::size_t i = 0; i < check_names.size(); ++i) {
-                const auto& check = progress.error_checks[i];
-                const auto finite = check.rows - check.refused - check.invalid;
+                             "[Vulkan] Retained progress: {}/{} work tiles, {} camera batches, "
+                             "{} accepted intervals, {} rejected intervals\n",
+                             tiles.GetCompletedCount(), tiles.GetTileCount(),
+                             progress.camera_batches, progress.accepted_intervals,
+                             progress.rejected_intervals)
+                      << std::flush;
+            if (config.verbose_diagnostics) {
                 std::clog << std::format(
-                    "[Vulkan] Retained error attribution: {}, observed_rows={}, refused={}, "
-                    "invalid={}, finite_ratio_mean={:.9g}, finite_ratio_max={:.9g}, over_one={}, "
-                    "dominant_admitted={}, dominant_rejected={}\n",
-                    check_names[i], check.rows, check.refused, check.invalid,
-                    finite ? check.finite_ratio_sum / static_cast<double>(finite) : 0,
-                    check.finite_ratio_max, check.over_one, progress.dominant_admitted_checks[i],
-                    progress.dominant_rejected_checks[i]);
+                    "[Vulkan] Retained dispatcher first-request wait: completed_waits={}, "
+                    "completed_wait_ms={:.6f}, maximum_completed_wait_ms={:.6f}, "
+                    "awaiting_first_request={}, current_wait_ms={:.6f}\n",
+                    progress.first_request_waits, progress.first_request_wait_ms,
+                    progress.maximum_first_request_wait_ms, progress.awaiting_first_request,
+                    progress.current_first_request_wait_ms);
+                const auto measured = progress.interval_measurements;
+                std::clog << std::format(
+                    "[Vulkan] Retained attempt attribution: measured_rows={}, "
+                    "h_min={:.9g}, h_mean={:.9g}, h_max={:.9g}, "
+                    "h_frequency_over_length_min={:.9g}, h_frequency_over_length_mean={:.9g}, "
+                    "h_frequency_over_length_max={:.9g}, dense_growth_limits={}, "
+                    "tracer_rollbacks={}\n",
+                    measured, progress.interval_min,
+                    measured ? progress.interval_sum / static_cast<double>(measured) : 0,
+                    progress.interval_max, progress.scaled_interval_min,
+                    measured ? progress.scaled_interval_sum / static_cast<double>(measured) : 0,
+                    progress.scaled_interval_max, progress.dense_growth_limits,
+                    progress.tracer_rollbacks);
+                constexpr std::array check_names{"embedded_phase", "projected_physical",
+                                                 "dense_midpoint_physical", "refined_physical"};
+                for (std::size_t i = 0; i < check_names.size(); ++i) {
+                    const auto& check = progress.error_checks[i];
+                    const auto finite = check.rows - check.refused - check.invalid;
+                    std::clog << std::format(
+                        "[Vulkan] Retained error attribution: {}, observed_rows={}, refused={}, "
+                        "invalid={}, finite_ratio_mean={:.9g}, finite_ratio_max={:.9g}, "
+                        "over_one={}, "
+                        "dominant_admitted={}, dominant_rejected={}\n",
+                        check_names[i], check.rows, check.refused, check.invalid,
+                        finite ? check.finite_ratio_sum / static_cast<double>(finite) : 0,
+                        check.finite_ratio_max, check.over_one,
+                        progress.dominant_admitted_checks[i], progress.dominant_rejected_checks[i]);
+                }
+                std::clog << "[Vulkan] Retained scaled interval bins "
+                             "(<=1e-6,1e-5,1e-4,1e-3,1e-2,1e-1,1,10,above10):";
+                for (const auto count : progress.scaled_interval_bins) std::clog << ' ' << count;
+                std::clog << "\n[Vulkan] Retained dominant error fields "
+                             "(physical variation components8..39, central_RMS40, unavailable41):";
+                for (std::size_t i = 0; i < progress.limiting_error_fields.size(); ++i)
+                    if (progress.limiting_error_fields[i])
+                        std::clog << ' ' << i << ':' << progress.limiting_error_fields[i];
+                std::clog << '\n';
+                // These cumulative host counters come from the dispatcher's locked
+                // completed-batch snapshot. Shared submit timing is reported once
+                // below; individual command counts still include both shared commands.
+                for (std::size_t i = 0; i < progress.stage_timing.size(); ++i) {
+                    const auto& stage = progress.stage_timing[i];
+                    std::clog << std::format(
+                        "[Vulkan] Retained cumulative stage: {}, "
+                        "kernel_commands_including_shared={}, individual_submit_wait_ms={:.6f}, "
+                        "individual_pipeline_setup_ms={:.6f}, individual_command_setup_ms={:.6f}, "
+                        "individual_cleanup_ms={:.6f}, "
+                        "individual_dispatch_total_ms_inclusive={:.6f}, "
+                        "write_buffer_ms={:.6f}, read_buffer_ms={:.6f}\n",
+                        backend::RetainedCompute::StageName(
+                            static_cast<backend::RetainedCompute::KernelStage>(i)),
+                        stage.submissions, stage.submit_wait_ms, stage.pipeline_setup_ms,
+                        stage.command_setup_ms, stage.cleanup_ms, stage.dispatch_total_ms,
+                        stage.write_buffer_ms, stage.read_buffer_ms);
+                    std::clog
+                        << "[Vulkan] Retained stage prefixes: "
+                        << backend::RetainedCompute::StageName(
+                               static_cast<backend::RetainedCompute::KernelStage>(i))
+                        << " (successful kernel commands, including shared and inactive rows):";
+                    for (std::size_t rows = 1; rows < stage.command_row_counts.size(); ++rows)
+                        if (stage.command_row_counts[rows])
+                            std::clog << ' ' << rows << ':' << stage.command_row_counts[rows];
+                    std::clog << std::format(
+                        "; raw completion flags zero/one/other={}/{}/{} "
+                        "(successful readbacks, not host admission)\n",
+                        stage.completion_flag_counts[0], stage.completion_flag_counts[1],
+                        stage.completion_flag_counts[2]);
+                }
+                const auto log_pair = [](const char* stages, const auto& shared) {
+                    std::clog << std::format(
+                        "[Vulkan] Retained cumulative shared {} host timing: "
+                        "queue_submissions={}, submit_wait_ms={:.6f}, pipeline_setup_ms={:.6f}, "
+                        "command_setup_ms={:.6f}, cleanup_ms={:.6f}, "
+                        "dispatch_total_ms_inclusive={:.6f}\n",
+                        stages, shared.submissions, shared.submit_wait_ms, shared.pipeline_setup_ms,
+                        shared.command_setup_ms, shared.cleanup_ms, shared.dispatch_total_ms);
+                };
+                log_pair("Endpoint/Dense", progress.endpoint_dense_timing);
+                log_pair("DopriPhase/Endpoint", progress.dopri_endpoint_timing);
             }
-            std::clog << "[Vulkan] Retained scaled interval bins "
-                         "(<=1e-6,1e-5,1e-4,1e-3,1e-2,1e-1,1,10,above10):";
-            for (const auto count : progress.scaled_interval_bins) std::clog << ' ' << count;
-            std::clog << "\n[Vulkan] Retained dominant error fields "
-                         "(physical variation components8..39, central_RMS40, unavailable41):";
-            for (std::size_t i = 0; i < progress.limiting_error_fields.size(); ++i)
-                if (progress.limiting_error_fields[i])
-                    std::clog << ' ' << i << ':' << progress.limiting_error_fields[i];
-            std::clog << '\n';
-            // These cumulative host counters come from the dispatcher's locked
-            // completed-batch snapshot. Shared submit timing is reported once
-            // below; individual command counts still include both shared commands.
-            for (std::size_t i = 0; i < progress.stage_timing.size(); ++i) {
-                const auto& stage = progress.stage_timing[i];
-                std::clog << std::format(
-                    "[Vulkan] Retained cumulative physical stage: {}, "
-                    "kernel_commands_including_shared={}, individual_submit_wait_ms={:.6f}, "
-                    "individual_pipeline_setup_ms={:.6f}, individual_command_setup_ms={:.6f}, "
-                    "individual_cleanup_ms={:.6f}, individual_dispatch_total_ms_inclusive={:.6f}, "
-                    "write_buffer_ms={:.6f}, read_buffer_ms={:.6f}\n",
-                    backend::RetainedCompute::StageName(
-                        static_cast<backend::RetainedCompute::KernelStage>(i)),
-                    stage.submissions, stage.submit_wait_ms, stage.pipeline_setup_ms,
-                    stage.command_setup_ms, stage.cleanup_ms, stage.dispatch_total_ms,
-                    stage.write_buffer_ms, stage.read_buffer_ms);
-                std::clog << "[Vulkan] Retained stage prefixes: "
-                          << backend::RetainedCompute::StageName(
-                                 static_cast<backend::RetainedCompute::KernelStage>(i))
-                          << " (successful kernel commands, including shared and inactive rows):";
-                for (std::size_t rows = 1; rows < stage.command_row_counts.size(); ++rows)
-                    if (stage.command_row_counts[rows])
-                        std::clog << ' ' << rows << ':' << stage.command_row_counts[rows];
-                std::clog << std::format(
-                    "; raw completion flags zero/one/other={}/{}/{} "
-                    "(successful readbacks, not host admission)\n",
-                    stage.completion_flag_counts[0], stage.completion_flag_counts[1],
-                    stage.completion_flag_counts[2]);
-            }
-            const auto log_pair = [](const char* stages, const auto& shared) {
-                std::clog << std::format(
-                    "[Vulkan] Retained cumulative shared {} host timing: "
-                    "queue_submissions={}, submit_wait_ms={:.6f}, pipeline_setup_ms={:.6f}, "
-                    "command_setup_ms={:.6f}, cleanup_ms={:.6f}, "
-                    "dispatch_total_ms_inclusive={:.6f}\n",
-                    stages, shared.submissions, shared.submit_wait_ms, shared.pipeline_setup_ms,
-                    shared.command_setup_ms, shared.cleanup_ms, shared.dispatch_total_ms);
-            };
-            log_pair("Endpoint/Dense", progress.endpoint_dense_timing);
-            log_pair("DopriPhase/Endpoint", progress.dopri_endpoint_timing);
             next_progress = std::chrono::steady_clock::now() + std::chrono::seconds(30);
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -1059,14 +1062,14 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(const SessionConfig& config,
         return std::unexpected(plan.error());
     }
 
-    std::cout << "[Vulkan] device[" << *device_index << "]: " << info.name << " ("
+    std::clog << "[Vulkan] device[" << *device_index << "]: " << info.name << " ("
               << backend::ToString(info.kind) << ")\n";
-    std::cout << "[Vulkan] budget: " << (budget / (1024 * 1024))
+    std::clog << "[Vulkan] budget: " << (budget / (1024 * 1024))
               << " MiB, tile: " << plan->tile_edge << "x" << plan->tile_edge << " (working set "
               << (plan->tile_working_set_bytes / 1024) << " KiB)\n";
-    std::cout << "[Vulkan] precision: " << RungName(*rung) << " rung\n";
+    std::clog << "[Vulkan] precision: " << RungName(*rung) << " rung\n";
     if (config.point_starfield) {
-        std::cout << "[Vulkan] point-source star field: " << point_index->Size() << " stars, "
+        std::clog << "[Vulkan] point-source star field: " << point_index->Size() << " stars, "
                   << (point_index->MemoryBytes() / 1024) << " KiB index\n";
     }
 
@@ -1077,15 +1080,15 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(const SessionConfig& config,
         return std::unexpected(target_ms.error());
     }
     if (*target_ms > 0.0) {
-        std::cout << "[Vulkan] dispatch governor: " << *target_ms << " ms/band target\n";
+        std::clog << "[Vulkan] dispatch governor: " << *target_ms << " ms/band target\n";
         if (dispatch_limits.tile_edge_cap == kWatchdogSafeMaxTileEdge) {
-            std::cout << "[Vulkan] watchdog-safe dispatch footprint: at most "
+            std::clog << "[Vulkan] watchdog-safe dispatch footprint: at most "
                       << dispatch_limits.max_band_width << " pixels x "
                       << dispatch_limits.max_band_rows << " rows, " << dispatch_limits.max_pixels
                       << " active pixels maximum\n";
         }
     } else {
-        std::cout << "[Vulkan] dispatch adaptation disabled: hard workload caps remain active\n";
+        std::clog << "[Vulkan] dispatch adaptation disabled: hard workload caps remain active\n";
     }
 
     const int edge = plan->tile_edge;
@@ -1141,7 +1144,7 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(const SessionConfig& config,
         return std::unexpected(w.error());
     }
 
-    std::cout << "[Vulkan] explicit buffer allocations: " << device.BufferAllocationBytes()
+    std::clog << "[Vulkan] explicit buffer allocations: " << device.BufferAllocationBytes()
               << " bytes, limit " << plan->usable_bytes << " bytes, continuation capacity "
               << state_capacity << " rays\n";
     std::vector<std::byte> previous_states(static_cast<std::size_t>(continuation_bytes));
@@ -1190,7 +1193,7 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(const SessionConfig& config,
             !w) {
             return std::unexpected(w.error());
         }
-        std::cout << "[Vulkan] initialising software trace kernel with zero active rays"
+        std::clog << "[Vulkan] initialising software trace kernel with zero active rays"
                   << std::endl;
         const auto initialization_start = std::chrono::steady_clock::now();
         backend::DispatchTiming timing;
@@ -1206,7 +1209,7 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(const SessionConfig& config,
             std::chrono::duration<double>(std::chrono::steady_clock::now() - initialization_start)
                 .count();
         initialization_submit_wait_ms = timing.submit_wait_ms;
-        std::cout << "[Vulkan] software trace initialization: " << initialization_seconds
+        std::clog << "[Vulkan] software trace initialization: " << initialization_seconds
                   << "s wall, " << initialization_submit_wait_ms
                   << "ms submit/wait, 1 dispatch, 0 active rays" << std::endl;
     }

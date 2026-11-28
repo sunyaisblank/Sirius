@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from codecs import getincrementaldecoder
 import copy
 import hashlib
 import json
@@ -12,8 +13,10 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from types import SimpleNamespace
 
 
 SCHEMA_VERSION = 2
@@ -572,12 +575,25 @@ def run_ctest_logged(command: list[str], log: Path, failure_message: str) -> Non
         output.write((f"command: {' '.join(command)}\n"
                       "output: combined stdout/stderr (running)\n").encode("utf-8"))
         output.flush()
-        result = subprocess.run(command, stdout=output, stderr=subprocess.STDOUT,
-                                check=False)
-        output.write(f"\nreturn_code: {result.returncode}\n".encode("utf-8"))
-    if result.returncode != 0:
-        # Ordinary failures retain F13's console diagnostics as well as the log.
-        sys.stderr.write(log.read_bytes().decode("utf-8", errors="replace"))
+        header_end = output.tell()
+        decoder = getincrementaldecoder("utf-8")(errors="replace")
+        with subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT) as process, \
+                log.open("rb") as transcript:
+            transcript.seek(header_end)
+            while process.poll() is None:
+                chunk = transcript.read1(65536)
+                if chunk:
+                    sys.stdout.write(decoder.decode(chunk))
+                    sys.stdout.flush()
+                else:
+                    time.sleep(0.1)
+            while chunk := transcript.read1(65536):
+                sys.stdout.write(decoder.decode(chunk))
+            sys.stdout.write(decoder.decode(b"", final=True))
+            sys.stdout.flush()
+            return_code = process.returncode
+        output.write(f"\nreturn_code: {return_code}\n".encode("utf-8"))
+    if return_code != 0:
         raise ValueError(f"{failure_message}; diagnostics retained at {log}")
 
 
@@ -1020,13 +1036,20 @@ def self_test_execution_inputs(source: Path, build: Path, tested: dict, products
                     return subprocess.CompletedProcess(command, 0)
                 return subprocess.CompletedProcess(command, 0, stdout=output, stderr="")
 
+            def ctest_process(command, **kwargs):
+                result = external_command(command, **kwargs)
+                kwargs["stdout"].flush()
+                return nullcontext(SimpleNamespace(
+                    returncode=result.returncode, poll=lambda: result.returncode))
+
             try:
-                captured_stderr = StringIO()
+                console = StringIO()
                 resolver = (patch.object(Path, "resolve", resolve_copy)
                             if not filesystem_symlinks and "escape" in mutation
                             else nullcontext())
                 with patch.object(subprocess, "run", side_effect=external_command), \
-                     resolver, redirect_stdout(StringIO()), redirect_stderr(captured_stderr):
+                     patch.object(subprocess, "Popen", side_effect=ctest_process), \
+                     resolver, redirect_stdout(console), redirect_stderr(StringIO()):
                     if mutation in {"none", "restored", "input_restored"} or \
                             mutation.startswith("copy_restored:"):
                         runner(args)
@@ -1046,7 +1069,7 @@ def self_test_execution_inputs(source: Path, build: Path, tested: dict, products
                         retained = stamp.with_name(log_name).read_text(encoding="utf-8")
                         for diagnostic in ("GateFixture.DiagnosticFailure ***Failed",
                                            "fixture CTest stderr diagnostic"):
-                            require(diagnostic in captured_stderr.getvalue() and
+                            require(diagnostic in console.getvalue() and
                                     diagnostic in retained,
                                     "failed CTest diagnostics were lost from console or log")
                 preflight_failure = mutation in {
@@ -1068,8 +1091,7 @@ def self_test_execution_inputs(source: Path, build: Path, tested: dict, products
 
 def self_test_persistent_output(source: Path, build: Path, tested: dict,
                                 products: dict, test_inputs: dict, inventory: dict) -> None:
-    import time
-    from contextlib import redirect_stderr
+    from contextlib import redirect_stdout
     from io import StringIO
 
     for return_code in (0, 7):
@@ -1078,7 +1100,7 @@ def self_test_persistent_output(source: Path, build: Path, tested: dict,
                    f"os.write(2, b'second-\\xfe'); sys.exit({return_code})"]
         log = build / f"completed-output-{return_code}.log"
         console = StringIO()
-        with redirect_stderr(console):
+        with redirect_stdout(console):
             if return_code:
                 expect_rejection(lambda: run_ctest_logged(command, log, "fixture failed"),
                                  "real child nonzero exit")
@@ -1088,9 +1110,8 @@ def self_test_persistent_output(source: Path, build: Path, tested: dict,
         require(payload.endswith(b"first-\xff\r\nsecond-\xfe" +
                                  f"\nreturn_code: {return_code}\n".encode("utf-8")),
                 "completed CTest output bytes or return code changed")
-        require(not return_code or ("first-" in console.getvalue() and
-                                    "second-" in console.getvalue()),
-                "ordinary failure lost console diagnostics")
+        require(console.getvalue() == "first-\ufffd\r\nsecond-\ufffd",
+                "completed CTest console output was lost or duplicated")
 
     # Exercise the actual full/native gate until its real child is running.
     # Only source/inventory discovery and the CTest executable are substituted.
@@ -1107,7 +1128,7 @@ for key in ("source_root", "build_dir", "stamp", "ctest"):
 gate.git_identity = lambda root: (args.source_revision, True)
 names, digest = gate.inspect_inventory(fixture["inventory"])
 gate.read_inventory = lambda *unused: (fixture["inventory"], names, digest)
-original_run = subprocess.run
+original_popen = subprocess.Popen
 child = r'''
 import os, sys, time
 from pathlib import Path
@@ -1127,8 +1148,8 @@ os.close(2)
 (root / "finished.tmp").replace(root / "finished")
 '''
 def real_child(command, **kwargs):
-    return original_run([sys.executable, "-u", "-c", child, fixture["control"]], **kwargs)
-subprocess.run = real_child
+    return original_popen([sys.executable, "-u", "-c", child, fixture["control"]], **kwargs)
+subprocess.Popen = real_child
 runner = gate.run_native_build_gate if fixture["native"] else gate.run_gate
 runner(args)
 """
@@ -1168,6 +1189,11 @@ runner(args)
                     require(marker in payload, "running child output was not persisted byte-for-byte")
                 require(b"return_code:" not in payload and not stamp.exists(),
                         "running child produced completion evidence")
+                worker_output = control / "worker.log"
+                while b"partial-stderr-" not in worker_output.read_bytes():
+                    require(process.poll() is None and time.monotonic() < deadline,
+                            "live CTest output did not reach the build console")
+                    time.sleep(0.01)
                 process.terminate()
                 require(process.wait(timeout=10) != 0, "terminated gate reported success")
                 require(log.read_bytes() == payload and not stamp.exists(),

@@ -559,6 +559,7 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
         return 1;
     }
     auto session_config = std::move(*adapted);
+    session_config.verbose_diagnostics = globals.verbose;
     if (use_vulkan) {
         session_config.backend = render::RenderBackend::Vulkan;
     }

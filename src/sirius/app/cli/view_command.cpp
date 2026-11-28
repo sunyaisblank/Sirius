@@ -323,6 +323,7 @@ int ViewCommand::Execute(const std::vector<std::string>& args, const GlobalOptio
         return 1;
     }
     render::SessionConfig resolved = std::move(*adapted);
+    resolved.verbose_diagnostics = globals.verbose;
     if (resolved.metric_id != core::MetricId::Schwarzschild &&
         resolved.metric_id != core::MetricId::Kerr) {
         cli::Error("The interactive viewer currently represents Schwarzschild and Kerr only");

@@ -1436,6 +1436,7 @@ set_tests_properties(
     MorrisThorneTracerTest.CentralRayTerminatesAtExplicitThroatBoundary
     MorrisThorneTracerTest.DeflectionFallsQuadraticallyWithImpactParameter
     MorrisThorneTracerTest.EdgeRayEscapes
+    PointSourceDetector.AdjacentFourByFourBeamsShareOneImageDiscovery
     PointSourceDetector.BulkFailureAndCancellationNeverPublishPartialRadiance
     PointSourceDetector.BulkProbesPreserveScalarRefinementAndRadiance
     PointSourceDetector.BulkProbesPreserveSharedAndOriginalCoordinateTransforms
@@ -1445,11 +1446,9 @@ set_tests_properties(
     PointSourceDetector.FailedSharingHasABoundedBudgetBeforeOriginalHiddenPackets
     PointSourceDetector.FoldKeepsBothImagesOfTheSameCatalogueEntry
     PointSourceDetector.FoldOwnershipSurvivesRotationTranslationAndTighterRefinement
+    PointSourceDetector.FourByFourProbeLoanPreservesCachedRaysAndCancellation
     PointSourceDetector.GroupNeverPublishesEarlierLeavesAfterFailureOrCancellation
     PointSourceDetector.GroupSplitsAnUnrepresentedGapAndKeepsOriginalOutputOrder
-    PointSourceDetector.AdjacentFourByFourBeamsShareOneImageDiscovery
-    PointSourceDetector.FourByFourProbeLoanPreservesCachedRaysAndCancellation
-    PointSourceDetector.SharedTerminalCellRequiresZeroForEveryOriginalBeam
     PointSourceDetector.HighWindingKerrLongitudeSlopeStaysNegative
     PointSourceDetector.ImageFrequencyAndTransmissionAreAppliedOnce
     PointSourceDetector.LargeSharedRegionMatchesOriginalMovingKerrPackets
@@ -1465,6 +1464,7 @@ set_tests_properties(
     PointSourceDetector.SharedDiscoveryDeclinesMalformedExhaustedAndCancelledBatches
     PointSourceDetector.SharedDiscoveryDeclinesUncertainOriginalSupportOwnership
     PointSourceDetector.SharedDiscoveryPreservesDistinctGaussianShapesAndTransfer
+    PointSourceDetector.SharedTerminalCellRequiresZeroForEveryOriginalBeam
     PointSourceDetector.SiblingBoundsChargeOneOriginalGaussianAndKeepRefusedVisits
     PointSourceDetector.ThousandFootprintsShareDiscoveryWithoutChangingTheirKernels
     PointSourceDetector.VisibleTerminalCellsUseTheOriginalFootprintAllowance

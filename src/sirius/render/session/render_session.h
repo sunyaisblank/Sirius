@@ -109,6 +109,7 @@ struct SessionConfig {
     int thread_count = 0;                   // 0 = auto-detect, 1 = single-threaded.
     bool enable_parallel_rendering = true;  // Multi-threaded tile rendering.
     bool write_output = true;               // False for in-memory progressive previews.
+    bool verbose_diagnostics = false;
 
     // Backend selection. Since the go-live flip (owner decision, 2026-07-18)
     // `auto` in the external config resolves to Vulkan when a device is present

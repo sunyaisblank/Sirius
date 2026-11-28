@@ -9,9 +9,16 @@
 #include <ftxui/screen/screen.hpp>
 
 #include <cmath>
+#include <cstdio>
 #include <iomanip>
 #include <iostream>
 #include <sstream>
+
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 namespace sirius::app::cli_output {
 
@@ -21,6 +28,14 @@ namespace {
 
 // Global colour state; the --no-color flag clears it at startup.
 bool g_color_enabled = true;
+
+bool HasTerminal(std::FILE* stream) {
+#ifdef _WIN32
+    return ::_isatty(::_fileno(stream)) != 0;
+#else
+    return ::isatty(::fileno(stream)) != 0;
+#endif
+}
 
 // Single-frame FTXUI progress bar element. File-local: PrintProgress is the
 // only consumer.
@@ -66,7 +81,7 @@ ftxui::Element RenderProgressBar(const ProgressState& state) {
 
 }  // namespace
 
-void SetColorEnabled(bool enabled) { g_color_enabled = enabled; }
+void SetColorEnabled(bool enabled) { g_color_enabled = enabled && HasTerminal(stdout); }
 
 // --- Coloured status lines --------------------------------------------------
 
@@ -79,7 +94,7 @@ void Success(const std::string& message) {
 }
 
 void Error(const std::string& message) {
-    if (g_color_enabled) {
+    if (g_color_enabled && HasTerminal(stderr)) {
         std::cerr << "\033[31m✗\033[0m " << message << std::endl;
     } else {
         std::cerr << "[ERROR] " << message << std::endl;
@@ -139,6 +154,7 @@ void Banner() {
 // --- Progress display -------------------------------------------------------
 
 void PrintProgress(const ProgressState& state) {
+    if (!HasTerminal(stdout)) return;
     Element element = RenderProgressBar(state);
     Screen screen = Screen::Create(Dimension::Full(), Dimension::Fixed(1));
     Render(screen, element);
@@ -146,7 +162,9 @@ void PrintProgress(const ProgressState& state) {
     std::cout << "\r" << screen.ToString() << std::flush;
 }
 
-void ClearProgress() { std::cout << "\r" << std::string(80, ' ') << "\r" << std::flush; }
+void ClearProgress() {
+    if (HasTerminal(stdout)) std::cout << "\r" << std::string(80, ' ') << "\r" << std::flush;
+}
 
 // --- Key-value table --------------------------------------------------------
 

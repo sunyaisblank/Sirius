@@ -12,17 +12,48 @@ build files under `bin/<preset>`. Do not create sibling development workspaces.
 | `cmake/` | Toolchain, dependencies, policy, alignment, test gates, installation | Tracked build definitions |
 | `scripts/` | Source governance, generated-kernel tooling, render examples, qualification producers | Tracked tools |
 | `assets/`, `lib/` | Runtime assets and the closed live vendor set | Tracked inputs |
-| `bin/<preset>/` | Build cache, compiled products, generated fixtures and build-gate records | Ignored; keep reusable builds |
+| `bin/<preset>/` | Build cache, compiled products, generated fixtures and build-gate records | Ignored; remove task-owned builds at closeout |
 | `out/<task>/` | Disposable diagnostics, logs, inventories and temporary scripts | Ignored; remove after recording useful findings |
 | `renders/<run>/` | Requested rendered images | Ignored; retain only useful outputs |
-| `attestations/` | Verified qualification bundles | Ignored; keep separately from disposable diagnostics |
+| `attestations/` | Verified bundles needed for current qualification | Ignored; separate from disposable diagnostics |
 
-The two top-level shell render scripts are replaced by `scripts/render.py`.
-The former `sanitizers/` directory is now `tests/sanitizers/`, consumed by both
-the sanitizer test preset and the receipt-producing build gate. Historical
-engagement reports and per-session chronology belong in Git history, not beside
-current operating instructions. Recovery bundles already stored in
-`.git/closeout/` are local recovery material, not build or qualification inputs.
+The repository gate rejects tracked workspace outputs. Keep runtime assets and
+vendored libraries with their consumers. Keep the operating model and its
+numerical test inputs in `tests/`.
+
+## Provision and observe a release
+
+Provision a clean revision after its qualification bundles are available.
+
+```sh
+python3 scripts/provision-release.py --preset linux-ci \
+  --attestations /path/to/current/qualification-bundles \
+  --output out/provision/current
+```
+
+The command configures release mode, runs the complete Mandatory gate, installs
+with CMake and packages with CPack. It then queries the relocated executable
+for release readiness at the same revision. The output directory contains an
+installable ZIP, the verified installed tree and a manifest with artifact hashes
+after successful completion.
+
+Use `events.jsonl` to consume provision lifecycle events. It records the run
+ID, source revision, stage, UTC timestamp, result, exit status and duration.
+Read the terminal `provision.finished` event for completion. An interrupted
+process may leave only the earlier events. Compiler and application diagnostics
+stream to the console. CTest also writes a byte-preserving transcript and a
+JUnit result for the build gate.
+
+Use `sirius --json info readiness` for machine-readable health checks and
+`sirius --json render …` for the render result. Runtime render diagnostics use
+standard error, with one retained Vulkan progress line per 30 seconds of
+execution. `--verbose` enables the per-stage numerical and dispatch counters.
+The interactive progress bar is drawn only on a terminal.
+
+Pull requests run the three platform compile and authority checks. An explicit
+CI dispatch can produce native build records and can opt into runtime and
+sanitizer qualification. Pushes to `main` run the full configured CI jobs.
+Release provisioning is an explicit operator command.
 
 ## Build only what changed
 
@@ -119,9 +150,9 @@ The session logs the actual catalogue count, brightness, seed and distance range
 
 ## Finish a task
 
-Preserve useful source and concise findings in Git. Remove task diagnostics
-from `out/`; remove obsolete renders by their run directory after preserving
-anything worth keeping. Retain working build caches to avoid recompilation.
+Preserve useful source and concise findings in Git. Remove task diagnostics and
+temporary build output. Retain current deliverables with paths, sizes and
+SHA-256 hashes in a small manifest.
 Do not use a blanket ignored-file deletion: it would also remove useful builds,
 images, toolchains, and qualification bundles.
 

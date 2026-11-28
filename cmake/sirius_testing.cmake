@@ -204,6 +204,7 @@ if(BUILD_TESTS AND SIRIUS_MANDATORY_TESTS)
             "${CMAKE_BINARY_DIR}/generated/sirius/mandatory_runtime_identity_gate.json"
             "${CMAKE_BINARY_DIR}/generated/sirius/mandatory_gate_junit.xml"
             "${CMAKE_BINARY_DIR}/generated/sirius/mandatory_gate_ctest.log"
+        USES_TERMINAL
         COMMENT "=== MANDATORY TEST GATE ==="
     )
 
@@ -234,6 +235,7 @@ if(BUILD_TESTS AND SIRIUS_MANDATORY_TESTS)
             "${SIRIUS_NATIVE_BUILD_GATE_STAMP}"
             "${CMAKE_BINARY_DIR}/generated/sirius/native_build_gate_junit.xml"
             "${CMAKE_BINARY_DIR}/generated/sirius/native_build_gate_ctest.log"
+        USES_TERMINAL
         COMMENT "=== NATIVE BUILD NON-RENDER EVIDENCE GATE ==="
     )
     message(STATUS "Mandatory test gating: ENABLED")

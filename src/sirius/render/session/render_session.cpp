@@ -468,7 +468,7 @@ void RenderSession::SetupActions() {
     fsm_.SetEntryAction([this](SessionState state) { OnEnterState(state); });
 
     fsm_.SetTransitionAction([](SessionState from, SessionEvent event, SessionState to) {
-        std::cout << "[Session] " << StateName(from) << " --" << EventName(event) << "--> "
+        std::clog << "[Session] " << StateName(from) << " --" << EventName(event) << "--> "
                   << StateName(to) << std::endl;
     });
 }
@@ -519,12 +519,12 @@ base::Expected<void> RenderSession::Initialise() {
         fsm_.Process(SessionEvent::Cancel);
         return {};
     }
-    std::cout << "[Session] Initialising render..." << std::endl;
-    std::cout << "  Resolution: " << config_.width << " x " << config_.height << std::endl;
+    std::clog << "[Session] Initialising render..." << std::endl;
+    std::clog << "  Resolution: " << config_.width << " x " << config_.height << std::endl;
     if (config_.backend == RenderBackend::Cpu) {
-        std::cout << "  Tile size:  " << config_.tile_size << std::endl;
+        std::clog << "  Tile size:  " << config_.tile_size << std::endl;
     }
-    std::cout << "  Samples:    " << config_.samples_per_pixel << std::endl;
+    std::clog << "  Samples:    " << config_.samples_per_pixel << std::endl;
 
     display_.Initialise(config_.width, config_.height);
     // CPU totals are set after the physical sampling path is known. Vulkan
@@ -539,7 +539,7 @@ base::Expected<void> RenderSession::Initialise() {
     if (config_.backend == RenderBackend::Vulkan && !external_step_executor_) {
         const std::size_t point_star_count =
             config_.point_starfield ? config_.point_starfield_config.star_count : 0;
-        std::cout << kSceneEvidencePrefix << SessionSceneEvidenceJson(config_, point_star_count)
+        std::clog << kSceneEvidencePrefix << SessionSceneEvidenceJson(config_, point_star_count)
                   << std::endl;
         if (progress_.GetCancellationToken().IsCancelled()) {
             fsm_.Process(SessionEvent::Cancel);
@@ -556,9 +556,9 @@ base::Expected<void> RenderSession::Initialise() {
         MetricConstructionParametersFor(config_);
     metric_ = core::CreateCpuMetric(config_.metric_id, metric_parameters);
     if (metric_) {
-        std::cout << "  Metric:     " << metric_->GetName() << std::endl;
+        std::clog << "  Metric:     " << metric_->GetName() << std::endl;
     } else {
-        std::cout << "  Metric:     " << core::MetricInfoFor(config_.metric_id).canonical_name
+        std::clog << "  Metric:     " << core::MetricInfoFor(config_.metric_id).canonical_name
                   << " (GPU backend only)" << std::endl;
     }
 
@@ -579,18 +579,18 @@ base::Expected<void> RenderSession::Initialise() {
     camera_config.aperture = config_.camera_aperture;
     camera_config.focus_distance = config_.camera_focus_distance;
     camera_ = core::CreateCamera(config_.lens_type, camera_config);
-    std::cout << "  Observer:   r=" << camera_config.r << " coordinate units";
+    std::clog << "  Observer:   r=" << camera_config.r << " coordinate units";
     if (core::MetricUsesMass(config_.metric_id)) {
-        std::cout << " (r/M=" << camera_config.r / config_.black_hole_mass << ')';
+        std::clog << " (r/M=" << camera_config.r / config_.black_hole_mass << ')';
     } else if (config_.metric_id == MetricId::MorrisThorne) {
-        std::cout << " (rho/b0=" << camera_config.r / config_.throat_radius << ')';
+        std::clog << " (rho/b0=" << camera_config.r / config_.throat_radius << ')';
     } else if (config_.metric_id == MetricId::Alcubierre) {
         const double scale = core::MetricSceneLengthScale(
             config_.metric_id, config_.black_hole_mass, config_.throat_radius,
             config_.bubble_radius, config_.bubble_sigma);
-        std::cout << " (r/L=" << camera_config.r / scale << ", L=max(R,1/sigma))";
+        std::clog << " (r/L=" << camera_config.r / scale << ", L=max(R,1/sigma))";
     }
-    std::cout << ", theta=" << (camera_config.theta * 180.0 / math::kPi) << " deg" << std::endl;
+    std::clog << ", theta=" << (camera_config.theta * 180.0 / math::kPi) << " deg" << std::endl;
 
     // Geodesic tracer.
     TracerConfig tracer_config;
@@ -676,12 +676,12 @@ base::Expected<void> RenderSession::Initialise() {
         tracer_->SetStepExecutor(external_step_executor_);
         tracer_->SetCancellationCallback([this] { return IsStopping(); });
         if (tracer_config.enable_disk) {
-            std::cout << "  Disk:       r_in=" << tracer_config.disk_inner
+            std::clog << "  Disk:       r_in=" << tracer_config.disk_inner
                       << "M, r_out=" << tracer_config.disk_outer << "M" << std::endl;
         } else if (disk_capable) {
-            std::cout << "  Disk:       disabled" << std::endl;
+            std::clog << "  Disk:       disabled" << std::endl;
         }
-        std::cout << "[Session] Physics engine initialized (geodesic integration enabled)"
+        std::clog << "[Session] Physics engine initialized (geodesic integration enabled)"
                   << std::endl;
     }
 
@@ -701,7 +701,7 @@ base::Expected<void> RenderSession::Initialise() {
             mode_name = "Polarisation";
             break;
     }
-    std::cout << "[Session] Color mode: " << mode_name << std::endl;
+    std::clog << "[Session] Color mode: " << mode_name << std::endl;
 
     // The background texture is a physics input, not decorative packaging:
     // substituting grey changes every escaped ray. Missing resources
@@ -732,11 +732,11 @@ base::Expected<void> RenderSession::Initialise() {
         if (external_step_executor_ && UsesPhysicalPointDetector() && !config_.enable_disk &&
             config_.black_hole_spin > 0.0 && FixedPointDetectorLens(*camera_))
             kerr_detector_catalogue_ = PrepareKerrDetectorCatalogue(*star_index_);
-        std::cout << "[Session] Point-source star field: " << star_index_->Size() << " stars, "
+        std::clog << "[Session] Point-source star field: " << star_index_->Size() << " stars, "
                   << (star_index_->MemoryBytes() / 1024) << " KiB index, beams "
                   << (config_.ray_bundles ? "on" : "off") << std::endl;
     }
-    std::cout << (external_step_executor_ ? kSourceSceneEvidencePrefix : kSceneEvidencePrefix)
+    std::clog << (external_step_executor_ ? kSourceSceneEvidencePrefix : kSceneEvidencePrefix)
               << SessionSceneEvidenceJson(config_, star_index_ ? star_index_->Size() : 0)
               << std::endl;
 
@@ -775,11 +775,11 @@ base::Expected<void> RenderSession::Initialise() {
             }
         }
 
-        std::cout << "[Session] Multi-threaded rendering enabled: " << num_threads_ << " threads"
+        std::clog << "[Session] Multi-threaded rendering enabled: " << num_threads_ << " threads"
                   << std::endl;
     } else {
         num_threads_ = 1;
-        std::cout << "[Session] Single-threaded rendering" << std::endl;
+        std::clog << "[Session] Single-threaded rendering" << std::endl;
     }
 
     // Keep requested tile bounds and publication units. Neighboring small
@@ -789,7 +789,7 @@ base::Expected<void> RenderSession::Initialise() {
                       external_step_executor_ ? device_tile_edge_ : config_.tile_size,
                       point_detector ? kPointDetectorBlockEdge : 0);
     progress_.SetTotals(tiles_.GetTileCount(), config_.samples_per_pixel);
-    std::cout << "  Tiles:      " << tiles_.GetTileCount() << " (spiral work groups)" << std::endl;
+    std::clog << "  Tiles:      " << tiles_.GetTileCount() << " (spiral work groups)" << std::endl;
 
     // Detector coordinators retain sequential root refinement. Independent
     // cell probes use separate tracers so one region can occupy several CPU
@@ -942,7 +942,7 @@ void RenderSession::RenderTile(Tile* tile) {
 // =============================================================================
 void RenderSession::RenderVulkanPath() {
 #ifdef SIRIUS_HAS_VULKAN_BACKEND
-    std::cout << "[Session] Dispatching Vulkan render path..." << std::endl;
+    std::clog << "[Session] Dispatching Vulkan render path..." << std::endl;
 
     CompletedTileCallback tile_outlet;
     {
@@ -976,7 +976,7 @@ void RenderSession::RenderVulkanPath() {
         return;
     }
 
-    std::cout << "[Session] Vulkan render complete: " << stats->metric_name << " on "
+    std::clog << "[Session] Vulkan render complete: " << stats->metric_name << " on "
               << stats->device_name << ", " << stats->tiles_rendered << " tile(s) of "
               << stats->work_tile_edge << "px in " << stats->band_dispatches
               << " governed dispatch(es), " << stats->seconds << "s; governed ray submit/wait "
@@ -988,7 +988,7 @@ void RenderSession::RenderVulkanPath() {
               << stats->initialization_dispatches << " dispatch(es), "
               << stats->initialization_seconds << "s wall, " << stats->initialization_submit_wait_ms
               << "ms submit/wait" << std::endl;
-    std::cout << kVulkanEvidencePrefix << VulkanRenderEvidenceJson(config_, *stats) << std::endl;
+    std::clog << kVulkanEvidencePrefix << VulkanRenderEvidenceJson(config_, *stats) << std::endl;
     fsm_.Process(SessionEvent::AllTilesComplete);
 #else
     error_message_ = "Vulkan backend not compiled in (build without Vulkan development files)";
@@ -1019,7 +1019,7 @@ bool RenderSession::LoadStarfieldTexture(const std::string& path) {
     starfield_data_.assign(data.get(), data.get() + size);
 
     starfield_loaded_ = true;
-    std::cout << "[Session] Loaded starfield texture: " << starfield_width_ << "x"
+    std::clog << "[Session] Loaded starfield texture: " << starfield_width_ << "x"
               << starfield_height_ << " RGBA (" << (size / 1024 / 1024) << " MB)" << std::endl;
 
     return true;
@@ -1029,7 +1029,7 @@ bool RenderSession::LoadStarfieldTexture(const std::string& path) {
 // Output writing.
 // =============================================================================
 base::Expected<void> RenderSession::WriteOutput() {
-    std::cout << "\n[Session] Writing output..." << std::endl;
+    std::clog << "\n[Session] Writing output..." << std::endl;
 
     const int width = config_.width;
     const int height = config_.height;
@@ -1093,7 +1093,7 @@ base::Expected<void> RenderSession::WriteOutput() {
                 }
             } else {
                 if (ext != "ppm") {
-                    std::cout << "[Session] Unrecognised output extension '" << ext
+                    std::clog << "[Session] Unrecognised output extension '" << ext
                               << "'; writing PPM data" << std::endl;
                 }
                 if (!display_.ReadFloatData([&](std::span<const float> pixels) {
@@ -1107,7 +1107,7 @@ base::Expected<void> RenderSession::WriteOutput() {
     }
 
     if (config_.write_output) {
-        std::cout << "[Session] Wrote: " << config_.output_path << std::endl;
+        std::clog << "[Session] Wrote: " << config_.output_path << std::endl;
     }
 
     fsm_.Process(SessionEvent::OutputWritten);
@@ -1118,7 +1118,7 @@ base::Expected<void> RenderSession::WriteOutput() {
 // Session end.
 // =============================================================================
 void RenderSession::OnSessionEnd(SessionState state) {
-    std::cout << "\n[Session] Finished with state: " << StateName(state) << std::endl;
+    std::clog << "\n[Session] Finished with state: " << StateName(state) << std::endl;
 
     std::string message;
     switch (state) {
@@ -1172,7 +1172,7 @@ void RenderSession::RenderTilesParallel() {
     worker_threads_.clear();
     worker_threads_.reserve(num_threads_);
 
-    std::cout << "[Session] Starting " << num_threads_ << " worker threads..." << std::endl;
+    std::clog << "[Session] Starting " << num_threads_ << " worker threads..." << std::endl;
 
     for (int i = 0; i < num_threads_; ++i) {
         worker_threads_.emplace_back(&RenderSession::WorkerThread, this, i);
@@ -1185,7 +1185,7 @@ void RenderSession::RenderTilesParallel() {
     }
     worker_threads_.clear();
 
-    std::cout << "\n[Session] All worker threads completed" << std::endl;
+    std::clog << "\n[Session] All worker threads completed" << std::endl;
 
     if (progress_.GetCancellationToken().IsCancelled()) {
         fsm_.Process(SessionEvent::Cancel);

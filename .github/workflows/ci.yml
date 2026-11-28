@@ -5,7 +5,7 @@ name: ci
 
 on:
   push:
-    branches: [main, rebuild/dngr-parity]
+    branches: [main]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -275,9 +275,6 @@ jobs:
             bin/**/generated/sirius/*gate*.log
             bin/**/Testing/Temporary/LastTest.log
             bin/**/Testing/Temporary/LastTestsFailed.log
-            linux-tests.xml
-            windows-tests.xml
-            macos-tests.xml
           if-no-files-found: ignore
 
   integration-macos-no-render:
@@ -348,9 +345,6 @@ jobs:
             bin/**/generated/sirius/*gate*.log
             bin/**/Testing/Temporary/LastTest.log
             bin/**/Testing/Temporary/LastTestsFailed.log
-            linux-tests.xml
-            windows-tests.xml
-            macos-tests.xml
           if-no-files-found: ignore
 
   linux-gate:
@@ -387,10 +381,8 @@ jobs:
             -print0 | xargs -0 clang-format-18 --dry-run --Werror
       - name: Configure
         run: cmake --preset linux-ci
-      - name: Build (strict, mandatory gate on)
-        run: cmake --build --preset linux-ci -j"$(nproc)"
-      - name: Test estate
-        run: ctest --preset linux-ci -j"$(nproc)"
+      - name: Build and run the Mandatory gate
+        run: cmake --build --preset linux-ci --target RunMandatoryTests -j"$(nproc)"
       - name: Label file freshness
         run: python3 scripts/generate-ctest-labels.py --check
       - name: Preserve gate diagnostics
@@ -404,9 +396,6 @@ jobs:
             bin/**/generated/sirius/*gate*.log
             bin/**/Testing/Temporary/LastTest.log
             bin/**/Testing/Temporary/LastTestsFailed.log
-            linux-tests.xml
-            windows-tests.xml
-            macos-tests.xml
           if-no-files-found: ignore
 
   linux-sanitizers:
@@ -456,9 +445,6 @@ jobs:
             bin/**/generated/sirius/*gate*.log
             bin/**/Testing/Temporary/LastTest.log
             bin/**/Testing/Temporary/LastTestsFailed.log
-            linux-tests.xml
-            windows-tests.xml
-            macos-tests.xml
           if-no-files-found: ignore
 
   windows-build:
@@ -610,9 +596,7 @@ jobs:
             bin/**/generated/sirius/*gate*.log
             bin/**/Testing/Temporary/LastTest.log
             bin/**/Testing/Temporary/LastTestsFailed.log
-            linux-tests.xml
             windows-tests.xml
-            macos-tests.xml
             bin/windows-msvc/generated/sirius/windows_vulkan_preflight_inventory.json
             bin/windows-msvc/generated/sirius/windows_vulkan_preflight_identity.json
             bin/windows-msvc/generated/sirius/windows_vulkan_preflight.xml
@@ -701,9 +685,6 @@ jobs:
             bin/**/generated/sirius/*gate*.log
             bin/**/Testing/Temporary/LastTest.log
             bin/**/Testing/Temporary/LastTestsFailed.log
-            linux-tests.xml
-            windows-tests.xml
-            macos-tests.xml
             ${{ runner.temp }}/sirius-macos-runtime/*/native-runtime-tests.xml
             ${{ runner.temp }}/sirius-macos-runtime/*/native-runtime-transcript.log
             ${{ runner.temp }}/sirius-macos-runtime/*/native-provider-modules.json
