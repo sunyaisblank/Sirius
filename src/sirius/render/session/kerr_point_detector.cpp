@@ -1622,7 +1622,7 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
     };
     // Count the indexed windows by their endpoints before choosing a search.
     // A complete parent set can be larger than a child's indexed window.
-    const auto smaller_window = [&]() -> std::optional<std::size_t> {
+    const auto count_window = [&](std::size_t limit) -> std::optional<std::size_t> {
         std::size_t count = 0;
         for (const bool hemisphere : {north, !north}) {
             if (!hemisphere_reachable(hemisphere)) continue;
@@ -1630,13 +1630,23 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
                 const auto window = row_window(row, hemisphere);
                 if (!window) continue;
                 const auto size = row.Count(*window);
-                if (!size || *size > containing_sources.size() - count) return {};
+                if (!size || *size > limit - count) return {};
                 count += *size;
             }
         }
         return count;
     };
-    const auto indexed_count = containing_sources.empty() ? std::nullopt : smaller_window();
+    const bool may_subdivide = mode == PointDetectorQueryMode::RefiningDiscovery;
+    const auto indexed_count =
+        containing_sources.empty() && !may_subdivide
+            ? std::nullopt
+            : count_window(containing_sources.empty() ? candidates.indices.size()
+                                                      : containing_sources.size());
+    // The index can cover a wider band than the exact cell. Subdivide
+    // when its entries do not fit the bounded discovery list, without
+    // drawing a conclusion about the radiance of the parent.
+    if (may_subdivide && containing_sources.empty() && !indexed_count)
+        return PointDetectorCandidates{.subdivide = true};
     if (indexed_count && *indexed_count == 0) return candidates;
     if (containing_sources.empty() || indexed_count) {
         if (!search(north) || (sky->crosses_quarter && !search(!north))) return prove_conditioned();

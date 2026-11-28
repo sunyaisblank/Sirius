@@ -345,6 +345,7 @@ class FilmCertificateCache {
     }
 
     void Remember(const PointDetectorCell& domain, const PointDetectorCandidates& candidates) {
+        if (candidates.subdivide) return;
         Evidence evidence;
         if (candidates.count == 1 && candidates.regular_roots) {
             const auto& root = candidates.regular_roots->front();
@@ -1313,6 +1314,7 @@ class Detector {
         // Near the last split, a tight catalogue proof can settle the
         // rectangle before the shared detector traces its full stencil.
         const bool tighten = terminal_proof_ && cell.depth + 2 == policy_.maximum_depth;
+        const bool may_subdivide = terminal_proof_ && cell.depth + 3 == policy_.maximum_depth;
         const auto certified_sources =
             candidate_query_ ? QueryCatalogueBound([&](std::size_t& remaining) {
                 const PointDetectorCell box{cell.lower, cell.upper};
@@ -1321,12 +1323,19 @@ class Detector {
                             box, remaining, PointDetectorQueryMode::Terminal, containing))
                         return tight;
                 }
-                return (*candidate_query_)(box, remaining, PointDetectorQueryMode::Discovery,
+                return (*candidate_query_)(box, remaining,
+                                           may_subdivide ? PointDetectorQueryMode::RefiningDiscovery
+                                                         : PointDetectorQueryMode::Discovery,
                                            containing);
             })
                              : std::nullopt;
         if (certified_sources && certified_sources->count > certified_sources->indices.size())
             Fail(PointDetectorFailure::InvalidInput);
+        if (certified_sources && certified_sources->subdivide) {
+            if (!may_subdivide) Fail(PointDetectorFailure::InvalidInput);
+            result.regular = false;
+            return result;
+        }
         if (certified_sources && certified_sources->count == 0) {
             result.certified_dark = true;
             return result;
@@ -1972,6 +1981,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                     const auto sources =
                         candidate_query({child.lower, child.upper}, remaining,
                                         PointDetectorQueryMode::Terminal, containing_sources);
+                    if (sources && sources->subdivide) return false;
                     if (sources && sources->count == 0) return true;
                     if (!sources || !sources->regular_roots) {
                         if (child.depth >= maximum_proof_depth || remaining == 0) return false;
