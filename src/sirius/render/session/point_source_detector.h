@@ -95,6 +95,7 @@ struct PointDetectorError {
     PointDetectorFailure reason;
     PointDetectorStatistics statistics;
     std::optional<PointDetectorWorkLimit> work_limit = {};
+    std::optional<PointDetectorWorkLimit> shared_work_limit = {};
 };
 
 using PointDetectorSampler = std::function<std::expected<PointDetectorProbe, PointDetectorFailure>(

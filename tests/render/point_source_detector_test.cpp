@@ -1166,6 +1166,28 @@ TEST(PointSourceDetector, GroupNeverPublishesEarlierLeavesAfterFailureOrCancella
     EXPECT_EQ(calls, 0u);
     std::vector<PointDetectorFootprint> too_many(kPointDetectorBatchCapacity + 1);
     EXPECT_FALSE(EvaluatePointDetectorGroup(catalogue, 1, too_many, sample, {}));
+
+    std::array<PointDetectorFootprint, 4> adjacent{};
+    for (unsigned i = 0; i < adjacent.size(); ++i)
+        adjacent[i].centre = {double(i % 2), double(i / 2)};
+    auto visit_policy = PointDetectorPolicy{};
+    visit_policy.maximum_candidate_visits = 1;
+    const auto visible = [](DetectorCoordinate q) {
+        return Gnomonic(kScale * q[0], kScale * q[1], kScale, kScale);
+    };
+    const PointDetectorCandidateQuery exhaust_visits =
+        [](const PointDetectorCell&, std::size_t& remaining, PointDetectorQueryMode,
+           std::span<const std::uint32_t>) -> std::optional<PointDetectorCandidates> {
+        remaining = 0;
+        return {};
+    };
+    const core::StarfieldSpatialIndex local_stars({Star(0, 0)});
+    const auto exhausted = EvaluatePointDetectorGroup(local_stars, 1, adjacent, visible, {},
+                                                      visit_policy, {}, {}, {}, {}, exhaust_visits);
+    ASSERT_FALSE(exhausted);
+    EXPECT_EQ(exhausted.error().reason, PointDetectorFailure::WorkLimit);
+    EXPECT_EQ(exhausted.error().work_limit, PointDetectorWorkLimit::RetryAllowance);
+    EXPECT_EQ(exhausted.error().shared_work_limit, PointDetectorWorkLimit::CandidateVisits);
 }
 
 TEST(PointSourceDetector, SharedDiscoveryDeclinesMalformedExhaustedAndCancelledBatches) {
