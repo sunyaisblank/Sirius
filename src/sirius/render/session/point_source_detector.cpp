@@ -284,8 +284,8 @@ struct ContainingCandidates {
     std::size_t count = 0;
 };
 
-using DiscoveryCandidateQuery = std::function<std::optional<PointDetectorCandidates>(
-    const PointDetectorCell&, std::size_t&, const ContainingCandidates&)>;
+using DetectorCandidateQuery = std::function<std::optional<PointDetectorCandidates>(
+    const PointDetectorCell&, std::size_t&, PointDetectorQueryMode, const ContainingCandidates&)>;
 using TerminalProof = std::function<std::optional<CertifiedImages>(
     const Coordinate&, const Coordinate&, std::size_t&, const ContainingCandidates&)>;
 
@@ -554,12 +554,12 @@ std::vector<OriginalBeamSupport> EncloseOriginalSupport(
 
 std::optional<PointDetectorCandidates> QueryTransformedSources(
     const PointDetectorFootprint& footprint, const PointDetectorCell& cell,
-    const PointDetectorCandidateQuery& query, std::size_t& remaining,
+    const PointDetectorCandidateQuery& query, std::size_t& remaining, PointDetectorQueryMode mode,
     const ContainingCandidates& containing) {
     const auto region = EncloseFilmCell(footprint, cell);
     if (!region) return {};
-    auto sources = query(*region, remaining, PointDetectorQueryMode::Discovery,
-                         ContainedSources(footprint, *region, containing));
+    auto sources =
+        query(*region, remaining, mode, ContainedSources(footprint, *region, containing));
     if (!sources) return sources;
     if (sources->regular_roots) {
         if (sources->count > sources->regular_roots->size()) return {};
@@ -596,7 +596,7 @@ class Detector {
              const PointDetectorDarkCell& dark_cell, unsigned minimum_invisible_depth = 0,
              const ScalarCellBound* cell_bound = nullptr,
              const GroupedCellBound* grouped_cell_bound = nullptr,
-             const DiscoveryCandidateQuery* candidate_query = nullptr,
+             const DetectorCandidateQuery* candidate_query = nullptr,
              std::span<const OriginalBeamSupport> original_support = {},
              const TerminalProof* terminal_proof = nullptr)
         : catalogue_(catalogue),
@@ -1310,9 +1310,19 @@ class Detector {
             return result;
         }
         result.containing_sources = containing;
+        // Near the last split, a tight catalogue proof can settle the
+        // rectangle before the shared detector traces its full stencil.
+        const bool tighten = terminal_proof_ && cell.depth + 2 == policy_.maximum_depth;
         const auto certified_sources =
             candidate_query_ ? QueryCatalogueBound([&](std::size_t& remaining) {
-                return (*candidate_query_)({cell.lower, cell.upper}, remaining, containing);
+                const PointDetectorCell box{cell.lower, cell.upper};
+                if (tighten) {
+                    if (auto tight = (*candidate_query_)(
+                            box, remaining, PointDetectorQueryMode::Terminal, containing))
+                        return tight;
+                }
+                return (*candidate_query_)(box, remaining, PointDetectorQueryMode::Discovery,
+                                           containing);
             })
                              : std::nullopt;
         if (certified_sources && certified_sources->count > certified_sources->indices.size())
@@ -1802,7 +1812,7 @@ class Detector {
     unsigned minimum_invisible_depth_;
     const ScalarCellBound* cell_bound_;
     const GroupedCellBound* grouped_cell_bound_;
-    const DiscoveryCandidateQuery* candidate_query_;
+    const DetectorCandidateQuery* candidate_query_;
     std::span<const OriginalBeamSupport> original_support_;
     const TerminalProof* terminal_proof_;
     PointDetectorStatistics statistics_;
@@ -1921,12 +1931,13 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                 const auto region = EncloseFilmCell(discovery_chart, {box_lower, box_upper});
                 return region && dark_cell(region->lower, region->upper, splits);
             };
-        DiscoveryCandidateQuery normalized_candidates;
+        DetectorCandidateQuery normalized_candidates;
         if (candidate_query)
             normalized_candidates = [&](const PointDetectorCell& cell, std::size_t& remaining,
+                                        PointDetectorQueryMode mode,
                                         const ContainingCandidates& containing) {
                 return QueryTransformedSources(discovery_chart, cell, candidate_query, remaining,
-                                               containing);
+                                               mode, containing);
             };
         TerminalProof terminal_proof;
         if (!sector_work.empty() && grouped_cell_bound && finite_tail::RoundingEnvironment())
@@ -2369,12 +2380,13 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                             const auto region = EncloseFilmCell(footprint, {lower, upper});
                             return region && dark_cell(region->lower, region->upper, splits);
                         };
-                    DiscoveryCandidateQuery original_candidates;
+                    DetectorCandidateQuery original_candidates;
                     if (query)
                         original_candidates = [&](const PointDetectorCell& cell,
                                                   std::size_t& remaining,
+                                                  PointDetectorQueryMode mode,
                                                   const ContainingCandidates& containing) {
-                            return QueryTransformedSources(footprint, cell, query, remaining,
+                            return QueryTransformedSources(footprint, cell, query, remaining, mode,
                                                            containing);
                         };
                     ScalarCellBound original_bound;
