@@ -71,28 +71,59 @@ inline std::optional<WindingTail> EncloseWindingTail(
     constexpr unsigned panels = 256;
     const Range width = kPiBounds / Range(panels);
     FilmJet period{}, half_azimuth{};
+    std::array<std::array<Range, 2>, 2> integrated_derivatives{};
     for (unsigned i = 0; i < panels; ++i) {
         const auto [t, phi] = integrands(Square(SineLobe(Range(i, i + 1) * width)));
         period = period + t * FilmJet(width);
         half_azimuth = half_azimuth + phi * FilmJet(width);
+        for (unsigned axis = 0; axis < 2; ++axis) {
+            // The absolute integral covers any fixed portion of the half-libration.
+            integrated_derivatives[0][axis] =
+                integrated_derivatives[0][axis] + Abs(t.derivative[axis]) * width;
+            integrated_derivatives[1][axis] =
+                integrated_derivatives[1][axis] + Abs(phi.derivative[axis]) * width;
+        }
     }
     if (!(half_azimuth.derivative[0].lo > 0.0 && period.value.lo > 0.0)) return {};
-    const auto [time_density, angle_density] = integrands({0.0, 1.0});
     const Range amplitude = sqrt(amplitude2.value);
     const Range initial_distance = amplitude2.value - Square(Abs(launch_mu));
     const Range final_distance = amplitude * Range(catalogue_clearance);
     if (!(initial_distance.lo > 0.0 && final_distance.lo > 0.0)) return {};
-    const Range turn_gradient =
-        (Abs(launch_mu) / sqrt(initial_distance) + amplitude / sqrt(final_distance)) /
-        (Range(2.0) * amplitude2.value);
-    const auto endpoint_bound = [&](const FilmJet& integrand, unsigned axis) {
-        return Range(2.0) * kPiBounds * Abs(integrand.derivative[axis]) +
-               Abs(integrand.value) * turn_gradient * Abs(amplitude2.derivative[axis]);
+
+    const auto launch_densities = integrands(Square(launch_mu) / amplitude2.value);
+    const Range launch_gain = Abs(launch_mu) / sqrt(initial_distance);
+    // For a source at mu <= A - clearance, mu/(A + mu) <= 1/2 and
+    // mu/(A - mu) <= A/clearance. Multiply them before taking the root.
+    const Range source_gain = sqrt(amplitude / (Range(2.0) * Range(catalogue_clearance)));
+    if (!launch_gain.Finite() || !source_gain.Finite()) return {};
+    // Evaluate the moving endpoint's density near its allowed angle.
+    // A large density away from the turn cannot amplify the turn's slope.
+    std::array<double, 2> final_movement{};
+    constexpr unsigned angular_bands = 16;
+    for (unsigned i = 0; i < angular_bands; ++i) {
+        const double top = double(i + 1) / angular_bands;
+        const auto part = integrands(Range(double(i) / angular_bands, top));
+        double gain = source_gain.hi;
+        if (top < 1.0) {
+            const Range band_gain = sqrt(Range(top) / (Range(1.0) - Range(top)));
+            gain = std::min(gain, band_gain.hi);
+        }
+        for (unsigned j = 0; j < part.size(); ++j) {
+            const Range movement = Abs(part[j].value) * Range(gain);
+            if (!movement.Finite()) return {};
+            final_movement[j] = std::max(final_movement[j], movement.hi);
+        }
+    }
+    const auto endpoint_bound = [&](unsigned component, unsigned axis) {
+        const Range movement =
+            Abs(launch_densities[component].value) * launch_gain + Range(final_movement[component]);
+        return Range(2.0) * integrated_derivatives[component][axis] +
+               movement * Abs(amplitude2.derivative[axis]) / (Range(2.0) * amplitude2.value);
     };
     const Range period_radial = Abs(period.derivative[0]);
-    const Range time_end_radial = endpoint_bound(time_density, 0);
-    const Range az_end_radial = endpoint_bound(angle_density, 0);
-    const Range az_end_scale = endpoint_bound(angle_density, 1);
+    const Range time_end_radial = endpoint_bound(0, 0);
+    const Range az_end_radial = endpoint_bound(1, 0);
+    const Range az_end_scale = endpoint_bound(1, 1);
     const Range az_half_scale = Abs(half_azimuth.derivative[1]);
     const Range spin_radial = Abs(radial.spin_remainder.radial);
     const Range log_slope(-latitude.slope_upper);

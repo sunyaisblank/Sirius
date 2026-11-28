@@ -2,6 +2,7 @@
 #include "sirius/core/camera.h"
 #include "sirius/core/camera_sampling.h"
 #include "sirius/core/kerr_detector/finite_screen.h"
+#include "sirius/core/kerr_detector/winding_tail.h"
 #include "sirius/core/metrics/kerr_schild_family.h"
 #include "sirius/render/session/point_source_detector.h"
 #include "sirius/render/session/ray_work_queue.h"
@@ -93,6 +94,27 @@ TEST(PointSourceDetector, HighWindingKerrLongitudeSlopeStaysNegative) {
     EXPECT_LT(derivative->conditioned_radial_slope.hi, 0.0);
     EXPECT_GT(derivative->latitude_log_slope_magnitude.lo, 0.0);
     EXPECT_GT(derivative->mu_speed.lo, 0.0);
+
+    // A regular source close to the polar turn in the dense Kerr fixture.
+    const Range turning_radius(0.28663738403840983, 0.28663963355250599);
+    const Range turning_scale(0.0, 0x1p-21);
+    const Range launch_mu(0x1.63a1a7e0b737cp-3, 0x1.63a1a7e0b739dp-3);
+    const Range inverse_start(0x1.111111111110cp-5, 0x1.111111111111cp-5);
+    const Range film_determinant(0x1.215d63c818bc2p-8, 0x1.2524bb5487a1ap-8);
+    constexpr double clearance = 1.0648874802954287e-05;
+    const auto radial = detector::EncloseRegularizedRadialPhase(1.0, .9, turning_radius,
+                                                                turning_scale, inverse_start, 128);
+    ASSERT_TRUE(radial);
+    const auto latitude = detector::EncloseLatitudeRootMonotonicity(
+        1.0, .9, turning_radius, turning_scale, launch_mu, clearance, *radial);
+    ASSERT_TRUE(latitude);
+    const auto tail =
+        detector::EncloseWindingTail(1.0, .9, turning_radius, turning_scale, launch_mu, clearance,
+                                     film_determinant, *radial, *latitude, 8);
+    ASSERT_TRUE(tail);
+    EXPECT_LE(tail->first_winding, 1024U);
+    EXPECT_GT(tail->azimuth_slope_per_winding_lower, 0.0);
+    EXPECT_GT(tail->source_polar_speed_lower, 0.0);
 }
 
 void CheckIndependentMovingKerrFlux(backend::TraceStepExecutor* executor = nullptr) {
