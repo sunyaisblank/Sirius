@@ -932,6 +932,41 @@ TEST(PointSourceDetector, AdjacentFourByFourBeamsShareOneImageDiscovery) {
             }
         }
     }
+    // A certified image can lie inside the shared search region and
+    // outside every original beam. It must not spend either root probe.
+    for (const bool outside : {false, true}) {
+        SCOPED_TRACE(outside);
+        const core::StarfieldSpatialIndex catalogue(
+            {Star((outside ? 5.97 : 5.84) * kScale, 1.2 * kScale)});
+        const auto& star = catalogue.Stars().front();
+        const double x = double(star.direction_y) / star.direction_x / kScale;
+        const double y = double(star.direction_z) / star.direction_x / kScale;
+        const PointDetectorCell root{{x - 1e-10, y - 1e-10}, {x + 1e-10, y + 1e-10}};
+        bool offered = false;
+        const PointDetectorCandidateQuery query =
+            [&](const PointDetectorCell& cell, std::size_t&, PointDetectorQueryMode,
+                std::span<const std::uint32_t>) -> std::optional<PointDetectorCandidates> {
+            PointDetectorCandidates result;
+            for (unsigned axis = 0; axis < 2; ++axis)
+                if (cell.upper[axis] < root.lower[axis] || root.upper[axis] < cell.lower[axis])
+                    return result;
+            offered = true;
+            result.count = 1;
+            result.indices[0] = 0;
+            result.source_hull = root;
+            result.regular_roots.emplace().front() = root;
+            return result;
+        };
+        const auto result = EvaluatePointDetectorGroup(catalogue, 1, footprints, sample, {}, {}, {},
+                                                       {}, {}, {}, query);
+        ASSERT_TRUE(result) << static_cast<int>(result.error().reason);
+        ASSERT_TRUE(offered);
+        EXPECT_EQ(result->statistics.probes, outside ? 0U : 2U);
+        const auto illuminated = std::ranges::count_if(result->samples, [](const auto& beam) {
+            return std::ranges::any_of(beam.rgb, [](double value) { return value > 0.0; });
+        });
+        EXPECT_EQ(illuminated, outside ? 0 : 1);
+    }
 }
 
 TEST(PointSourceDetector, FourByFourProbeLoanPreservesCachedRaysAndCancellation) {

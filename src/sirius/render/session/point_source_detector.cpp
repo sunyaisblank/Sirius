@@ -584,6 +584,7 @@ std::optional<PointDetectorCandidates> QueryTransformedSources(
             if (hull.upper[axis] < child->lower[axis] || child->upper[axis] < hull.lower[axis])
                 sources->occupied_children &= ~(1U << i);
     }
+    sources->source_hull = EncloseDetectorRoot(footprint, hull);
     return sources;
 }
 
@@ -1271,6 +1272,13 @@ class Detector {
         return {};
     }
 
+    bool OutsideOriginalSupport(const PointDetectorCell& cell) const {
+        return !original_support_.empty() &&
+               std::ranges::all_of(original_support_, [&](const OriginalBeamSupport& support) {
+                   return support.Excludes(cell);
+               });
+    }
+
     Estimate Measure(const Cell& cell, const std::optional<CertifiedImages>& inherited = {},
                      const ContainingCandidates& containing = {}) {
         Estimate result;
@@ -1278,10 +1286,7 @@ class Detector {
             result.certified_dark = true;
             return result;
         }
-        if (!original_support_.empty() &&
-            std::ranges::all_of(original_support_, [&](const OriginalBeamSupport& support) {
-                return support.Excludes({cell.lower, cell.upper});
-            })) {
+        if (OutsideOriginalSupport({cell.lower, cell.upper})) {
             CheckCancellation();
             ++statistics_.outside_original_support;
             result.certified_dark = true;
@@ -1317,6 +1322,14 @@ class Detector {
             return result;
         }
         if (certified_sources) {
+            // The cell can overlap a beam while every possible image
+            // lies beyond the original Gaussian disks.
+            if (certified_sources->source_hull &&
+                OutsideOriginalSupport(*certified_sources->source_hull)) {
+                ++statistics_.outside_original_support;
+                result.certified_dark = true;
+                return result;
+            }
             if (certified_sources->regular_roots &&
                 certified_sources->count <= kPointDetectorRegularImageCapacity) {
                 CertifiedImages certificates;
