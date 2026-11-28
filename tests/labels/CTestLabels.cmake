@@ -1594,6 +1594,7 @@ set_tests_properties(
     RenderSessionProbe.CpuThinDiskPublishedLinearChannelsMatchIndependentFirstEventPhysics
     RenderSessionProbe.EveryRegisteredCpuMetricCompletesAFrame
     RenderSessionProbe.ExhaustedNonKerrRayCannotPublishACompletedBlackFrame
+    RenderSessionProbe.FailingTilePreviewReportsOneWarningAndKeepsRendering
     RenderSessionProbe.FilmAffectsDisplayOutputButNeverLinearExr
     RenderSessionProbe.LaterGoodCameraSampleCannotEraseCpuNumericalFailure
     RenderSessionProbe.NumericalRayFailureKeepsCpuTilesPrivateAndPreventsOutput

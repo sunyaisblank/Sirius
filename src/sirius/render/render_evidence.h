@@ -20,4 +20,7 @@ inline constexpr std::string_view kVulkanEvidencePrefix = "[Vulkan] Render evide
 [[nodiscard]] std::string VulkanRenderEvidenceJson(const SessionConfig& config,
                                                    const VulkanRenderStats& stats);
 
+enum class TilePreviewFailure { Callback, Snapshot, VulkanTile };
+void ReportTilePreviewFailure(TilePreviewFailure failure);
+
 }  // namespace sirius::render

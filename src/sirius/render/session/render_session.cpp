@@ -892,7 +892,8 @@ void RenderSession::PublishCompletedTile(int x, int y, int width, int height,
     try {
         callback(x, y, width, height, rgba);
     } catch (...) {
-        std::cerr << "[Session] completed-tile callback threw; radiance retained" << std::endl;
+        if (!preview_callback_failure_reported_.test_and_set(std::memory_order_relaxed))
+            ReportTilePreviewFailure(TilePreviewFailure::Callback);
     }
     tile_callback_frame = frame.previous;
 }
@@ -906,7 +907,8 @@ void RenderSession::PublishCompletedTile(const Tile& tile) {
         const auto rgba = display_.SnapshotTileData(tile.x, tile.y, tile.width, tile.height);
         PublishCompletedTile(tile.x, tile.y, tile.width, tile.height, rgba);
     } catch (...) {
-        std::cerr << "[Session] completed-tile snapshot failed; radiance retained" << std::endl;
+        if (!preview_snapshot_failure_reported_.test_and_set(std::memory_order_relaxed))
+            ReportTilePreviewFailure(TilePreviewFailure::Snapshot);
     }
 }
 

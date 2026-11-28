@@ -5,12 +5,28 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cstdio>
 #include <iomanip>
 #include <limits>
 #include <locale>
 #include <sstream>
 
 namespace sirius::render {
+
+void ReportTilePreviewFailure(TilePreviewFailure failure) {
+    const char* component = "render_session";
+    const char* stage = "callback";
+    if (failure == TilePreviewFailure::Snapshot) stage = "snapshot";
+    if (failure == TilePreviewFailure::VulkanTile) {
+        component = "vulkan_renderer";
+        stage = "tile_publication";
+    }
+    std::fprintf(stderr,
+                 "SIRIUS_EVENT {\"schema\":\"sirius-runtime-event-v1\",\"severity\":\"warning\","
+                 "\"component\":\"%s\",\"event\":\"tile_preview_degraded\",\"stage\":\"%s\","
+                 "\"radiance_retained\":true}\n",
+                 component, stage);
+}
 
 std::string SessionSceneEvidenceJson(const SessionConfig& config, std::size_t point_star_count) {
     const char* backend = nullptr;

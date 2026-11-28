@@ -28,6 +28,7 @@
 #include "sirius/core/starfield.h"
 #include "sirius/render/dispatch_governor.h"
 #include "sirius/render/pixel_sampling.h"
+#include "sirius/render/render_evidence.h"
 #include "sirius/render/session/display_buffer.h"
 #include "sirius/render/session/render_session.h"
 #include "sirius/render/trace_continuation.h"
@@ -1183,6 +1184,7 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(const SessionConfig& config,
                                     0.0f);
 
     int tiles_done = 0;
+    bool preview_failure_reported = false;
     std::int64_t band_dispatches = 0;
     std::array<std::int64_t, 3> continuation_dispatches{};
     std::array<double, 3> maximum_continuation_ms{};
@@ -1403,7 +1405,10 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(const SessionConfig& config,
                                     [](float value) { return std::isfinite(value); }))
                         on_completed_tile(ox, oy, tw, th, completed);
                 } catch (...) {
-                    std::cerr << "[Vulkan] completed-tile preview failed; radiance retained\n";
+                    if (!preview_failure_reported) {
+                        preview_failure_reported = true;
+                        ReportTilePreviewFailure(TilePreviewFailure::VulkanTile);
+                    }
                 }
             }
             ++tiles_done;

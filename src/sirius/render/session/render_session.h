@@ -347,6 +347,8 @@ class RenderSession {
     CompletionCallback completion_callback_;
     CompletedTileCallback completed_tile_callback_;
     mutable std::mutex callback_mutex_;
+    std::atomic_flag preview_callback_failure_reported_{};
+    std::atomic_flag preview_snapshot_failure_reported_{};
 
     // Physics components. metric_ is null when the CPU path cannot represent the
     // requested spacetime; the scheduler then refuses rather than substituting.

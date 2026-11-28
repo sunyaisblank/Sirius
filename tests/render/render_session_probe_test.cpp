@@ -614,6 +614,49 @@ TEST(RenderSessionProbe, StartIsAsynchronousAndCancellationIsTerminalWithoutOutp
     EXPECT_FALSE(fs::exists(tile_output));
 }
 
+TEST(RenderSessionProbe, FailingTilePreviewReportsOneWarningAndKeepsRendering) {
+    SessionConfig config;
+    config.width = config.height = 4;
+    config.tile_size = 1;
+    config.thread_count = 2;
+    config.samples_per_pixel = 1;
+    config.metric_id = sirius::core::MetricId::Minkowski;
+    config.black_hole_mass = config.black_hole_spin = 0;
+    config.enable_disk = false;
+    config.write_output = false;
+
+    RenderSession session;
+    ASSERT_TRUE(session.Configure(config));
+    std::atomic<unsigned> callbacks{0};
+    session.SetCompletedTileCallback([&](int, int, int, int, std::span<const float>) {
+        ++callbacks;
+        throw std::runtime_error("preview consumer unavailable");
+    });
+    testing::internal::CaptureStderr();
+    const auto terminal = session.Execute();
+    const auto log = testing::internal::GetCapturedStderr();
+    EXPECT_EQ(terminal, SessionState::Complete);
+    EXPECT_EQ(callbacks.load(), 16U);
+
+    std::istringstream lines(log);
+    std::string line;
+    constexpr std::string_view prefix = "SIRIUS_EVENT ";
+    unsigned warnings = 0;
+    while (std::getline(lines, line)) {
+        if (!line.starts_with(prefix)) continue;
+        const auto event = nlohmann::json::parse(line.substr(prefix.size()), nullptr, false);
+        ASSERT_TRUE(event.is_object()) << line;
+        EXPECT_EQ(event.at("schema"), "sirius-runtime-event-v1");
+        EXPECT_EQ(event.at("severity"), "warning");
+        EXPECT_EQ(event.at("component"), "render_session");
+        EXPECT_EQ(event.at("event"), "tile_preview_degraded");
+        EXPECT_EQ(event.at("stage"), "callback");
+        EXPECT_EQ(event.at("radiance_retained"), true);
+        ++warnings;
+    }
+    EXPECT_EQ(warnings, 1U) << log;
+}
+
 TEST(RenderSessionProbe, CancellationInterruptsAnActivePrivateRayBeforePublication) {
     struct BlockingExecutor final : sirius::backend::TraceStepExecutor {
         std::promise<void> entered, resume;
