@@ -271,11 +271,10 @@ struct PolarCorrections {
 
 // Enclose signed latitude and unwrapped azimuth. With a source direction,
 // enclose the scaled polar time and longitude residuals of that image instead.
-inline std::optional<AffineFilmMap> EncloseAffineFilmMap(double mass, double spin,
-                                                         const AffineLaunch& launch,
-                                                         const std::function<bool()>& cancelled,
-                                                         FilmMapMode mode = FilmMapMode::Fast,
-                                                         const FilmVector* source = nullptr) {
+inline std::optional<AffineFilmMap> EncloseAffineFilmMap(
+    double mass, double spin, const AffineLaunch& launch, const std::function<bool()>& cancelled,
+    FilmMapMode mode = FilmMapMode::Fast, const FilmVector* source = nullptr,
+    std::optional<unsigned> source_quarter = {}) {
     bool tight_polar = mode != FilmMapMode::Fast;
     const PupilAffine lambda = (PupilAffine{} - launch.angular) / (PupilAffine{} - launch.energy);
     const PupilAffine normalized_carter = launch.carter / Square(launch.energy);
@@ -333,7 +332,17 @@ inline std::optional<AffineFilmMap> EncloseAffineFilmMap(double mass, double spi
         quarter = static_cast<unsigned>(count.lo);
     }
     const unsigned last = static_cast<unsigned>(count.hi);
-    const bool crosses_quarter = quarter != last;
+    // A source exclusion can evaluate a specified quarter even if the
+    // film domain also reaches other quarters. Its time residual rejects
+    // rays that cannot arrive at the source in the specified quarter.
+    if (source_quarter) {
+        if (!source || mode != FilmMapMode::TightSourceSupport ||
+            *source_quarter == std::numeric_limits<unsigned>::max() ||
+            (*source_quarter % 4 < 2 ? (*source)[0].lo < 0.0 : (*source)[0].hi > 0.0))
+            return {};
+        quarter = *source_quarter;
+    }
+    const bool crosses_quarter = !source_quarter && quarter != last;
     if (crosses_quarter &&
         (mode != FilmMapMode::CoverAdjacentQuarter || source || last - quarter != 1))
         return {};
@@ -356,7 +365,7 @@ inline std::optional<AffineFilmMap> EncloseAffineFilmMap(double mass, double spi
     const bool north = quarter % 4 < 2;
     const auto target = increases ? total_time - PupilAffine(quarter) * quarter_time
                                   : PupilAffine(quarter + 1) * quarter_time - total_time;
-    if (!angle_in_chart(target, maximum_target)) return {};
+    if (!source_quarter && !angle_in_chart(target, maximum_target)) return {};
     auto angle = target;
     if (source) {
         // At an image, the catalogue latitude and the local amplitude
