@@ -182,11 +182,17 @@ def workflow_job(workflow: str, name: str) -> str | None:
 
 INTEGRATION_CONDITION = (
     "github.event_name == 'pull_request' || "
-    "(github.event_name == 'workflow_dispatch' && inputs.macos_retained_diagnostic != true)"
+    "(github.event_name == 'workflow_dispatch' && inputs.macos_retained_diagnostic != true "
+    "&& inputs.macos_qualification_only != true)"
 )
 FULL_QUALIFICATION_CONDITION = (
     "github.event_name == 'push' || "
     "(github.event_name == 'workflow_dispatch' && inputs.full_qualification == true "
+    "&& inputs.macos_retained_diagnostic != true && inputs.macos_qualification_only != true)"
+)
+MACOS_QUALIFICATION_CONDITION = (
+    "github.event_name == 'push' || (github.event_name == 'workflow_dispatch' "
+    "&& (inputs.full_qualification == true || inputs.macos_qualification_only == true) "
     "&& inputs.macos_retained_diagnostic != true)"
 )
 MACOS_RETAINED_DIAGNOSTIC_CONDITION = (
@@ -493,7 +499,7 @@ def default_off_boolean_input_valid(workflow: str, name: str) -> bool:
 def integration_boundary_errors(workflow: str) -> list[str]:
     """Keep cheap integration proof distinct from promotable qualification."""
     errors: list[str] = []
-    for name in ("full_qualification", "macos_retained_diagnostic"):
+    for name in ("full_qualification", "macos_retained_diagnostic", "macos_qualification_only"):
         if not default_off_boolean_input_valid(workflow, name):
             errors.append(f"CI {name} dispatch must use a default-off boolean input")
     diagnostic = workflow_job(workflow, "macos-retained-diagnostic")
@@ -631,9 +637,9 @@ def integration_boundary_errors(workflow: str) -> list[str]:
         if job is None:
             errors.append(f"CI full qualification job is missing: {name}")
             continue
-        if re.findall(r"^    if: ([^\n]+)$", job, re.MULTILINE) != [
-            FULL_QUALIFICATION_CONDITION
-        ]:
+        condition = (MACOS_QUALIFICATION_CONDITION if name == "macos-build"
+                     else FULL_QUALIFICATION_CONDITION)
+        if re.findall(r"^    if: ([^\n]+)$", job, re.MULTILINE) != [condition]:
             errors.append(
                 f"CI full qualification requires a push or explicit opted-in dispatch: {name}"
             )
@@ -747,6 +753,9 @@ def verify_integration_boundary_policy() -> None:
         "      macos_retained_diagnostic:\n"
         "        type: boolean\n"
         "        default: false\n"
+        "      macos_qualification_only:\n"
+        "        type: boolean\n"
+        "        default: false\n"
         "jobs:\n"
         + "".join(
             f"  {name}:\n"
@@ -778,7 +787,9 @@ def verify_integration_boundary_policy() -> None:
             for name in NON_RENDER_INTEGRATION_JOBS
         )
         + "".join(
-            f"  {name}:\n    if: {FULL_QUALIFICATION_CONDITION}\n    steps:\n"
+            f"  {name}:\n    if: "
+            f"{MACOS_QUALIFICATION_CONDITION if name == 'macos-build' else FULL_QUALIFICATION_CONDITION}\n"
+            "    steps:\n"
             + (MACOS_PROVIDER_PROVISION_STEP + MACOS_RUNTIME_PROVENANCE_STEP + MACOS_RUNTIME_PRODUCER_STEP
                + macos_runtime_upload if name == "macos-build" else "")
             + (
@@ -876,6 +887,11 @@ def verify_integration_boundary_policy() -> None:
         "github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full_qualification == true)",
     ):
         mutations[condition] = valid.replace(FULL_QUALIFICATION_CONDITION, condition, 1)
+    mutations["macOS-only dispatch runs another runtime"] = valid.replace(
+        FULL_QUALIFICATION_CONDITION, MACOS_QUALIFICATION_CONDITION, 1)
+    mutations["macOS-only dispatch skips macOS runtime"] = valid.replace(
+        f"  macos-build:\n    if: {MACOS_QUALIFICATION_CONDITION}",
+        f"  macos-build:\n    if: {FULL_QUALIFICATION_CONDITION}", 1)
     for condition in (
         "true",
         "github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'",

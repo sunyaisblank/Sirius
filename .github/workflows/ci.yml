@@ -17,6 +17,10 @@ on:
         description: Diagnose retained pipeline compilation without qualification
         type: boolean
         default: false
+      macos_qualification_only:
+        description: Run only the current-source macOS build and MoltenVK qualification
+        type: boolean
+        default: false
 
 jobs:
   # Pull requests prove that the complete strict topology compiles and that the
@@ -25,7 +29,7 @@ jobs:
   # full_qualification additionally runs the complete runtime and sanitizer
   # jobs; native-build attestations still do not claim native runtime readiness.
   integration-no-render:
-    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.macos_retained_diagnostic != true)
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.macos_retained_diagnostic != true && inputs.macos_qualification_only != true)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -69,7 +73,7 @@ jobs:
         run: python3 scripts/generate-ctest-labels.py --check
 
   integration-windows-no-render:
-    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.macos_retained_diagnostic != true)
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.macos_retained_diagnostic != true && inputs.macos_qualification_only != true)
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -278,7 +282,7 @@ jobs:
           if-no-files-found: ignore
 
   integration-macos-no-render:
-    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.macos_retained_diagnostic != true)
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.macos_retained_diagnostic != true && inputs.macos_qualification_only != true)
     runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -348,7 +352,7 @@ jobs:
           if-no-files-found: ignore
 
   linux-gate:
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full_qualification == true && inputs.macos_retained_diagnostic != true)
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full_qualification == true && inputs.macos_retained_diagnostic != true && inputs.macos_qualification_only != true)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -399,7 +403,7 @@ jobs:
           if-no-files-found: ignore
 
   linux-sanitizers:
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full_qualification == true && inputs.macos_retained_diagnostic != true)
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full_qualification == true && inputs.macos_retained_diagnostic != true && inputs.macos_qualification_only != true)
     runs-on: ubuntu-24.04
     # The registration-complete Mandatory estate exceeded 71 minutes under
     # three sanitizers on ubuntu-24.04 before the previous job-level timeout
@@ -448,7 +452,7 @@ jobs:
           if-no-files-found: ignore
 
   windows-build:
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full_qualification == true && inputs.macos_retained_diagnostic != true)
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full_qualification == true && inputs.macos_retained_diagnostic != true && inputs.macos_qualification_only != true)
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -604,7 +608,7 @@ jobs:
           if-no-files-found: ignore
 
   macos-build:
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full_qualification == true && inputs.macos_retained_diagnostic != true)
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.full_qualification == true || inputs.macos_qualification_only == true) && inputs.macos_retained_diagnostic != true)
     runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
