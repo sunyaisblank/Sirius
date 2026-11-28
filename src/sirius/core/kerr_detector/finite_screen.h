@@ -841,8 +841,8 @@ inline std::optional<AzimuthDerivative> DifferentiateFiniteAzimuth(
         return AzimuthDerivative{conditioned, transverse, speed};
     };
     const auto coarse = derivative(integrate);
-    if (s.hi >= 0x1p-20 || (coarse && Abs(coarse->conditioned_radial_slope).lo > 0.0))
-        return coarse;
+    if (coarse && Abs(coarse->conditioned_radial_slope).lo > 0.0) return coarse;
+    // The rectangle panels can lose the slope sign at finite separations too.
     const auto enclosed = [&](const FilmJet& endpoint) {
         return IntegratePolarDerivatives(endpoint, omega2, a2 * amplitude2, amplitude2,
                                          constants->lambda, drag);

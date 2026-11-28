@@ -112,6 +112,20 @@ TEST(PointSourceDetector, HighWindingKerrLongitudeSlopeStaysNegative) {
     const Range launch_mu(0x1.63a1a7e0b737cp-3, 0x1.63a1a7e0b739dp-3);
     const Range inverse_start(0x1.111111111110cp-5, 0x1.111111111111cp-5);
     const Range film_determinant(0x1.215d63c818bc2p-8, 0x1.2524bb5487a1ap-8);
+    // The winding-8 source in the escaping arm needs the enclosed polar derivative.
+    detector::StationaryChart northbound{};
+    northbound.initial_mu = launch_mu;
+    northbound.inverse_start = inverse_start;
+    northbound.mu_rate = Range(.132);
+    const Range branch_radius(0x1.2584425c55448p-2, 0x1.258556f6e8526p-2);
+    const Range branch_log(-12.766281545334275, -12.76488183027134);
+    const Range branch_latitude(.67022542790130502, .67022542790130613);
+    const auto branch = detector::DifferentiateFiniteAzimuth(
+        1.0, .9, branch_radius, detector::ExpBounds(branch_log), branch_log, northbound, 8, true,
+        branch_latitude);
+    ASSERT_TRUE(branch);
+    EXPECT_GT(branch->conditioned_radial_slope.lo, 0.0);
+
     const auto radial = detector::EncloseRegularizedRadialPhase(1.0, .9, turning_radius,
                                                                 turning_scale, inverse_start, 128);
     ASSERT_TRUE(radial);
