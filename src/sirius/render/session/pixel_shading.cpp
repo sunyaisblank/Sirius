@@ -16,6 +16,7 @@
 #include <format>
 #include <optional>
 #include <string>
+#include <string_view>
 
 namespace sirius::render {
 
@@ -120,6 +121,44 @@ RenderSession::PixelResult RenderSession::ShadeEscaped(const TraceResult& result
 }
 
 namespace {
+std::string_view DetectorFailureName(PointDetectorFailure reason) {
+    switch (reason) {
+        case PointDetectorFailure::InvalidInput:
+            return "invalid_input";
+        case PointDetectorFailure::ProjectionUnavailable:
+            return "projection_unavailable";
+        case PointDetectorFailure::TraceFailed:
+            return "trace_failed";
+        case PointDetectorFailure::Cancelled:
+            return "cancelled";
+        case PointDetectorFailure::WorkLimit:
+            return "work_limit";
+        case PointDetectorFailure::Unresolved:
+            return "unresolved";
+        case PointDetectorFailure::Arithmetic:
+            return "arithmetic";
+    }
+    return "unknown";
+}
+
+std::string_view DetectorResourceName(PointDetectorWorkLimit limit) {
+    switch (limit) {
+        case PointDetectorWorkLimit::Probes:
+            return "probes";
+        case PointDetectorWorkLimit::Cells:
+            return "cells";
+        case PointDetectorWorkLimit::CandidateVisits:
+            return "candidate_visits";
+        case PointDetectorWorkLimit::ImageRoots:
+            return "image_roots";
+        case PointDetectorWorkLimit::RetryAllowance:
+            return "retry_allowance";
+        case PointDetectorWorkLimit::Allocation:
+            return "allocation";
+    }
+    return "unknown";
+}
+
 std::expected<PointDetectorProbe, PointDetectorFailure> MeasurePointDetector(
     const core::CameraFilmProjection& film, const std::optional<TraceResult>& trace) {
     if (!trace) return PointDetectorProbe{};
@@ -349,13 +388,18 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                 if (batch) {
                     shared = std::move(*batch);
                 } else {
+                    const auto& error = batch.error();
+                    const auto& work = error.statistics;
+                    const auto resource = error.work_limit ? DetectorResourceName(*error.work_limit)
+                                                           : std::string_view{};
                     sample_error.emplace(
                         base::ErrorDomain::kPhysics, "shade block",
-                        std::format("block ({}, {}), sample {}: point detector failure {} after {} "
-                                    "probes, {} cells and {} candidate visits",
-                                    x, y, current_sample, static_cast<int>(batch.error().reason),
-                                    batch.error().statistics.probes, batch.error().statistics.cells,
-                                    batch.error().statistics.candidate_visits));
+                        std::format(
+                            "block ({}, {}), sample {}: point detector failure reason={}{}{}, "
+                            "probes={}, cells={}, candidate_visits={}",
+                            x, y, current_sample, DetectorFailureName(error.reason),
+                            resource.empty() ? "" : " resource=", resource, work.probes, work.cells,
+                            work.candidate_visits));
                     return;
                 }
             }

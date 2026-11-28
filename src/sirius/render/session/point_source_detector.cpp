@@ -642,10 +642,14 @@ class Detector {
         } catch (PointDetectorFailure reason) {
             statistics_.roots = roots_.size();
             return std::unexpected(PointDetectorError{reason, statistics_});
-        } catch (const std::bad_alloc&) {
+        } catch (PointDetectorWorkLimit limit) {
             statistics_.roots = roots_.size();
             return std::unexpected(
-                PointDetectorError{PointDetectorFailure::WorkLimit, statistics_});
+                PointDetectorError{PointDetectorFailure::WorkLimit, statistics_, limit});
+        } catch (const std::bad_alloc&) {
+            statistics_.roots = roots_.size();
+            return std::unexpected(PointDetectorError{PointDetectorFailure::WorkLimit, statistics_,
+                                                      PointDetectorWorkLimit::Allocation});
         }
     }
 
@@ -685,7 +689,7 @@ class Detector {
     }
     void PrepareProbes(std::size_t count) {
         if (count > policy_.maximum_probes - statistics_.probes)
-            Fail(PointDetectorFailure::WorkLimit);
+            throw PointDetectorWorkLimit::Probes;
         const auto required = probes_.size() + count;
         if (required > probes_.capacity())
             ReserveProbeCache(
@@ -938,7 +942,7 @@ class Detector {
             }
         }
         if (roots_.size() == policy_.maximum_candidate_visits)
-            Fail(PointDetectorFailure::WorkLimit);
+            throw PointDetectorWorkLimit::ImageRoots;
         statistics_.maximum_root_coordinate_error =
             std::max(statistics_.maximum_root_coordinate_error, state.uncertainty);
         roots_.push_back({state.star, state.next, state.answer, state.uncertainty, state.index});
@@ -1259,7 +1263,7 @@ class Detector {
             result.certified_dark = true;
             return result;
         }
-        if (++statistics_.cells > policy_.maximum_cells) Fail(PointDetectorFailure::WorkLimit);
+        if (++statistics_.cells > policy_.maximum_cells) throw PointDetectorWorkLimit::Cells;
         CheckCancellation();
         if (inherited && MeasureCertified(cell, *inherited, result)) return result;
         if (dark_cell_) {
@@ -1512,7 +1516,7 @@ class Detector {
                 [&](std::uint32_t star) {
                     if (statistics_.candidate_visits == policy_.maximum_candidate_visits) {
                         flush();
-                        Fail(PointDetectorFailure::WorkLimit);
+                        throw PointDetectorWorkLimit::CandidateVisits;
                     }
                     ++statistics_.candidate_visits;
                     CheckCancellation();
@@ -2023,7 +2027,11 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                 charge(policy.maximum_probes, region_policy.maximum_probes,
                        &PointDetectorStatistics::probes);
             }
-            if (!discovery) return failure(discovery.error().reason);
+            if (!discovery) {
+                auto error = discovery.error();
+                error.statistics = statistics;
+                return std::unexpected(error);
+            }
             if (!sector_work.empty()) {
                 for (const auto index : images) {
                     const auto image = engine.Image(index);
@@ -2127,7 +2135,8 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
         result.statistics = statistics;
         return result;
     } catch (const std::bad_alloc&) {
-        return failure(PointDetectorFailure::WorkLimit);
+        return std::unexpected(PointDetectorError{PointDetectorFailure::WorkLimit, statistics,
+                                                  PointDetectorWorkLimit::Allocation});
     }
 }
 
@@ -2212,9 +2221,13 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
         std::vector<std::size_t> indices(footprints.size());
         std::iota(indices.begin(), indices.end(), 0);
         std::size_t remaining_shared_probes = std::max<std::size_t>(1024, 128 * footprints.size());
-        const auto evaluate =
-            [&](auto&& self, std::span<std::size_t> subset) -> std::optional<PointDetectorFailure> {
-            if (cancelled && cancelled()) return PointDetectorFailure::Cancelled;
+        struct Failure {
+            PointDetectorFailure reason;
+            std::optional<PointDetectorWorkLimit> work_limit = {};
+        };
+        const auto evaluate = [&](auto&& self,
+                                  std::span<std::size_t> subset) -> std::optional<Failure> {
+            if (cancelled && cancelled()) return Failure{PointDetectorFailure::Cancelled};
             const bool partitioned =
                 query &&
                 (AdjacentFootprintGrid(footprints, subset, 2) ||
@@ -2249,7 +2262,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                     return std::nullopt;
                 }
                 if (batch.error().reason == PointDetectorFailure::Cancelled)
-                    return batch.error().reason;
+                    return Failure{batch.error().reason, batch.error().work_limit};
             }
             // The supplemental allowance only controls speculative shared
             // attempts. Spatial sorting can still assemble adjacent beams
@@ -2270,7 +2283,9 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                             remaining(policy.maximum_cells, sector_work[i].cells);
                         leaf_policy.maximum_candidate_visits = remaining(
                             policy.maximum_candidate_visits, sector_work[i].candidate_visits);
-                        if (!ValidPolicy(leaf_policy)) return PointDetectorFailure::WorkLimit;
+                        if (!ValidPolicy(leaf_policy))
+                            return Failure{PointDetectorFailure::WorkLimit,
+                                           PointDetectorWorkLimit::RetryAllowance};
                     }
                     const auto& footprint = footprints[index];
                     const auto& m = footprint.chart_from_standard;
@@ -2343,7 +2358,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                                  original_candidates ? &original_candidates : nullptr)
                             .Run();
                     account(leaf ? leaf->statistics : leaf.error().statistics);
-                    if (!leaf) return leaf.error().reason;
+                    if (!leaf) return Failure{leaf.error().reason, leaf.error().work_limit};
                     result.samples[index] = {leaf->rgb, leaf->estimated_error};
                 }
                 return std::nullopt;
@@ -2364,11 +2379,14 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
             if (const auto error = self(self, subset.first(middle))) return error;
             return self(self, subset.subspan(middle));
         };
-        if (const auto error = evaluate(evaluate, std::span(indices))) return failure(*error);
+        if (const auto error = evaluate(evaluate, std::span(indices)))
+            return std::unexpected(
+                PointDetectorError{error->reason, statistics, error->work_limit});
         result.statistics = statistics;
         return result;
     } catch (const std::bad_alloc&) {
-        return failure(PointDetectorFailure::WorkLimit);
+        return std::unexpected(PointDetectorError{PointDetectorFailure::WorkLimit, statistics,
+                                                  PointDetectorWorkLimit::Allocation});
     }
 }
 

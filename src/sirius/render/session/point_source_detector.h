@@ -44,6 +44,15 @@ enum class PointDetectorFailure {
     Arithmetic
 };
 
+enum class PointDetectorWorkLimit {
+    Probes,
+    Cells,
+    CandidateVisits,
+    ImageRoots,
+    RetryAllowance,
+    Allocation
+};
+
 struct PointDetectorPolicy {
     double absolute_rgb_error = 1e-7;
     double relative_rgb_error = 1e-3;
@@ -85,6 +94,7 @@ struct PointDetectorResult {
 struct PointDetectorError {
     PointDetectorFailure reason;
     PointDetectorStatistics statistics;
+    std::optional<PointDetectorWorkLimit> work_limit = {};
 };
 
 using PointDetectorSampler = std::function<std::expected<PointDetectorProbe, PointDetectorFailure>(

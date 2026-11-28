@@ -472,6 +472,7 @@ TEST(PointSourceDetector, BulkFailureAndCancellationNeverPublishPartialRadiance)
                                                });
     ASSERT_FALSE(limited);
     EXPECT_EQ(limited.error().reason, PointDetectorFailure::WorkLimit);
+    EXPECT_EQ(limited.error().work_limit, PointDetectorWorkLimit::Probes);
     EXPECT_EQ(calls, 0u);
     EXPECT_EQ(limited.error().statistics.probes, 0u);
 
@@ -1029,6 +1030,7 @@ TEST(PointSourceDetector, SharedTerminalCellRequiresZeroForEveryOriginalBeam) {
             EXPECT_GT(terminal_queries, 0U);
             ASSERT_FALSE(result);
             EXPECT_EQ(result.error().reason, PointDetectorFailure::WorkLimit);
+            EXPECT_EQ(result.error().work_limit, PointDetectorWorkLimit::RetryAllowance);
             EXPECT_EQ(result.error().statistics.candidate_visits, visits);
             EXPECT_EQ(result.error().statistics.probes, policy.maximum_probes);
         }
@@ -1334,6 +1336,13 @@ TEST(PointSourceDetector, ExhaustionCancellationAndFailedTracesHaveNoPartialRadi
         EvaluatePointDetector(catalogue, 1, sample, [] { return false; }, policy);
     ASSERT_FALSE(exhausted);
     EXPECT_EQ(exhausted.error().reason, PointDetectorFailure::WorkLimit);
+    EXPECT_EQ(exhausted.error().work_limit, PointDetectorWorkLimit::Probes);
+    policy = PointDetectorPolicy{};
+    policy.maximum_cells = 1;
+    const auto exhausted_cells = EvaluatePointDetector(catalogue, 1, sample, {}, policy);
+    ASSERT_FALSE(exhausted_cells);
+    EXPECT_EQ(exhausted_cells.error().reason, PointDetectorFailure::WorkLimit);
+    EXPECT_EQ(exhausted_cells.error().work_limit, PointDetectorWorkLimit::Cells);
     const core::StarfieldSpatialIndex crowded(
         {Star(.2 * kScale, .3 * kScale), Star(.7 * kScale, .2 * kScale)});
     policy = PointDetectorPolicy{};
@@ -1342,11 +1351,13 @@ TEST(PointSourceDetector, ExhaustionCancellationAndFailedTracesHaveNoPartialRadi
         const auto capped = EvaluatePointDetector(crowded, 1, sample, {}, policy, batch);
         ASSERT_FALSE(capped);
         EXPECT_EQ(capped.error().reason, PointDetectorFailure::WorkLimit);
+        EXPECT_EQ(capped.error().work_limit, PointDetectorWorkLimit::CandidateVisits);
         EXPECT_EQ(capped.error().statistics.candidate_visits, policy.maximum_candidate_visits);
     }
     const auto cancelled = EvaluatePointDetector(catalogue, 1, sample, [] { return true; });
     ASSERT_FALSE(cancelled);
     EXPECT_EQ(cancelled.error().reason, PointDetectorFailure::Cancelled);
+    EXPECT_FALSE(cancelled.error().work_limit);
     const auto failed = EvaluatePointDetector(
         catalogue, 1,
         [](DetectorCoordinate) -> std::expected<PointDetectorProbe, PointDetectorFailure> {
