@@ -73,10 +73,44 @@ say "[1/6] configure + build ($PRESET)"
 cmake --preset "$PRESET" \
     -DSIRIUS_ALIGNMENT_MODE=qualification \
     -DSIRIUS_REQUIRE_VULKAN_RUNTIME=ON 2>&1 | tee -a "$LOG"
-cmake --build --preset "$PRESET" -j"$(nproc)" 2>&1 | tee -a "$LOG"
+cmake --build --preset "$PRESET" --target SiriusAlignmentGate sirius -j"$(nproc)" \
+    2>&1 | tee -a "$LOG"
 
 SIRIUS="./bin/$PRESET/src/sirius/app/sirius"
 [ -x "$SIRIUS" ] || { say "sirius binary missing at $SIRIUS"; exit 1; }
+say "selecting the physical Vulkan device before Mandatory"
+DEVICE_INFO=$("$SIRIUS" --json info system)
+if ! SELECTION=$(
+    DEVICE_INFO="$DEVICE_INFO" EXPECTED_DEVICE="$EXPECTED_DEVICE" python3 - <<'PY'
+import json
+import os
+import sys
+
+data = json.loads(os.environ["DEVICE_INFO"])
+devices = data.get("backends", {}).get("vulkan", {}).get("devices", [])
+physical = [d for d in devices if d.get("kind") in {"integrated", "discrete"}]
+expected = os.environ["EXPECTED_DEVICE"].casefold()
+matched = [d for d in physical if expected in str(d.get("name", "")).casefold()]
+if not physical:
+    sys.exit("no physical Vulkan device was reported; software validation is not an attestation")
+if len(matched) != 1:
+    names = ", ".join(str(d.get("name", "<unnamed>")) for d in physical)
+    sys.exit(
+        "physical hardware selection must resolve exactly one device matching "
+        f"{os.environ['EXPECTED_DEVICE']!r}; found: {names}"
+    )
+selected = matched[0]
+print(f"{selected['index']}\t{selected['name']}\t{int(bool(selected.get('supports_fp64')))}")
+PY
+); then
+    say "physical Vulkan device selection failed before Mandatory"
+    exit 1
+fi
+IFS=$'\t' read -r SELECTED_INDEX SELECTED_DEVICE FP64_SUPPORTED <<<"$SELECTION"
+export SIRIUS_VULKAN_DEVICE="$SELECTED_INDEX"
+
+cmake --build --preset "$PRESET" --target RunMandatoryTests -j"$(nproc)" \
+    2>&1 | tee -a "$LOG"
 QUALIFICATION_EXECUTABLE="$OUT/qualification-sirius.bin"
 cp "$SIRIUS" "$QUALIFICATION_EXECUTABLE"
 ALIGNMENT_RECEIPT_SOURCE="bin/$PRESET/generated/sirius/alignment_receipt.json"
@@ -134,33 +168,6 @@ verifier.copy_qualification_test_inputs(*(pathlib.Path(value) for value in sys.a
 PYTESTINPUTS
 
 say "[2/6] physical-device and readiness precondition"
-DEVICE_INFO=$("$SIRIUS" --json info system)
-SELECTION=$(
-    DEVICE_INFO="$DEVICE_INFO" EXPECTED_DEVICE="$EXPECTED_DEVICE" python3 - <<'PY'
-import json
-import os
-import sys
-
-data = json.loads(os.environ["DEVICE_INFO"])
-devices = data.get("backends", {}).get("vulkan", {}).get("devices", [])
-physical = [d for d in devices if d.get("kind") in {"integrated", "discrete"}]
-expected = os.environ["EXPECTED_DEVICE"].casefold()
-matched = [d for d in physical if expected in str(d.get("name", "")).casefold()]
-if not physical:
-    sys.exit("no physical Vulkan device was reported; software validation is not an attestation")
-if len(matched) != 1:
-    names = ", ".join(str(d.get("name", "<unnamed>")) for d in physical)
-    sys.exit(
-        "physical hardware selection must resolve exactly one device matching "
-        f"{os.environ['EXPECTED_DEVICE']!r}; found: {names}"
-    )
-selected = matched[0]
-print(f"{selected['index']}\t{selected['name']}\t{int(bool(selected.get('supports_fp64')))}")
-PY
-)
-IFS=$'\t' read -r SELECTED_INDEX SELECTED_DEVICE FP64_SUPPORTED <<<"$SELECTION"
-export SIRIUS_VULKAN_DEVICE="$SELECTED_INDEX"
-
 # Re-report under the selector that every subsequent test and render inherits.
 DEVICE_INFO=$("$SIRIUS" --json info system)
 printf '%s\n' "$DEVICE_INFO" | tee -a "$LOG"

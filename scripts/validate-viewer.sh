@@ -32,6 +32,8 @@ for command in cmake python3 timeout xdotool; do
     }
 done
 
+[[ -n "${DISPLAY:-}" ]] || { echo "native viewer validation requires DISPLAY"; exit 1; }
+
 mkdir -p "$OUT_ROOT"
 OUT="$(mktemp -d "$OUT_ROOT/$RUN_ID-XXXXXX")"
 OUT="$(cd "$OUT" && pwd -P)"
@@ -67,13 +69,51 @@ SIRIUS="./bin/$PRESET/src/sirius/app/sirius"
 QUALIFICATION_EXECUTABLE="$OUT/qualification-sirius.bin"
 ALIGNMENT_RECEIPT="$OUT/alignment_receipt.json"
 MANDATORY_GATE="$OUT/mandatory_gate.json"
+
+select_physical_device() {
+    SYSTEM_JSON=$("$SIRIUS" --json info system)
+    if ! SELECTION=$(
+        SYSTEM_JSON="$SYSTEM_JSON" EXPECTED_DEVICE="$EXPECTED_DEVICE" python3 - <<'PY'
+import json
+import os
+
+data = json.loads(os.environ["SYSTEM_JSON"])
+devices = data.get("backends", {}).get("vulkan", {}).get("devices", [])
+physical = [item for item in devices if item.get("kind") in {"integrated", "discrete"}]
+expected = os.environ["EXPECTED_DEVICE"].casefold()
+matched = [
+    item for item in physical
+    if expected in str(item.get("name", "")).casefold()
+]
+if len(matched) != 1:
+    names = ", ".join(str(item.get("name", "<unnamed>")) for item in physical)
+    raise SystemExit(
+        "physical viewer selection must resolve exactly one device matching "
+        f"{os.environ['EXPECTED_DEVICE']!r}; found: {names}"
+    )
+selected = matched[0]
+print(f"{selected['index']}\t{selected['name']}")
+PY
+    ); then
+        say "physical Vulkan device selection failed"
+        exit 1
+    fi
+    IFS=$'\t' read -r SELECTED_INDEX SELECTED_DEVICE <<<"$SELECTION"
+    export SIRIUS_VULKAN_DEVICE="$SELECTED_INDEX"
+}
+
 if [[ -z "$REUSE_QUALIFICATION_ATTESTATION" ]]; then
     say "[1/6] configure + build ($PRESET)"
     cmake --preset "$PRESET" \
         -DSIRIUS_ALIGNMENT_MODE=qualification \
         -DSIRIUS_REQUIRE_VULKAN_RUNTIME=ON 2>&1 | tee -a "$LOG"
-    cmake --build --preset "$PRESET" -j"$(nproc)" 2>&1 | tee -a "$LOG"
+    cmake --build --preset "$PRESET" --target SiriusAlignmentGate sirius -j"$(nproc)" \
+        2>&1 | tee -a "$LOG"
     [[ -x "$SIRIUS" ]] || { say "sirius binary missing at $SIRIUS"; exit 1; }
+    say "selecting the physical Vulkan device before Mandatory"
+    select_physical_device
+    cmake --build --preset "$PRESET" --target RunMandatoryTests -j"$(nproc)" \
+        2>&1 | tee -a "$LOG"
     cp "$SIRIUS" "$QUALIFICATION_EXECUTABLE"
     ALIGNMENT_RECEIPT_SOURCE="bin/$PRESET/generated/sirius/alignment_receipt.json"
     [[ -s "$ALIGNMENT_RECEIPT_SOURCE" ]] || {
@@ -131,32 +171,10 @@ else
 fi
 
 say "[2/6] physical-device and readiness precondition"
-SYSTEM_JSON=$("$SIRIUS" --json info system)
-SELECTION=$(
-    SYSTEM_JSON="$SYSTEM_JSON" EXPECTED_DEVICE="$EXPECTED_DEVICE" python3 - <<'PY'
-import json
-import os
 
-data = json.loads(os.environ["SYSTEM_JSON"])
-devices = data.get("backends", {}).get("vulkan", {}).get("devices", [])
-physical = [item for item in devices if item.get("kind") in {"integrated", "discrete"}]
-expected = os.environ["EXPECTED_DEVICE"].casefold()
-matched = [
-    item for item in physical
-    if expected in str(item.get("name", "")).casefold()
-]
-if len(matched) != 1:
-    names = ", ".join(str(item.get("name", "<unnamed>")) for item in physical)
-    raise SystemExit(
-        "physical viewer selection must resolve exactly one device matching "
-        f"{os.environ['EXPECTED_DEVICE']!r}; found: {names}"
-    )
-selected = matched[0]
-print(f"{selected['index']}\t{selected['name']}")
-PY
-)
-IFS=$'\t' read -r SELECTED_INDEX SELECTED_DEVICE <<<"$SELECTION"
-export SIRIUS_VULKAN_DEVICE="$SELECTED_INDEX"
+if [[ -n "$REUSE_QUALIFICATION_ATTESTATION" ]]; then
+    select_physical_device
+fi
 SYSTEM_JSON=$("$SIRIUS" --json info system)
 printf '%s\n' "$SYSTEM_JSON" | tee -a "$LOG"
 printf '%s\n' "$SYSTEM_JSON" >"$DEVICE_JSON"
