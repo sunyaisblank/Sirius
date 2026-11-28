@@ -101,20 +101,51 @@ TEST(PointSourceDetector, HighWindingKerrLongitudeSlopeStaysNegative) {
     const Range launch_mu(0x1.63a1a7e0b737cp-3, 0x1.63a1a7e0b739dp-3);
     const Range inverse_start(0x1.111111111110cp-5, 0x1.111111111111cp-5);
     const Range film_determinant(0x1.215d63c818bc2p-8, 0x1.2524bb5487a1ap-8);
-    constexpr double clearance = 1.0648874802954287e-05;
     const auto radial = detector::EncloseRegularizedRadialPhase(1.0, .9, turning_radius,
                                                                 turning_scale, inverse_start, 128);
     ASSERT_TRUE(radial);
-    const auto latitude = detector::EncloseLatitudeRootMonotonicity(
-        1.0, .9, turning_radius, turning_scale, launch_mu, clearance, *radial);
-    ASSERT_TRUE(latitude);
-    const auto tail =
-        detector::EncloseWindingTail(1.0, .9, turning_radius, turning_scale, launch_mu, clearance,
-                                     film_determinant, *radial, *latitude, 8);
-    ASSERT_TRUE(tail);
-    EXPECT_LE(tail->first_winding, 1024U);
-    EXPECT_GT(tail->azimuth_slope_per_winding_lower, 0.0);
-    EXPECT_GT(tail->source_polar_speed_lower, 0.0);
+    for (const double clearance : {1.0648874802954287e-05, 8.9668013146804154e-06}) {
+        const auto latitude = detector::EncloseLatitudeRootMonotonicity(
+            1.0, .9, turning_radius, turning_scale, launch_mu, clearance, *radial);
+        ASSERT_TRUE(latitude);
+        const auto tail =
+            detector::EncloseWindingTail(1.0, .9, turning_radius, turning_scale, launch_mu,
+                                         clearance, film_determinant, *radial, *latitude, 8);
+        ASSERT_TRUE(tail) << clearance;
+        EXPECT_LE(tail->first_winding, 1024U);
+        EXPECT_GT(tail->azimuth_slope_per_winding_lower, 0.0);
+        EXPECT_GT(tail->source_polar_speed_lower, 0.0);
+    }
+}
+
+TEST(PointSourceDetector, SignedPolarPhaseUsesFirstEquatorInTravelDirection) {
+    namespace detector = core::relativity::finite_tail_detail;
+    using detector::Range;
+    const Range radius(0.28663738403840983, 0.28663963355250599);
+    const Range scale(0.0, 0x1p-21);
+    const auto shape = detector::MakeFinitePolarShape(1.0, .9, radius, scale);
+    ASSERT_TRUE(shape);
+    ASSERT_LT(shape->angular.hi, 0.0);
+    const auto table = detector::MakePolarIntegralTable(*shape);
+    ASSERT_TRUE(table);
+    const auto near = table->Partial(Range(.75));
+    const auto far = table->Partial(Range(1.25));
+    const auto both = table->Partial(Range(.75, 1.25));
+    ASSERT_TRUE(both[1].Finite());
+    EXPECT_LT(far[1].hi, near[1].lo);
+    EXPECT_EQ(both[1].lo, far[1].lo);
+    EXPECT_EQ(both[1].hi, near[1].hi);
+
+    detector::StationaryChart chart{};
+    chart.initial_mu = {0x1.63a1a7e0b737cp-3, 0x1.63a1a7e0b739dp-3};
+    chart.mu_rate = Range(-.132);
+    const auto south =
+        detector::PolarTargetAt(1.0, .9, radius, scale, chart, Range(.72926), 10, false);
+    chart.mu_rate = Range(.132);
+    const auto north =
+        detector::PolarTargetAt(1.0, .9, radius, scale, chart, Range(.72926), 10, false);
+    EXPECT_GT(north[0].lo, south[0].hi);
+    EXPECT_LT(north[1].hi, south[1].lo);
 }
 
 void CheckIndependentMovingKerrFlux(backend::TraceStepExecutor* executor = nullptr) {

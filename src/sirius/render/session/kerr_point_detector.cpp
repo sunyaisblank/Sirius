@@ -241,9 +241,12 @@ std::optional<FiniteTurnScreen> PrepareFiniteTurnScreen(double mass, double spin
     const Range time = Range(-2.0) * radial->leading * LogBounds(scale) + radial->time_residual;
     const Range azimuth = FixedPupilAzimuth(mass, spin, chart);
     const auto half = IntegratePolarPartial(shape, kPiBounds * Range(.5));
-    const auto initial = IntegratePolarPartial(shape, AsinBounds(chart.initial_mu / amplitude));
-    if (!time.Finite() || !azimuth.Finite() || !std::ranges::all_of(half, &Range::Finite) ||
-        !std::ranges::all_of(initial, &Range::Finite))
+    const PhasePair period{Range(2.0) * half[0], Range(2.0) * half[1]};
+    const auto initial = FirstEquatorTravel(
+        period, IntegratePolarPartial(shape, AsinBounds(chart.initial_mu / amplitude)),
+        chart.mu_rate);
+    if (!time.Finite() || !(time.lo > initial[0].hi) || !azimuth.Finite() ||
+        !std::ranges::all_of(half, &Range::Finite) || !std::ranges::all_of(initial, &Range::Finite))
         return {};
     return FiniteTurnScreen{*radial, time, azimuth, half, initial};
 }
@@ -258,9 +261,11 @@ bool ExcludeFinitePolarTurn(const FiniteTurnScreen& screen, const FinitePolarSha
     const Range lower_angle = AsinBounds(Range(ratio.lo));
     if (!lower_angle.Finite()) return false;
     const auto lower = IntegratePolarPartial(shape, Range(lower_angle.lo));
+    const Range reflected_azimuth = Range(2.0) * screen.half[1] - lower[1];
     const PhasePair endpoint{
         Range(lower[0].lo, (Range(2.0) * screen.half[0] - lower[0]).hi),
-        Range(lower[1].lo, (Range(2.0) * screen.half[1] - lower[1]).hi),
+        shape.angular.hi < 0.0 ? Range(reflected_azimuth.lo, lower[1].hi)
+                               : Range(lower[1].lo, reflected_azimuth.hi),
     };
     if (!std::ranges::all_of(endpoint, &Range::Finite)) return false;
     for (unsigned m = north ? 1U : 0U; m < cutoff; m += 2) {
@@ -467,12 +472,11 @@ std::optional<AzimuthDerivative> ExtendLatitudeBranch(double mass, double spin, 
     if (!edge) return {};
     const Range edge_log = LogPoint(extended.hi);
     const Range edge_time = Range(-2.0) * edge->leading * edge_log + edge->time_residual;
-    const Range target_at_edge =
-        PolarTargetAt(mass, spin, centre, edge_scale, chart.initial_mu, latitude, candidate.winding,
-                      candidate.approaching_equator)[0];
+    const Range target_at_edge = PolarTargetAt(mass, spin, centre, edge_scale, chart, latitude,
+                                               candidate.winding, candidate.approaching_equator)[0];
     if (!edge_time.Finite() || !target_at_edge.Finite() || !(target_at_edge.lo > edge_time.hi))
         return {};
-    const Range target = PolarTargetAt(mass, spin, centre, extended, chart.initial_mu, latitude,
+    const Range target = PolarTargetAt(mass, spin, centre, extended, chart, latitude,
                                        candidate.winding, candidate.approaching_equator)[0];
     const Range log_scale =
         (prior->time_remainder.value - target) / (Range(2.0) * prior->leading_factor);
@@ -1848,7 +1852,7 @@ std::optional<std::array<double, 3>> BoundKerrDetectorCells(
             return std::array<double, 3>{};
         return {};
     }
-    if (!(whole->initial_mu.lo > 0.0 && whole->mu_rate.hi < 0.0) ||
+    if (!(whole->initial_mu.lo > 0.0 && Abs(whole->mu_rate).lo > 0.0) ||
         !ProveInjectiveChart(whole->jacobian))
         return {};
     const Range determinant(minimum_determinant);

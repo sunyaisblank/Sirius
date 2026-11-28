@@ -164,7 +164,9 @@ inline std::optional<WindingTail> EncloseWindingTail(
         const Range shrinking =
             multiplicative * IntegerPower(base, first) * (bw * m + bc) * (aw * m + ac);
         error = az_end_radial + spin_radial + shrinking;
-        if ((m * (half_azimuth.derivative[0] - Range(1.0))).lo > error.hi) break;
+        // The response below uses this actual lower slope. Any positive value
+        // proves monotonicity and the inverse bound accounts for its size.
+        if ((half_azimuth.derivative[0] - error / m).lo > 0.0) break;
     }
     if (first > 1024) return {};
     const Range slope_lower = half_azimuth.derivative[0] - error / Range(first);

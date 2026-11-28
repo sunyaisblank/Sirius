@@ -1466,6 +1466,7 @@ set_tests_properties(
     PointSourceDetector.SharedDiscoveryPreservesDistinctGaussianShapesAndTransfer
     PointSourceDetector.SharedTerminalCellRequiresZeroForEveryOriginalBeam
     PointSourceDetector.SiblingBoundsChargeOneOriginalGaussianAndKeepRefusedVisits
+    PointSourceDetector.SignedPolarPhaseUsesFirstEquatorInTravelDirection
     PointSourceDetector.ThousandFootprintsShareDiscoveryWithoutChangingTheirKernels
     PointSourceDetector.VisibleTerminalCellsUseTheOriginalFootprintAllowance
     RayBundleTest.BundleFiniteAndDeterministicKerr

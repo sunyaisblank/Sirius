@@ -69,7 +69,7 @@ inline std::optional<FinitePolarShape> MakeFinitePolarShape(double mass, double 
     const FinitePolarShape result{omega2.Bounds(), modulation.Bounds(), amp2.Bounds(),
                                   constants->lambda.Bounds()};
     if (!(result.omega2.lo > 0.0 && result.modulation.lo >= 0.0 && result.amplitude2.lo > 0.0 &&
-          result.amplitude2.hi < 1.0 && result.angular.lo > 0.0))
+          result.amplitude2.hi < 1.0 && Abs(result.angular).lo > 0.0))
         return {};
     return result;
 }
@@ -102,7 +102,10 @@ struct PolarIntegralTable {
         if (!angle.Finite() || angle.lo < 0.0 || angle.hi > end)
             return {InvalidRange(), InvalidRange()};
         const auto lo = At(angle.lo), hi = At(angle.hi);
-        return {Range(lo[0].lo, hi[0].hi), Range(lo[1].lo, hi[1].hi)};
+        // Time increases with angle. Azimuth follows the conserved momentum sign.
+        const Range azimuth =
+            shape.angular.hi < 0.0 ? Range(hi[1].lo, lo[1].hi) : Range(lo[1].lo, hi[1].hi);
+        return {Range(lo[0].lo, hi[0].hi), azimuth};
     }
 };
 
@@ -207,20 +210,29 @@ inline PhasePair IntegratePolarPartial(const FinitePolarShape& polar, Range phas
     return result;
 }
 
-inline PhasePair PolarTargetAt(double mass, double spin, Range centre, Range span, Range launch_mu,
-                               Range source_mu, unsigned winding, bool approach) {
+template <typename Scalar>
+std::array<Scalar, 2> FirstEquatorTravel(const std::array<Scalar, 2>& period,
+                                         const std::array<Scalar, 2>& initial, Range mu_rate) {
+    // A northbound launch crosses its turning latitude before reaching the equator.
+    return mu_rate.lo > 0.0 ? std::array{period[0] - initial[0], period[1] - initial[1]} : initial;
+}
+
+inline PhasePair PolarTargetAt(double mass, double spin, Range centre, Range span,
+                               const StationaryChart& chart, Range source_mu, unsigned winding,
+                               bool approach) {
     const auto shape = MakeFinitePolarShape(mass, spin, centre, span);
     if (!shape) return {InvalidRange(), InvalidRange()};
     const auto amplitude = sqrt(shape->amplitude2);
     const auto half = IntegratePolarPartial(*shape, Range(kPiBounds.lo * .5, kPiBounds.hi * .5));
-    const auto initial = IntegratePolarPartial(*shape, AsinBounds(launch_mu / amplitude));
+    const PhasePair period{Range(2.0) * half[0], Range(2.0) * half[1]};
+    const auto initial = FirstEquatorTravel(
+        period, IntegratePolarPartial(*shape, AsinBounds(chart.initial_mu / amplitude)),
+        chart.mu_rate);
     const auto final = IntegratePolarPartial(*shape, AsinBounds(Abs(source_mu) / amplitude));
     PhasePair target;
-    for (unsigned axis = 0; axis < 2; ++axis) {
-        const Range period = Range(2.0) * half[axis];
-        target[axis] = Range(winding) * period + initial[axis] +
-                       (approach ? period - final[axis] : final[axis]);
-    }
+    for (unsigned axis = 0; axis < 2; ++axis)
+        target[axis] = Range(winding) * period[axis] + initial[axis] +
+                       (approach ? period[axis] - final[axis] : final[axis]);
     return target;
 }
 
@@ -273,15 +285,16 @@ inline std::optional<NearCriticalPhases> PrepareNearCriticalPhases(double mass, 
     if (!radial || !shape || !azimuth.Finite() || !log_edge.Finite()) return {};
     const Range amplitude = sqrt(shape->amplitude2);
     const auto half = IntegratePolarPartial(*shape, Range(kPiBounds.lo * .5, kPiBounds.hi * .5));
-    const auto initial = IntegratePolarPartial(*shape, AsinBounds(chart.initial_mu / amplitude));
+    const PhasePair period{Range(2.0) * half[0], Range(2.0) * half[1]};
+    const auto initial = FirstEquatorTravel(
+        period, IntegratePolarPartial(*shape, AsinBounds(chart.initial_mu / amplitude)),
+        chart.mu_rate);
     auto table = MakePolarIntegralTable(*shape);
     if (!table || !half[0].Finite() || !half[1].Finite() || !initial[0].Finite() ||
         !initial[1].Finite())
         return {};
-    return NearCriticalPhases{
-        *radial,    std::move(*table), {Range(2.0) * half[0], Range(2.0) * half[1]},
-        initial,    amplitude,         azimuth,
-        log_edge.lo};
+    return NearCriticalPhases{*radial,   std::move(*table), period,     initial,
+                              amplitude, azimuth,           log_edge.lo};
 }
 
 // Share the differentiated fixed-angle integrals across a strip of small
@@ -319,8 +332,8 @@ class PolarDerivativeStrip {
         const auto half = result.Integrate(FilmJet(Range(kPiBounds.lo * .5, kPiBounds.hi * .5)));
         const auto initial = result.ToLatitude(chart.initial_mu);
         if (!half || !initial) return {};
-        result.initial_ = *initial;
         for (unsigned j = 0; j < half->size(); ++j) result.period_[j] = (*half)[j] * FilmJet(2.0);
+        result.initial_ = FirstEquatorTravel(result.period_, *initial, chart.mu_rate);
         return result;
     }
 
@@ -430,11 +443,12 @@ inline std::optional<CatalogueScreen> ScreenFiniteWindings(
     const Range fixed_phi = FixedPupilAzimuth(mass, spin, chart);
     const Range amplitude = sqrt(polar.shape.amplitude2);
     if (!fixed_phi.Finite() ||
-        !(chart.energy.hi < 0.0 && chart.initial_mu.lo > 0.0 && chart.mu_rate.hi < 0.0))
+        !(chart.energy.hi < 0.0 && chart.initial_mu.lo > 0.0 && Abs(chart.mu_rate).lo > 0.0))
         return {};
     const auto half = polar.Partial(Range(kPiBounds.lo * .5, kPiBounds.hi * .5));
     const PhasePair period{half[0] * Range(2.0), half[1] * Range(2.0)};
-    const auto initial = polar.Partial(AsinBounds(chart.initial_mu / amplitude));
+    const auto initial = FirstEquatorTravel(
+        period, polar.Partial(AsinBounds(chart.initial_mu / amplitude)), chart.mu_rate);
     const Range largest_log = LogPoint(scale.hi);
     const auto edge =
         EvaluateFiniteRadialPhase(mass, spin, centre, Range(scale.hi), chart.inverse_start);
@@ -442,6 +456,10 @@ inline std::optional<CatalogueScreen> ScreenFiniteWindings(
         EvaluateFiniteRadialPhase(mass, spin, centre, Range(0.0), chart.inverse_start);
     if (!edge || !critical || !initial[0].Finite() || !period[0].Finite()) return {};
     const Range edge_time = Range(-2.0) * edge->leading * largest_log + edge->time_residual;
+    // This screen starts with the first southbound equator crossing.
+    if (!edge_time.Finite() ||
+        !(prior.time_log_derivative.hi < 0.0 && edge_time.lo > initial[0].hi))
+        return {};
     std::optional<FiniteRadialPhase> physical_radial;
     double earliest = edge_time.lo;
     double latest = kInfinity;
@@ -583,8 +601,7 @@ inline std::optional<CatalogueScreen> ScreenFiniteWindings(
             result.candidates.push_back({m, &star, approach, valid});
             return true;
         };
-        // The represented polar motion begins north of the equator and
-        // toward it. Each complete half-libration switches hemispheres.
+        // The first equator crossing is southbound. Each complete half-libration switches sides.
         for (const auto& prepared : screen_rows[m % 2]) {
             const auto& sources = *prepared.sources;
             if (m >= cutoffs[sources.band]) continue;
@@ -665,7 +682,7 @@ inline std::optional<RefinedCandidate> RefineFiniteAzimuth(double mass, double s
         if (expanded.lo > outer_scale.hi) return RefinedCandidate{};
         const Range s(expanded.lo, std::min(expanded.hi, outer_scale.hi));
         const auto radial = EvaluateFiniteRadialPhase(mass, spin, centre, s, chart.inverse_start);
-        const auto target = PolarTargetAt(mass, spin, centre, s, chart.initial_mu, source_mu,
+        const auto target = PolarTargetAt(mass, spin, centre, s, chart, source_mu,
                                           candidate.winding, candidate.approaching_equator);
         if (!radial || !target[0].Finite() || !target[1].Finite()) return {};
         azimuth =
@@ -791,14 +808,14 @@ inline std::optional<AzimuthDerivative> DifferentiateFiniteAzimuth(
     };
     const auto derivative = [&](const auto& quadrature) -> std::optional<AzimuthDerivative> {
         const auto half = quadrature(FilmJet(Range(kPiBounds.lo * .5, kPiBounds.hi * .5)));
-        const auto initial = quadrature(asin_mu(chart.initial_mu));
+        const std::array period{half[0] * FilmJet(2.0), half[1] * FilmJet(2.0)};
+        const auto initial =
+            FirstEquatorTravel(period, quadrature(asin_mu(chart.initial_mu)), chart.mu_rate);
         const auto final = quadrature(asin_mu(source_mu));
         std::array<FilmJet, 2> target;
-        for (unsigned i = 0; i < 2; ++i) {
-            const FilmJet period = half[i] * FilmJet(2.0);
-            target[i] =
-                period * FilmJet(winding) + initial[i] + (approach ? period - final[i] : final[i]);
-        }
+        for (unsigned i = 0; i < 2; ++i)
+            target[i] = period[i] * FilmJet(winding) + initial[i] +
+                        (approach ? period[i] - final[i] : final[i]);
         const Range radial_u =
             Range(-2.0) * radial->leading_gradient[0] * log_s + radial->time_remainder.radial;
         const Range transverse = s * target[0].derivative[1] - radial->time_log_derivative;
