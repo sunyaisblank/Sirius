@@ -11,7 +11,10 @@ from .common import ROOT
 GIT_ATTRIBUTES = ROOT / ".gitattributes"
 FULL_REVISION = re.compile(r"[0-9a-f]{40}")
 REMOTE_ACTION = re.compile(r"^\s*-\s+uses:\s+([^@\s]+)@([^\s#]+)", re.MULTILINE)
-FETCHCONTENT_REVISION = re.compile(r"\bGIT_TAG\s+([^\s)#]+)")
+FETCHCONTENT_DECLARATION = re.compile(r"\bFetchContent_Declare\s*\(\s*(\w+)\b([^)]*)\)", re.I)
+FETCHCONTENT_ARCHIVE = re.compile(
+    r"https://codeload\.github\.com/[\w.-]+/[\w.-]+/tar\.gz/[0-9a-f]{40}"
+)
 STRICT_TEST_VOLUME_TARGETS = {
     ROOT / "tests" / "app" / "CMakeLists.txt": "sirius_app_tests",
     ROOT / "tests" / "render" / "CMakeLists.txt": "sirius_render_tests",
@@ -149,9 +152,18 @@ def immutable_input_errors(workflow: str, dependencies: str) -> list[str]:
         if FULL_REVISION.fullmatch(revision) is None:
             errors.append(f"remote action {action} is not pinned to a full commit")
 
-    for revision in FETCHCONTENT_REVISION.findall(dependencies):
-        if FULL_REVISION.fullmatch(revision) is None:
-            errors.append(f"FetchContent input {revision} is not pinned to a full commit")
+    declarations = FETCHCONTENT_DECLARATION.findall(dependencies)
+    if not declarations:
+        errors.append("no pinned FetchContent declarations were found")
+    for name, declaration in declarations:
+        urls = re.findall(r"^\s*URL\s+([^\s#]+)", declaration, re.MULTILINE)
+        hashes = re.findall(r"^\s*URL_HASH\s+([^\s#]+)", declaration, re.MULTILINE)
+        if len(urls) != 1 or FETCHCONTENT_ARCHIVE.fullmatch(urls[0]) is None:
+            errors.append(f"FetchContent input {name} does not use a full-commit source archive")
+        if len(hashes) != 1 or re.fullmatch(r"SHA256=[0-9a-f]{64}", hashes[0]) is None:
+            errors.append(f"FetchContent input {name} has no unique archive SHA-256")
+        if re.search(r"^\s*(?:GIT|SVN|HG|CVS)_REPOSITORY\b", declaration, re.MULTILINE):
+            errors.append(f"FetchContent input {name} also declares a repository checkout")
 
     if "releases/latest" in workflow or "/download/latest/" in workflow:
         errors.append("CI downloads an asset through a mutable latest-release route")
@@ -1003,26 +1015,36 @@ def verify_integration_boundary_policy() -> None:
 
 def verify_immutable_input_policy() -> None:
     revision = "a" * 40
-    if immutable_input_errors(
-        f"- uses: actions/example@{revision}\n", f"GIT_TAG {revision}\n"
-    ):
-        raise RuntimeError("immutable build-input policy rejected full revisions")
+    digest = "b" * 64
+    archive = f"https://codeload.github.com/example/source/tar.gz/{revision}"
+    dependencies = (f"FetchContent_Declare(example\n    URL {archive}\n"
+                    f"    URL_HASH SHA256={digest}\n)\n")
+    if immutable_input_errors(f"- uses: actions/example@{revision}\n", dependencies):
+        raise RuntimeError("immutable build-input policy rejected a pinned source archive")
     weakened = immutable_input_errors(
         "- uses: actions/example@v1\n"
         "curl --fail --location https://example.invalid/download/latest/tool\n"
         "Invoke-WebRequest https://example.invalid/tool\n"
         "install_swiftshader: true\n",
-        "GIT_TAG v1.2.3\n",
+        dependencies.replace(revision, "v1.2.3"),
     )
     if len(weakened) != 6:
         raise RuntimeError("immutable build-input policy accepted a mutable input")
     dirty_checkout = immutable_input_errors(
         "curl --fail --location https://example.invalid/slang --output slang.tgz\n"
         "sha256sum --check -\n",
-        f"GIT_TAG {revision}\n",
+        dependencies,
     )
     if dirty_checkout != ["CI downloads Slang into the qualification source tree"]:
         raise RuntimeError("immutable build-input policy accepted a dirty qualification tree")
+    for weakened_dependencies in (
+        dependencies.replace(f"    URL_HASH SHA256={digest}\n", ""),
+        dependencies.replace(f"    URL_HASH SHA256={digest}\n",
+                             f"    URL_HASH SHA256={digest}\n    URL_HASH SHA256={'c' * 64}\n"),
+        dependencies.replace(")\n", "    GIT_REPOSITORY https://github.com/example/source\n)\n"),
+    ):
+        if not immutable_input_errors("", weakened_dependencies):
+            raise RuntimeError("immutable build-input policy accepted a weakened source archive")
 
 
 def strict_test_volume_errors(documents: dict[str, tuple[str, str]]) -> list[str]:
