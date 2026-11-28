@@ -21,17 +21,17 @@ struct AffineFilmMap {
 };
 
 enum class FilmMapMode { Fast, Tight, CoverAdjacentQuarter, TightSourceSupport };
+enum class RadialTurnCoordinate { Film, FixedFilmAnchor };
 
 struct AffineRadialFlight {
     AffinePhase phase;
     std::optional<PupilAffine> turn_drag;
 };
 
-inline std::optional<AffineRadialFlight> EncloseAffineFlight(double mass, double spin,
-                                                             const AffineLaunch& launch,
-                                                             const PupilAffine& lambda,
-                                                             const std::function<bool()>& cancelled,
-                                                             bool subtract_turn_drag) {
+inline std::optional<AffineRadialFlight> EncloseAffineFlight(
+    double mass, double spin, const AffineLaunch& launch, const PupilAffine& lambda,
+    const std::function<bool()>& cancelled, bool subtract_turn_drag,
+    RadialTurnCoordinate turn_coordinate = RadialTurnCoordinate::Film) {
     using namespace core::relativity::kerr_infinity_detail;
     if (!launch.inward) return {};
     const auto minimum = EncloseRadialMinimum(launch);
@@ -79,6 +79,11 @@ inline std::optional<AffineRadialFlight> EncloseAffineFlight(double mass, double
     // For each represented pupil, H(true_turn) = 0. The residual of its
     // affine guess divided by -H' bounds its root correction.
     turn.remainder = EvaluateRadial(coefficients, turn).Bounds() / negative_slope;
+    if (turn_coordinate == RadialTurnCoordinate::FixedFilmAnchor) {
+        // At a fixed film point the first affine coordinate is free. Use
+        // it for the uncertain turn shared by the flight and drag terms.
+        turn = PupilAffine::Coordinate(turn.Bounds(), true);
+    }
     const auto factor = DeflateRadialTurn(coefficients, turn);
     unsigned proof_panels = 24;
     if (!turn.Bounds().Finite() || !(turn.Bounds().lo > lower) ||
@@ -281,7 +286,8 @@ struct PolarCorrections {
 inline std::optional<AffineFilmMap> EncloseAffineFilmMap(
     double mass, double spin, const AffineLaunch& launch, const std::function<bool()>& cancelled,
     FilmMapMode mode = FilmMapMode::Fast, const FilmVector* source = nullptr,
-    std::optional<unsigned> source_quarter = {}) {
+    std::optional<unsigned> source_quarter = {},
+    RadialTurnCoordinate turn_coordinate = RadialTurnCoordinate::Film) {
     bool tight_polar = mode != FilmMapMode::Fast;
     const PupilAffine lambda = (PupilAffine{} - launch.angular) / (PupilAffine{} - launch.energy);
     const PupilAffine normalized_carter = launch.carter / Square(launch.energy);
@@ -291,8 +297,9 @@ inline std::optional<AffineFilmMap> EncloseAffineFilmMap(
         !(positive_lambda || lambda.Bounds().hi < 0.0))
         return {};
 
-    const auto flight = EncloseAffineFlight(mass, spin, launch, lambda, cancelled,
-                                            source && mode == FilmMapMode::TightSourceSupport);
+    const auto flight =
+        EncloseAffineFlight(mass, spin, launch, lambda, cancelled,
+                            source && mode == FilmMapMode::TightSourceSupport, turn_coordinate);
     if (!flight) return {};
     const PupilAffine a(spin), a2(Square(Range(spin)));
     const PupilAffine eta = normalized_carter - Square(lambda - a);

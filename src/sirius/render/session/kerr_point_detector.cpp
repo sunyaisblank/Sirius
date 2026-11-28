@@ -951,9 +951,11 @@ std::optional<FilmVector> ProveConditionedImage(
         return {};
     const auto latitude = quarter % 4 < 2 ? entry.latitude : Range{} - entry.latitude;
     FilmVector target{latitude, entry.azimuth};
-    const auto enclose = [&](const AffineLaunch& state) {
+    const auto enclose = [&](const AffineLaunch& state,
+                             RadialTurnCoordinate turn_coordinate = RadialTurnCoordinate::Film) {
         return EncloseAffineFilmMap(metric.M, metric.a, state, cancelled,
-                                    FilmMapMode::TightSourceSupport, &target, quarter);
+                                    FilmMapMode::TightSourceSupport, &target, quarter,
+                                    turn_coordinate);
     };
     const auto residual = enclose(initial);
     if (!residual || !residual->latitude_conditioned_longitude) return {};
@@ -975,14 +977,13 @@ std::optional<FilmVector> ProveConditionedImage(
     const auto u = dx.Bounds(), v = dy.Bounds();
     if (!u.Finite() || !v.Finite()) return {};
 
-    const auto at = [&](PupilAffine x, PupilAffine y) {
+    const auto at = [&](PupilAffine x, PupilAffine y,
+                        RadialTurnCoordinate turn_coordinate = RadialTurnCoordinate::Film) {
         const auto state = EvaluateFilmLaunch(lens, camera, metric, launch, origin, {}, x, y);
-        return state ? enclose(*state) : std::nullopt;
+        return state ? enclose(*state, turn_coordinate) : std::nullopt;
     };
     const auto anchor = at(PupilAffine(ox), PupilAffine(oy));
     if (!anchor || !anchor->latitude_conditioned_longitude) return {};
-    const FilmVector value{anchor->coordinates[0].Bounds(),
-                           anchor->latitude_conditioned_longitude->Bounds()};
     const Range unit(-1.0, 1.0);
     for (const double pad : {1.25, 2.0, 4.0}) {
         const double du = std::max(pad * Magnitude(u), 0x1p-28);
@@ -1016,8 +1017,13 @@ std::optional<FilmVector> ProveConditionedImage(
         const auto& [inverse, departure, _] = *chart;
         if (!(Abs(inverse[0][0] * inverse[1][1] - inverse[0][1] * inverse[1][0]).lo > 0.0))
             continue;
-        const FilmVector centre{Range{} - inverse[0][0] * value[0] - inverse[0][1] * value[1],
-                                Range{} - inverse[1][0] * value[0] - inverse[1][1] * value[1]};
+        const auto image_centre = [&](const AffineFilmMap& point) -> FilmVector {
+            const auto time = point.coordinates[0].Bounds();
+            const auto longitude = point.latitude_conditioned_longitude->Bounds();
+            return {Range{} - inverse[0][0] * time - inverse[0][1] * longitude,
+                    Range{} - inverse[1][0] * time - inverse[1][1] * longitude};
+        };
+        auto centre = image_centre(*anchor);
         const auto advance = [&](const FilmVector& domain) -> FilmVector {
             return {centre[0] + departure[0][0] * domain[0] + departure[0][1] * domain[1],
                     centre[1] + departure[1][0] * domain[0] + departure[1][1] * domain[1]};
@@ -1028,15 +1034,36 @@ std::optional<FilmVector> ProveConditionedImage(
             continue;
         // The chart covers every candidate root and its strict inclusion
         // gives one physical image inside the original detector cell.
-        for (unsigned i = 0; i < 4; ++i) {
-            const auto next = advance(image);
-            for (unsigned axis = 0; axis < 2; ++axis)
-                image[axis] = Range(std::max(image[axis].lo, next[axis].lo),
-                                    std::min(image[axis].hi, next[axis].hi));
-            if (!std::ranges::all_of(image, &Range::Finite)) return {};
+        const auto contract = [&] {
+            for (unsigned i = 0; i < 4; ++i) {
+                const auto next = advance(image);
+                for (unsigned axis = 0; axis < 2; ++axis)
+                    image[axis] = Range(std::max(image[axis].lo, next[axis].lo),
+                                        std::min(image[axis].hi, next[axis].hi));
+                if (!std::ranges::all_of(image, &Range::Finite)) return false;
+            }
+            return true;
+        };
+        const auto to_film = [&](const FilmVector& box) -> FilmVector {
+            return {Range(ox) + Range(du) * box[0],
+                    Range(oy) + Range(tangent_y) * box[0] + Range(dv) * box[1]};
+        };
+        if (!contract()) return {};
+        const auto root = to_film(image);
+        constexpr double refinement_width = 0x1p-19;
+        if (std::ranges::any_of(root,
+                                [](Range axis) { return axis.hi - axis.lo > refinement_width; })) {
+            // This only tightens an existing enclosure. The original
+            // inclusion and film derivative still establish ownership.
+            const auto precise =
+                at(PupilAffine(ox), PupilAffine(oy), RadialTurnCoordinate::FixedFilmAnchor);
+            if (precise && precise->latitude_conditioned_longitude) {
+                centre = image_centre(*precise);
+                if (!contract()) return {};
+                return to_film(image);
+            }
         }
-        return FilmVector{Range(ox) + Range(du) * image[0],
-                          Range(oy) + Range(tangent_y) * image[0] + Range(dv) * image[1]};
+        return root;
     }
     return {};
 }
