@@ -1458,9 +1458,9 @@ FilmImageProof ProveRegularImage(core::LensType lens, const core::CameraConfig& 
     return {};
 }
 
-}  // namespace
+constexpr auto kTightMapVisitThreshold = PointDetectorPolicy{}.maximum_candidate_visits / 4;
 
-std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
+std::optional<PointDetectorCandidates> QueryKerrSkyCandidatesOnce(
     const KerrDetectorCatalogue& catalogue, core::LensType lens, const core::CameraConfig& camera,
     const backend::DetectorLaunchFrame& launch, const DetectorCoordinate& origin,
     const PointDetectorCell& cell, const std::function<bool()>& cancelled, std::size_t& remaining,
@@ -1539,11 +1539,10 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
     };
     // Use tighter discovery enclosures once the visit ledger is low.
     // They can avoid broader nearest-source searches late in a tile.
-    const auto sky = EncloseAffineFilmMap(
-        mass, spin, *state, cancelled,
-        (terminal || remaining < PointDetectorPolicy{}.maximum_candidate_visits / 4)
-            ? FilmMapMode::CoverAdjacentQuarter
-            : FilmMapMode::Fast);
+    const auto sky = EncloseAffineFilmMap(mass, spin, *state, cancelled,
+                                          (terminal || remaining < kTightMapVisitThreshold)
+                                              ? FilmMapMode::CoverAdjacentQuarter
+                                              : FilmMapMode::Fast);
     if (!sky) {
         if (!terminal || (cancelled && cancelled())) return {};
         // A closed film box can cross a polar turn. The regular chart
@@ -1741,6 +1740,25 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
         }
     }
     return candidates;
+}
+
+}  // namespace
+
+std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
+    const KerrDetectorCatalogue& catalogue, core::LensType lens, const core::CameraConfig& camera,
+    const backend::DetectorLaunchFrame& launch, const DetectorCoordinate& origin,
+    const PointDetectorCell& cell, const std::function<bool()>& cancelled, std::size_t& remaining,
+    PointDetectorQueryMode mode, std::span<const std::uint32_t> containing_sources) {
+    const auto query = [&](PointDetectorQueryMode attempt) {
+        return QueryKerrSkyCandidatesOnce(catalogue, lens, camera, launch, origin, cell, cancelled,
+                                          remaining, attempt, containing_sources);
+    };
+    if (mode != PointDetectorQueryMode::TightDiscovery) return query(mode);
+    auto tight = query(PointDetectorQueryMode::Terminal);
+    // With a low ledger, discovery would revisit the same angular window
+    // with fewer proof options. Only the distinct fast map merits a retry.
+    if (tight || remaining < kTightMapVisitThreshold) return tight;
+    return query(PointDetectorQueryMode::Discovery);
 }
 
 std::optional<std::array<double, 3>> BoundKerrDetectorCells(

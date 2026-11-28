@@ -1315,18 +1315,12 @@ class Detector {
         // rectangle before the shared detector traces its full stencil.
         const bool tighten = terminal_proof_ && cell.depth + 2 == policy_.maximum_depth;
         const bool may_subdivide = terminal_proof_ && cell.depth + 3 == policy_.maximum_depth;
+        auto mode = PointDetectorQueryMode::Discovery;
+        if (tighten) mode = PointDetectorQueryMode::TightDiscovery;
+        if (may_subdivide) mode = PointDetectorQueryMode::RefiningDiscovery;
         const auto certified_sources =
             candidate_query_ ? QueryCatalogueBound([&](std::size_t& remaining) {
-                const PointDetectorCell box{cell.lower, cell.upper};
-                if (tighten) {
-                    if (auto tight = (*candidate_query_)(
-                            box, remaining, PointDetectorQueryMode::Terminal, containing))
-                        return tight;
-                }
-                return (*candidate_query_)(box, remaining,
-                                           may_subdivide ? PointDetectorQueryMode::RefiningDiscovery
-                                                         : PointDetectorQueryMode::Discovery,
-                                           containing);
+                return (*candidate_query_)({cell.lower, cell.upper}, remaining, mode, containing);
             })
                              : std::nullopt;
         if (certified_sources && certified_sources->count > certified_sources->indices.size())
