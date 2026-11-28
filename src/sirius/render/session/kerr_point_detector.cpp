@@ -999,9 +999,7 @@ std::optional<FilmVector> ProveConditionedImage(
         const auto x = PupilAffine(ox) + PupilAffine(du) * s;
         const auto y = PupilAffine(oy) + PupilAffine(tangent_y) * s + PupilAffine(dv) * t;
         const auto xb = x.Bounds(), yb = y.Bounds();
-        if (!xb.Finite() || !yb.Finite() || outer[0].lo >= xb.lo || xb.hi >= outer[0].hi ||
-            outer[1].lo >= yb.lo || yb.hi >= outer[1].hi)
-            continue;
+        if (!xb.Finite() || !yb.Finite()) continue;
         const auto enclosed = at(x, y);
         if (!enclosed) continue;
 
@@ -1032,8 +1030,8 @@ std::optional<FilmVector> ProveConditionedImage(
         if (!std::ranges::all_of(
                 image, [](Range axis) { return axis.Finite() && axis.lo > -1.0 && axis.hi < 1.0; }))
             continue;
-        // The chart covers every candidate root and its strict inclusion
-        // gives one physical image inside the original detector cell.
+        // The strip covers every candidate root in the cell. Strict
+        // inclusion establishes one image in the strip.
         const auto contract = [&] {
             for (unsigned i = 0; i < 4; ++i) {
                 const auto next = advance(image);
@@ -1049,7 +1047,7 @@ std::optional<FilmVector> ProveConditionedImage(
                     Range(oy) + Range(tangent_y) * box[0] + Range(dv) * box[1]};
         };
         if (!contract()) return {};
-        const auto root = to_film(image);
+        auto root = to_film(image);
         constexpr double refinement_width = 0x1p-19;
         if (std::ranges::any_of(root,
                                 [](Range axis) { return axis.hi - axis.lo > refinement_width; })) {
@@ -1060,10 +1058,14 @@ std::optional<FilmVector> ProveConditionedImage(
             if (precise && precise->latitude_conditioned_longitude) {
                 centre = image_centre(*precise);
                 if (!contract()) return {};
-                return to_film(image);
+                root = to_film(image);
             }
         }
-        return root;
+        // The strip may extend across a face. The enclosed image itself
+        // must be strictly inside the original cell before it can be owned.
+        if (outer[0].lo < root[0].lo && root[0].hi < outer[0].hi && outer[1].lo < root[1].lo &&
+            root[1].hi < outer[1].hi)
+            return root;
     }
     return {};
 }
