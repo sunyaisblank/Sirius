@@ -4,6 +4,8 @@
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -46,34 +48,32 @@ def provision(preset: str, attestations: Path, output: Path,
             if json_logs:
                 print(line, flush=True)
 
-        def step(phase: str, command: list[str], *, cwd: Path = ROOT,
-                 readiness: Path | None = None) -> None:
+        phase: str | None = None
+
+        @contextmanager
+        def step(name: str) -> Iterator[None]:
+            nonlocal phase
+            phase = name
             start = time.monotonic_ns()
-            record("step.started", phase=phase)
+            record("step.started", phase=name)
             if not json_logs:
-                print(f"Sirius release | {phase}", flush=True)
-            stdout = sys.stderr if json_logs else None
-            if readiness:
-                stdout = subprocess.PIPE
+                print(f"Sirius release | {name}", flush=True)
             try:
-                result = subprocess.run(command, cwd=cwd, check=False, stdout=stdout)
-                if readiness:
-                    readiness.write_bytes(result.stdout)
-                result.check_returncode()
-                if readiness:
-                    status = json.loads(result.stdout)
-                    authority = status.get("ultimate_ideal") if isinstance(status, dict) else None
-                    if not isinstance(authority, dict) or status.get("release_ready") is not True \
-                            or authority.get("source_revision") != revision:
-                        raise ValueError("installed Sirius did not report release readiness")
+                yield
             except (OSError, ValueError, subprocess.CalledProcessError, KeyboardInterrupt) as error:
                 status = "interrupted" if isinstance(error, KeyboardInterrupt) else "failed"
-                record("step.finished", phase=phase, status=status,
+                record("step.finished", phase=name, status=status,
                        duration_ms=(time.monotonic_ns() - start) // 1_000_000,
                        exit_code=getattr(error, "returncode", None), detail=str(error))
                 raise
-            record("step.finished", phase=phase, status="passed", exit_code=result.returncode,
+            record("step.finished", phase=name, status="passed", exit_code=0,
                    duration_ms=(time.monotonic_ns() - start) // 1_000_000)
+            phase = None
+
+        def run(command: list[str], *, cwd: Path = ROOT,
+                capture: bool = False) -> subprocess.CompletedProcess[bytes]:
+            stdout = subprocess.PIPE if capture else sys.stderr if json_logs else None
+            return subprocess.run(command, cwd=cwd, check=True, stdout=stdout)
 
         record("provision.started")
         try:
@@ -83,44 +83,56 @@ def provision(preset: str, attestations: Path, output: Path,
                          f"-DSIRIUS_SOFTWARE_VULKAN_BUNDLE={software_vulkan_bundle or ''}"]
             if preset == "windows-msvc":
                 configure.append("-DCMAKE_CONFIGURATION_TYPES=Release")
-            step("configure", configure)
-            step("mandatory", ["cmake", "--build", "--preset", preset, "--config", "Release",
-                               "--target", "RunMandatoryTests"])
+            with step("configure"):
+                run(configure)
+            with step("mandatory"):
+                run(["cmake", "--build", "--preset", preset, "--config", "Release",
+                     "--target", "RunMandatoryTests"])
             stage_release = staging / "release"
-            stage_release.mkdir()
-            install = staging / "installed"
-            step("install", ["cmake", "--install", str(build), "--config", "Release",
-                             "--prefix", str(install)])
-            install.rename(stage_release / "installed")
+            with step("install"):
+                stage_release.mkdir()
+                install = staging / "installed"
+                run(["cmake", "--install", str(build), "--config", "Release",
+                     "--prefix", str(install)])
+                install.rename(stage_release / "installed")
             package_stage = staging / "package"
-            step("package", ["cpack", "--config", str(build / "CPackConfig.cmake"),
-                             "-C", "Release", "-G", "ZIP", "-B", str(package_stage)])
-            packages = sorted(package_stage.glob("*.zip"))
-            if len(packages) != 1 or packages[0].stat().st_size == 0:
-                raise ValueError("CPack did not produce one nonempty release ZIP")
-            package = stage_release / packages[0].name
-            packages[0].rename(package)
+            with step("package"):
+                run(["cpack", "--config", str(build / "CPackConfig.cmake"),
+                     "-C", "Release", "-G", "ZIP", "-B", str(package_stage)])
+                packages = sorted(package_stage.glob("*.zip"))
+                if len(packages) != 1 or packages[0].stat().st_size == 0:
+                    raise ValueError("CPack did not produce one nonempty release ZIP")
+                package = stage_release / packages[0].name
+                packages[0].rename(package)
+                shutil.rmtree(package_stage)
 
             installed_binary = stage_release / "installed" / "bin" / (
                 "sirius.exe" if os.name == "nt" else "sirius")
             readiness = stage_release / "readiness.json"
-            step("relocated-readiness", [str(installed_binary), "--json", "info", "readiness"],
-                 cwd=output, readiness=readiness)
-            manifest = {"schema": "sirius-provisioned-release-v1", "run_id": run_id,
-                        "revision": revision, "preset": preset,
-                        "artifacts": [file_record(path, staging) for path in
-                                      (package, installed_binary, readiness)]}
-            (stage_release / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n",
-                                                         encoding="utf-8")
-            # Publish the verified package, installation and manifest together.
-            stage_release.rename(release)
-            shutil.rmtree(staging)
+            with step("relocated-readiness"):
+                result = run([str(installed_binary), "--json", "info", "readiness"],
+                             cwd=output, capture=True)
+                status = json.loads(result.stdout)
+                authority = status.get("ultimate_ideal") if isinstance(status, dict) else None
+                if (not isinstance(authority, dict) or status.get("release_ready") is not True
+                        or authority.get("source_revision") != revision):
+                    raise ValueError("installed Sirius did not report release readiness")
+                readiness.write_bytes(result.stdout)
+            with step("publish"):
+                manifest = {"schema": "sirius-provisioned-release-v1", "run_id": run_id,
+                            "revision": revision, "preset": preset,
+                            "artifacts": [file_record(path, staging) for path in
+                                          (package, installed_binary, readiness)]}
+                (stage_release / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n",
+                                                             encoding="utf-8")
+                stage_release.rename(release)
+                staging.rmdir()
             record("provision.finished", status="passed")
         except (OSError, ValueError, subprocess.CalledProcessError, KeyboardInterrupt) as error:
             shutil.rmtree(release, ignore_errors=True)
             shutil.rmtree(staging, ignore_errors=True)
             record("provision.finished", status="interrupted" if isinstance(error, KeyboardInterrupt)
-                   else "failed", detail=str(error))
+                   else "failed", phase=phase, detail=str(error))
             raise
 
 

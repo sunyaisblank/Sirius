@@ -39,11 +39,12 @@ after successful completion.
 
 Add `--json` to stream provisioning events to stdout and child diagnostics
 to stderr. The run also writes the same events to `events.jsonl`, with a run
-ID, source revision, stage, UTC timestamp, result, exit status and duration.
-Use the terminal `provision.finished` event and process exit status to
-determine completion. The `release/` directory is published as one verified
-unit after relocated readiness passes. CTest writes a transcript and a JUnit
-result for the build gate.
+ID, source revision, phase, UTC timestamp, result, exit status and duration.
+A phase reports success after its command and output checks finish. The
+terminal `provision.finished` failure names the failed phase. Use that terminal
+event and the process exit status to determine completion. The `publish` phase
+exposes the verified `release/` directory after relocated readiness passes.
+CTest writes a transcript and a JUnit result for the build gate.
 
 Use `sirius --json info readiness` for machine-readable health checks and
 `sirius --json render …` for the render result. Runtime render diagnostics use
