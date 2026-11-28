@@ -286,8 +286,10 @@ struct ContainingCandidates {
 
 using DetectorCandidateQuery = std::function<std::optional<PointDetectorCandidates>(
     const PointDetectorCell&, std::size_t&, PointDetectorQueryMode, const ContainingCandidates&)>;
+enum class TerminalProofMode { CatalogueThenBounds, BeamBoundsOnly };
 using TerminalProof = std::function<std::optional<CertifiedImages>(
-    const Coordinate&, const Coordinate&, std::size_t&, const ContainingCandidates&, bool)>;
+    const Coordinate&, const Coordinate&, std::size_t&, const ContainingCandidates&, bool,
+    TerminalProofMode)>;
 
 bool FilmContains(const PointDetectorCell& outer, const PointDetectorCell& inner) {
     return outer.lower[0] <= inner.lower[0] && inner.upper[0] <= outer.upper[0] &&
@@ -1263,14 +1265,22 @@ class Detector {
     std::optional<Estimate> TryTerminalProof(const Cell& cell,
                                              const ContainingCandidates& containing,
                                              bool root_already_screened = false) {
-        const auto proof = QueryCatalogueBound([&](std::size_t& remaining) {
-            return (*terminal_proof_)(cell.lower, cell.upper, remaining, containing,
-                                      root_already_screened);
-        });
-        if (proof) {
-            Estimate result;
-            if (MeasureCertified(cell, *proof, result) && WithinCellAllowance(cell, result))
-                return result;
+        const auto prove = [&](TerminalProofMode mode) {
+            return QueryCatalogueBound([&](std::size_t& remaining) {
+                return (*terminal_proof_)(cell.lower, cell.upper, remaining, containing,
+                                          root_already_screened, mode);
+            });
+        };
+        const auto proof = prove(TerminalProofMode::CatalogueThenBounds);
+        if (!proof) return {};
+        Estimate result;
+        if (MeasureCertified(cell, *proof, result) && WithinCellAllowance(cell, result))
+            return result;
+        // A failed physical response does not rule out a separate proof
+        // that the original footprints all receive zero contribution.
+        if (proof->count != 0) {
+            const auto zero = prove(TerminalProofMode::BeamBoundsOnly);
+            if (zero && MeasureCertified(cell, *zero, result)) return result;
         }
         return {};
     }
@@ -1956,13 +1966,15 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
         if (!sector_work.empty() && grouped_cell_bound && finite_tail::RoundingEnvironment())
             terminal_proof = [&](const Coordinate& box_lower, const Coordinate& box_upper,
                                  std::size_t& remaining, const ContainingCandidates& containing,
-                                 bool root_already_screened) -> std::optional<CertifiedImages> {
+                                 bool root_already_screened,
+                                 TerminalProofMode mode) -> std::optional<CertifiedImages> {
                 const auto film = EncloseFilmCell(discovery_chart, {box_lower, box_upper});
                 if (!film) return {};
                 // The artificial Gaussian can see a root with no contribution
                 // to any original beam. Only a zero bound for every original
                 // beam can discard it without adding per-beam RGB error.
                 const auto prove_zero = [&]() -> std::optional<CertifiedImages> {
+                    if (cancelled && cancelled()) return {};
                     const bool all_zero =
                         std::ranges::all_of(footprints, [&](const auto& footprint) {
                             const auto original = EncloseDetectorRoot(footprint, *film);
@@ -1973,7 +1985,8 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                         });
                     return all_zero ? std::optional{CertifiedImages{}} : std::nullopt;
                 };
-                if (!candidate_query) return prove_zero();
+                if (mode == TerminalProofMode::BeamBoundsOnly || !candidate_query)
+                    return prove_zero();
                 // A bounded binary cover refines only the inconclusive boxes.
                 // Complete image lists here need no deeper physical stencil.
                 constexpr unsigned maximum_proof_depth = 8;

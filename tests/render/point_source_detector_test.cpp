@@ -1037,22 +1037,35 @@ TEST(PointSourceDetector, SharedTerminalCellRequiresZeroForEveryOriginalBeam) {
     PointDetectorPolicy policy;
     policy.minimum_depth = policy.maximum_depth = 2;
     policy.maximum_probes = kPointDetectorProbeBatchSize;
-    for (const auto& [catalogue_proves_empty, bound] :
-         {std::pair{false, 0.0}, std::pair{false, 1e-12}, std::pair{true, 1e-12}}) {
+    enum class CatalogueResult { Unknown, Empty, InadmissibleImage };
+    for (const auto& [catalogue_result, bound] :
+         {std::pair{CatalogueResult::Unknown, 0.0}, std::pair{CatalogueResult::Unknown, 1e-12},
+          std::pair{CatalogueResult::Empty, 1e-12},
+          std::pair{CatalogueResult::InadmissibleImage, 0.0}}) {
+        const bool catalogue_proves_empty = catalogue_result == CatalogueResult::Empty;
         std::set<DetectorCoordinate> checked;
         std::size_t visits = 0;
         std::size_t terminal_queries = 0;
-        const PointDetectorCandidateQuery unproved =
-            [&](const PointDetectorCell&, std::size_t& remaining, PointDetectorQueryMode mode,
-                std::span<const std::uint32_t>) {
-                if (mode == PointDetectorQueryMode::Terminal) {
-                    ++terminal_queries;
-                    ++visits;
-                    --remaining;
-                    if (catalogue_proves_empty) return std::optional{PointDetectorCandidates{}};
+        const PointDetectorCandidateQuery unproved = [&](const PointDetectorCell& cell,
+                                                         std::size_t& remaining,
+                                                         PointDetectorQueryMode mode,
+                                                         std::span<const std::uint32_t>) {
+            if (mode == PointDetectorQueryMode::Terminal) {
+                ++terminal_queries;
+                ++visits;
+                --remaining;
+                if (catalogue_proves_empty) return std::optional{PointDetectorCandidates{}};
+                if (catalogue_result == CatalogueResult::InadmissibleImage) {
+                    PointDetectorCandidates result;
+                    result.count = 1;
+                    const DetectorCoordinate centre{std::midpoint(cell.lower[0], cell.upper[0]),
+                                                    std::midpoint(cell.lower[1], cell.upper[1])};
+                    result.regular_roots.emplace().front() = {centre, centre};
+                    return std::optional{result};
                 }
-                return std::optional<PointDetectorCandidates>{};
-            };
+            }
+            return std::optional<PointDetectorCandidates>{};
+        };
         const PointDetectorGroupedCellBound rgb_bound =
             [&](const PointDetectorFootprint& beam, std::span<const PointDetectorCell>,
                 std::size_t& remaining) -> std::optional<std::array<double, 3>> {
