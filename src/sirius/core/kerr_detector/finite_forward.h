@@ -190,56 +190,26 @@ struct PolarCorrections {
         AffinePhase answer;
         constexpr unsigned panels = 8;
         for (unsigned i = 0; i < panels; ++i) {
-            const auto angle =
-                phase * PupilAffine(Range(double(i) / panels, double(i + 1) / panels));
-            const auto small = ratio * amplitude2 * Square(AffineSine(angle));
-            const auto root = sqrt(PupilAffine(1.0) + small);
-            const auto time = (PupilAffine{} - small) / (root * (PupilAffine(1.0) + root));
-            const auto phi =
-                complement_root * ratio / (root * (sqrt(PupilAffine(1.0) + ratio) + root));
-            answer[0] = answer[0] + time;
-            answer[1] = answer[1] + phi;
+            const auto values = Integrand(phase, PupilAffine((double(i) + .5) / panels));
+            for (unsigned axis = 0; axis < answer.size(); ++axis)
+                answer[axis] = answer[axis] + values[axis];
         }
-        for (auto& value : answer) value = value * phase * PupilAffine(1.0 / panels);
+
+        // The composite midpoint error for the unit interval is bounded
+        // by max |f''| / (24 n²). The series stores f'' / 2.
+        const auto whole = Integrand(phase, TaylorSeries<2>::Variable(0.0, 1.0));
+        const Range error_factor = Range(1.0) / Range(12.0 * panels * panels);
+        for (unsigned axis = 0; axis < answer.size(); ++axis) {
+            const double error = (error_factor * Abs(whole[axis].coefficient[2])).hi;
+            answer[axis] = answer[axis] * PupilAffine(1.0 / panels);
+            answer[axis].remainder = answer[axis].remainder + Range(-error, error);
+            answer[axis] = answer[axis] * phase;
+        }
         return answer;
     }
 
     AffinePhase IntegrateTight(const PupilAffine& phase) const {
-        const auto integrand = [&](auto fraction) {
-            using N = decltype(fraction);
-            const auto lift = [](const PupilAffine& a) {
-                if constexpr (std::is_same_v<N, PupilAffine>)
-                    return a;
-                else
-                    return N(a.Bounds());
-            };
-            const auto angle = lift(phase) * fraction;
-            const N sin2 = [&] {
-                if constexpr (std::is_same_v<N, PupilAffine>) {
-                    return Square(AffineSine(angle));
-                } else {
-                    N sine, cosine;
-                    const auto point = angle.coefficient[0];
-                    const auto rate = angle.coefficient[1];
-                    sine.coefficient[0] = SignedSineBound(point);
-                    cosine.coefficient[0] = CosineBound(point);
-                    // The angle is linear in the independent integration
-                    // fraction. Carry its slope in every Taylor coefficient.
-                    for (unsigned n = 1; n <= 8; ++n) {
-                        const auto weight = rate / Range(n);
-                        sine.coefficient[n] = cosine.coefficient[n - 1] * weight;
-                        cosine.coefficient[n] = (Range{} - sine.coefficient[n - 1]) * weight;
-                    }
-                    return sine * sine;
-                }
-            }();
-            const N small = lift(ratio) * lift(amplitude2) * sin2;
-            const N root = sqrt(N(1.0) + small);
-            const N time = (N{} - small) / (root * (N(1.0) + root));
-            const N phi =
-                lift(complement_root) * lift(ratio) / (root * (sqrt(N(1.0) + lift(ratio)) + root));
-            return std::array{time, phi};
-        };
+        const auto integrand = [&](auto fraction) { return Integrand(phase, fraction); };
         AffinePhase answer;
         constexpr unsigned panels = 4;
         for (unsigned i = 0; i < panels; ++i) {
@@ -268,6 +238,41 @@ struct PolarCorrections {
         // In the first quadrant, rotate the ratio by pi/4. This retains
         // one smooth enclosure when the film box includes x == y.
         return PupilAffine(kPiBounds * Range(.25)) + AffineAtan((y - x) / (x + y));
+    }
+
+  private:
+    template <typename N>
+    std::array<N, 2> Integrand(const PupilAffine& phase, const N& fraction) const {
+        const auto lift = [](const PupilAffine& value) {
+            if constexpr (std::is_same_v<N, PupilAffine>)
+                return value;
+            else
+                return N(value.Bounds());
+        };
+        const N angle = lift(phase) * fraction;
+        const N sin2 = [&] {
+            if constexpr (std::is_same_v<N, PupilAffine>) {
+                return Square(AffineSine(angle));
+            } else {
+                N sine, cosine;
+                const Range point = angle.coefficient[0], rate = angle.coefficient[1];
+                sine.coefficient[0] = SignedSineBound(point);
+                cosine.coefficient[0] = CosineBound(point);
+                // The angle is linear in the integration fraction.
+                for (unsigned n = 1; n < sine.coefficient.size(); ++n) {
+                    const auto weight = rate / Range(n);
+                    sine.coefficient[n] = cosine.coefficient[n - 1] * weight;
+                    cosine.coefficient[n] = (Range{} - sine.coefficient[n - 1]) * weight;
+                }
+                return sine * sine;
+            }
+        }();
+        const N small = lift(ratio) * lift(amplitude2) * sin2;
+        const N root = sqrt(N(1.0) + small);
+        const N time = (N{} - small) / (root * (N(1.0) + root));
+        const N phi =
+            lift(complement_root) * lift(ratio) / (root * (sqrt(N(1.0) + lift(ratio)) + root));
+        return {time, phi};
     }
 };
 
@@ -386,8 +391,11 @@ inline std::optional<AffineFilmMap> EncloseAffineFilmMap(
             const auto residual = angle - target + integrate(angle)[0];
             angle.remainder = angle.remainder + (Range{} - residual.Bounds()) / time_density;
         } else {
-            angle.remainder =
-                angle.remainder + (Range{} - first_correction[0].Bounds()) / time_density;
+            // At the inverse, theta = target - C(target) / T'(xi).
+            // Keep the affine correction and bound only its residual.
+            angle = target - first_correction[0];
+            const Range inverse_bias = Range(1.0) - Range(1.0) / time_density;
+            angle.remainder = angle.remainder + first_correction[0].Bounds() * inverse_bias;
         }
     }
     if (!angle_in_chart(angle, maximum_angle)) return {};
