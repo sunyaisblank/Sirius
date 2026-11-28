@@ -9,7 +9,8 @@ using FilmPhase = std::array<FilmJet, 2>;
 
 inline std::optional<FilmPhase> EncloseForwardRadialDerivative(
     double mass, double spin, const StationaryChart& chart, const FilmJet& momentum,
-    const FilmJet& carter, unsigned panels, bool tight, FilmJet* turn_drag = nullptr) {
+    const FilmJet& carter, unsigned panels, bool tight, FilmJet* turn_drag = nullptr,
+    bool separate_turn_gradient = false) {
     using namespace core::relativity::kerr_infinity_detail;
     const auto coefficients =
         RadialCoefficients(mass, spin, FilmJet(-1.0), FilmJet(0.0) - momentum, carter);
@@ -76,13 +77,21 @@ inline std::optional<FilmPhase> EncloseForwardRadialDerivative(
                     const auto quadratic = lift(momentum) * lift(a2);
                     // Take the same factored drag difference as the forward
                     // residual before interval derivatives lose its cancellation.
-                    const Jet drag = turn_drag
-                                         ? (q * q) *
-                                               (lift(*turn_drag) *
-                                                    (lift(a2) * (u + lift(turn)) - lift(two_mass)) -
-                                                lift(drag_linear) - quadratic) /
-                                               delta
-                                         : (lift(drag_linear) * u + quadratic * u2) / delta;
+                    const auto raw_drag = [&] {
+                        return (lift(drag_linear) * u + quadratic * u2) / delta;
+                    };
+                    const Jet drag = [&] {
+                        if (!turn_drag) return raw_drag();
+                        const auto difference =
+                            (q * q) *
+                            (lift(*turn_drag) * (lift(a2) * (u + lift(turn)) - lift(two_mass)) -
+                             lift(drag_linear) - quadratic * (u + lift(turn))) /
+                            delta;
+                        // Account for the derivative of the reference drag
+                        // after subtracting the two flight times.
+                        return separate_turn_gradient ? Jet(difference.real, raw_drag().dual)
+                                                      : difference;
+                    }();
                     return std::array{time.dual, (time * drag).dual};
                 };
                 for (unsigned i = 0; i < gauss_panels; ++i) {
@@ -123,26 +132,29 @@ struct ForwardDerivative {
     FilmVector endpoint_gradient;
 };
 
-inline std::optional<ChartProof> ProveForwardImageChart(const ForwardDerivative& derivative) {
-    if (auto ordinary = ProveInjectiveChart(derivative.raw)) return ordinary;
-    return ProveInjectiveChart(
-        derivative.raw, [&](const FilmVector& row, unsigned axis, Range ordinary) {
-            // Both sky rows contain the same endpoint-angle derivative. Combine
-            // their coefficients first to preserve cancellation in this projection.
-            const auto gain =
-                row[0] * derivative.endpoint_gain[0] + row[1] * derivative.endpoint_gain[1];
-            const auto projected = row[0] * derivative.offset[0][axis] +
-                                   row[1] * derivative.offset[1][axis] +
-                                   gain * derivative.endpoint_gradient[axis];
-            return Range(std::max(ordinary.lo, projected.lo), std::min(ordinary.hi, projected.hi));
-        });
+inline Range ProjectForwardDerivative(const ForwardDerivative& derivative, const FilmVector& row,
+                                      unsigned axis, Range ordinary) {
+    const auto gain = row[0] * derivative.endpoint_gain[0] + row[1] * derivative.endpoint_gain[1];
+    const auto projected = row[0] * derivative.offset[0][axis] +
+                           row[1] * derivative.offset[1][axis] +
+                           gain * derivative.endpoint_gradient[axis];
+    return Range(std::max(ordinary.lo, projected.lo), std::min(ordinary.hi, projected.hi));
 }
 
-inline std::optional<ForwardDerivative> EncloseForwardDerivative(double mass, double spin,
-                                                                 const FilmRadialState& state,
-                                                                 const AffineFilmMap& enclosure,
-                                                                 unsigned panels = 128,
-                                                                 bool source_conditioned = false) {
+inline std::optional<ChartProof> ProveForwardImageChart(const ForwardDerivative& derivative) {
+    if (auto ordinary = ProveInjectiveChart(derivative.raw)) return ordinary;
+    return ProveInjectiveChart(derivative.raw,
+                               [&](const FilmVector& row, unsigned axis, Range ordinary) {
+                                   // Both sky rows contain the same endpoint-angle derivative.
+                                   // Combine their coefficients first to preserve cancellation in
+                                   // this projection.
+                                   return ProjectForwardDerivative(derivative, row, axis, ordinary);
+                               });
+}
+
+inline std::optional<ForwardDerivative> EncloseForwardDerivative(
+    double mass, double spin, const FilmRadialState& state, const AffineFilmMap& enclosure,
+    unsigned panels = 128, bool source_conditioned = false, bool refine_source = false) {
     const auto& source_latitude = enclosure.source_latitude;
     const auto chart = MakeStationaryChart(state, spin);
     if (!chart || !(chart->initial_mu.lo > 0.0) ||
@@ -157,9 +169,9 @@ inline std::optional<ForwardDerivative> EncloseForwardDerivative(double mass, do
     if (source_conditioned &&
         (!source_latitude || !enclosure.source_elapsed || !enclosure.source_elapsed->Finite()))
         return {};
-    const auto radial = EncloseForwardRadialDerivative(mass, spin, *chart, lambda, carter, panels,
-                                                       source_latitude.has_value(),
-                                                       source_conditioned ? &turn_drag : nullptr);
+    const auto radial = EncloseForwardRadialDerivative(
+        mass, spin, *chart, lambda, carter, panels, source_latitude.has_value(),
+        source_conditioned ? &turn_drag : nullptr, refine_source);
     if (!radial) return {};
     const FilmJet a2(Square(Range(spin)));
     const auto b = FilmJet(2.0) * a2 - carter - FilmJet(2.0) * FilmJet(spin) * lambda;
@@ -178,6 +190,9 @@ inline std::optional<ForwardDerivative> EncloseForwardDerivative(double mass, do
     const auto integrate = [&](Range angle) {
         // Integrate the parameter derivative with a fixed endpoint. The
         // endpoint derivative is added separately via the local density.
+        if (refine_source)
+            return IntegratePolarDerivatives(FilmJet(angle), omega2, modulation, amplitude2,
+                                             angular, FilmJet{});
         FilmPhase result;
         const FilmJet stride(angle / Range(panels));
         for (unsigned i = 0; i < panels; ++i) {
@@ -190,7 +205,7 @@ inline std::optional<ForwardDerivative> EncloseForwardDerivative(double mass, do
 
     const auto ratio = state.mu / amplitude;
     const Range initial = AsinBounds(ratio.value);
-    const Range quarter = kPiBounds * Range(.5);
+    const Range quarter(kPiBounds.lo * .5, kPiBounds.hi * .5);
     const auto target_ratio =
         source_latitude ? FilmJet(Abs(*source_latitude)) / amplitude : FilmJet{};
     const Range endpoint =
@@ -254,8 +269,12 @@ inline std::optional<ForwardDerivative> EncloseForwardDerivative(double mass, do
                 const auto time_gradient =
                     Range(increasing ? k : k + 1) * quarter_partial[0].derivative[axis] +
                     end_sign * final_fixed[0].derivative[axis] - polar_delta(0, axis);
+                const auto flight_time = refine_source ? Range(increasing ? -1.0 : 1.0) *
+                                                             enclosure.coordinates[0].Bounds() /
+                                                             root_omega.value
+                                                       : *enclosure.source_elapsed;
                 result.offset[1][axis] = result.offset[1][axis] + turn_drag.value * time_gradient +
-                                         turn_drag.derivative[axis] * *enclosure.source_elapsed;
+                                         turn_drag.derivative[axis] * flight_time;
             }
             for (unsigned row = 0; row < 2; ++row)
                 derivative[row][axis] =

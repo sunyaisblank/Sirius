@@ -944,6 +944,161 @@ struct FilmImageProof {
     bool empty = false;
 };
 
+// Try a local chart around a proposed zero. A certificate is usable only
+// after separate exclusion of every part of the candidate support outside it.
+FilmImageProof ProveConditionedStrip(const FilmVector& outer,
+                                     const std::array<PupilAffine, 2>& film, const auto& launch_at,
+                                     const auto& enclose, const auto& differentiate,
+                                     const std::function<bool()>& cancelled) {
+    const auto middle = [](Range value) { return std::midpoint(value.lo, value.hi); };
+    const FilmVector hull{film[0].Bounds(), film[1].Bounds()};
+    const auto derivative_at = [&](const std::array<PupilAffine, 2>& xy,
+                                   const FilmMatrix& gradients, const AffineLaunch& affine,
+                                   const AffineFilmMap& map) {
+        auto state =
+            launch_at(FilmJet(xy[0].Bounds(), gradients[0]), FilmJet(xy[1].Bounds(), gradients[1]));
+        if (!state) return std::optional<ForwardDerivative>{};
+        const auto narrow = [](FilmJet& jet, const PupilAffine& value) {
+            const auto range = value.Bounds();
+            jet.value = Range(std::max(jet.value.lo, range.lo), std::min(jet.value.hi, range.hi));
+        };
+        for (unsigned i = 0; i < state->coefficients.size(); ++i)
+            narrow(state->coefficients[i], affine.coefficients[i]);
+        narrow(state->energy, affine.energy);
+        narrow(state->angular, affine.angular);
+        narrow(state->carter, affine.carter);
+        narrow(state->mu, affine.mu);
+        narrow(state->mu_rate, affine.mu_rate);
+        return differentiate(*state, map);
+    };
+    const auto point = [&](double x, double y) {
+        return launch_at(PupilAffine(x), PupilAffine(y));
+    };
+    const auto residuals = [](const AffineFilmMap& map) -> FilmVector {
+        return {map.coordinates[0].Bounds(), map.latitude_conditioned_longitude->Bounds()};
+    };
+    double x = middle(hull[0]), y = middle(hull[1]);
+    double slope = 0.0;
+    std::optional<AffineFilmMap> anchor;
+    const FilmMatrix identity{FilmVector{Range(1.0), {}}, FilmVector{Range{}, Range(1.0)}};
+    for (unsigned step = 0; step < 4; ++step) {
+        if (cancelled && cancelled()) return {};
+        const auto affine = point(x, y);
+        anchor = affine ? enclose(*affine, RadialTurnCoordinate::FixedFilmAnchor) : std::nullopt;
+        if (!anchor || !anchor->latitude_conditioned_longitude) return {};
+        const auto j = derivative_at({PupilAffine(x), PupilAffine(y)}, identity, *affine, *anchor);
+        const auto chart = j ? ProveForwardImageChart(*j) : std::nullopt;
+        if (!chart || !(Abs(j->raw[0][1]).lo > 0.0)) return {};
+        slope = -middle(j->raw[0][0]) / middle(j->raw[0][1]);
+        if (step == 3) break;
+        const auto r = residuals(*anchor);
+        const auto& inverse = chart->preconditioner;
+        x -= middle(inverse[0][0] * r[0] + inverse[0][1] * r[1]);
+        y -= middle(inverse[1][0] * r[0] + inverse[1][1] * r[1]);
+    }
+    const auto dx = film[0] - PupilAffine(x);
+    const auto du = dx.Bounds();
+    const auto dv = (film[1] - PupilAffine(y) - PupilAffine(slope) * dx).Bounds();
+    if (!(du.Finite() && dv.Finite())) return {};
+    const auto film_box = [&](Range u, Range v) {
+        const auto first = PupilAffine::Coordinate(u, true);
+        return std::array{PupilAffine(x) + first, PupilAffine(y) + PupilAffine(slope) * first +
+                                                      PupilAffine::Coordinate(v, false)};
+    };
+    const auto strip_derivative = [&](const std::array<PupilAffine, 2>& xy, double u, double v) {
+        const auto affine = launch_at(xy[0], xy[1]);
+        const auto map = affine ? enclose(*affine) : std::nullopt;
+        const FilmMatrix axes{FilmVector{Range(u), {}},
+                              FilmVector{Range(slope) * Range(u), Range(v)}};
+        return map ? derivative_at(xy, axes, *affine, *map) : std::nullopt;
+    };
+    const auto excludes = [&](Range u, Range v) {
+        const auto j = strip_derivative(film_box(u, v), 1.0, 1.0);
+        if (!j) return false;
+        const double a = middle(u), b = middle(v);
+        const auto xy = film_box(Range(a), Range(b));
+        const auto affine = launch_at(xy[0], xy[1]);
+        const auto centre =
+            affine ? enclose(*affine, RadialTurnCoordinate::FixedFilmAnchor) : std::nullopt;
+        if (!centre || !centre->latitude_conditioned_longitude) return false;
+        const double weight = -middle(j->raw[1][1]) / middle(j->raw[0][1]);
+        for (const FilmVector& row :
+             {FilmVector{Range(weight), Range(1.0)}, identity[0], identity[1]}) {
+            if (!std::ranges::all_of(row, &Range::Finite)) continue;
+            const auto bias = (PupilAffine(row[0]) * centre->coordinates[0] +
+                               PupilAffine(row[1]) * *centre->latitude_conditioned_longitude)
+                                  .Bounds();
+            const auto gradient = [&](unsigned axis) {
+                return ProjectForwardDerivative(
+                    *j, row, axis, row[0] * j->raw[0][axis] + row[1] * j->raw[1][axis]);
+            };
+            const auto g0 = gradient(0), g1 = gradient(1);
+            if (!(bias.Finite() && g0.Finite() && g1.Finite())) continue;
+            const Range value = bias + g0 * (u - Range(a)) + g1 * (v - Range(b));
+            if (value.Finite() && (value.lo > 0.0 || value.hi < 0.0)) return true;
+        }
+        return false;
+    };
+
+    const Range unit(-1.0, 1.0);
+    // The box sizes seed the interval test. Only a strict inclusion can
+    // establish a root and all four remaining strips must exclude a zero.
+    constexpr double half_v = 0x1p-26;
+    for (const double half_u : {0x1p-20, 0x1p-19}) {
+        const auto j = strip_derivative(film_box(Range(-half_u, half_u), Range(-half_v, half_v)),
+                                        half_u, half_v);
+        const auto chart = j ? ProveForwardImageChart(*j) : std::nullopt;
+        if (!chart) continue;
+        const auto& [q, remainder, contraction] = *chart;
+        if (!(Abs(q[0][0] * q[1][1] - q[0][1] * q[1][0]).lo > 0.0)) continue;
+        const auto r = residuals(*anchor);
+        const auto centred = [&](const FilmVector& box, unsigned axis) {
+            return Range{} - q[axis][0] * r[0] - q[axis][1] * r[1] + remainder[axis][0] * box[0] +
+                   remainder[axis][1] * box[1];
+        };
+        FilmVector image{centred({unit, unit}, 0), centred({unit, unit}, 1)};
+        if (!std::ranges::all_of(image, [&](Range axis) {
+                return axis.Finite() && unit.lo < axis.lo && axis.hi < unit.hi;
+            }))
+            continue;
+        for (unsigned i = 0; i < 4; ++i) {
+            const FilmVector next{centred(image, 0), centred(image, 1)};
+            for (unsigned axis = 0; axis < 2; ++axis)
+                image[axis] = Range(std::max(image[axis].lo, next[axis].lo),
+                                    std::min(image[axis].hi, next[axis].hi));
+            if (!std::ranges::all_of(image, &Range::Finite)) return {};
+        }
+        const FilmVector root{
+            Range(x) + Range(half_u) * image[0],
+            Range(y) + Range(slope) * Range(half_u) * image[0] + Range(half_v) * image[1]};
+        if (!(outer[0].lo < root[0].lo && root[0].hi < outer[0].hi && outer[1].lo < root[1].lo &&
+              root[1].hi < outer[1].hi))
+            continue;
+        unsigned queries = 0;
+        const auto cover = [&](auto&& self, Range u, Range v, unsigned depth) -> bool {
+            if (u.lo > u.hi || v.lo > v.hi) return true;
+            if (++queries > 64 || (cancelled && cancelled())) return false;
+            if (excludes(u, v)) return true;
+            if (depth == 10) return false;
+            if ((u.hi - u.lo) > 16.0 * (v.hi - v.lo)) {
+                const double cut = middle(u);
+                return u.lo < cut && cut < u.hi && self(self, Range(u.lo, cut), v, depth + 1) &&
+                       self(self, Range(cut, u.hi), v, depth + 1);
+            }
+            const double cut = middle(v);
+            return v.lo < cut && cut < v.hi && self(self, u, Range(v.lo, cut), depth + 1) &&
+                   self(self, u, Range(cut, v.hi), depth + 1);
+        };
+        const auto between = Range(std::max(du.lo, -half_u), std::min(du.hi, half_u));
+        if (cover(cover, Range(du.lo, std::min(du.hi, -half_u)), dv, 0) &&
+            cover(cover, Range(std::max(du.lo, half_u), du.hi), dv, 0) &&
+            cover(cover, between, Range(dv.lo, std::min(dv.hi, -half_v)), 0) &&
+            cover(cover, between, Range(std::max(dv.lo, half_v), dv.hi), 0))
+            return {.root = root};
+    }
+    return {};
+}
+
 FilmImageProof ProveConditionedImage(core::LensType lens, const core::CameraConfig& camera,
                                      const core::KerrSchildParams& metric,
                                      const backend::DetectorLaunchFrame& launch,
@@ -953,8 +1108,8 @@ FilmImageProof ProveConditionedImage(core::LensType lens, const core::CameraConf
                                      const AngularCatalogue::Entry& entry,
                                      const std::function<bool()>& cancelled) {
     const FilmVector hull{film[0].Bounds(), film[1].Bounds()};
-    if (!std::ranges::all_of(hull, &Range::Finite) || hull[0].hi - hull[0].lo > 0x1p-16 ||
-        hull[1].hi - hull[1].lo > 0x1p-16 || (cancelled && cancelled()))
+    if (!std::ranges::all_of(hull, &Range::Finite) || hull[0].hi - hull[0].lo > 0x1p-12 ||
+        hull[1].hi - hull[1].lo > 0x1p-12 || (cancelled && cancelled()))
         return {};
     const auto latitude = quarter % 4 < 2 ? entry.latitude : Range{} - entry.latitude;
     FilmVector target{latitude, entry.azimuth};
@@ -972,6 +1127,18 @@ FilmImageProof ProveConditionedImage(core::LensType lens, const core::CameraConf
         std::ceil(winding.lo) != std::floor(winding.hi))
         return {};
     target[1] = target[1] + Range(std::ceil(winding.lo)) * period;
+
+    const auto launch_at = [&](auto x, auto y) {
+        return EvaluateFilmLaunch(lens, camera, metric, launch, origin, {}, x, y);
+    };
+    const auto refined_derivative = [&](const FilmRadialState& state, const AffineFilmMap& map) {
+        return EncloseForwardDerivative(metric.M, metric.a, state, map, 128, true, true);
+    };
+    const auto fallback = [&] {
+        return ProveConditionedStrip(outer, film, launch_at, enclose, refined_derivative,
+                                     cancelled);
+    };
+    if (hull[0].hi - hull[0].lo > 0x1p-16 || hull[1].hi - hull[1].lo > 0x1p-16) return fallback();
 
     const auto& time = residual->coordinates[0];
     if (!(Abs(time.second).lo > 0.0)) return {};
@@ -1100,7 +1267,7 @@ FilmImageProof ProveConditionedImage(core::LensType lens, const core::CameraConf
             root[1].hi < outer[1].hi)
             return {.root = root};
     }
-    return {};
+    return fallback();
 }
 
 FilmVector MapFilmSupport(const FilmVector& bounds, const FilmVector& normalized) {
