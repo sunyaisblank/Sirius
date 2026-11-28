@@ -264,7 +264,9 @@ done
     exit 1
 }
 
-xdotool windowactivate --sync "$WINDOW_ID"
+if ! timeout 10s xdotool windowactivate --sync "$WINDOW_ID" 2>>"$LOG"; then
+    say "window activation could not be confirmed. Sending input to the selected X11 window."
+fi
 INPUT_START_LINE="$(wc -l <"$TRANSCRIPT")"
 INITIAL_GENERATION="$(awk -F '[ =]' '/^tile-preview-published generation=/ {generation=$3} END {print generation}' "$TRANSCRIPT")"
 [[ "$INITIAL_GENERATION" =~ ^[0-9]+$ ]] || {
@@ -275,7 +277,7 @@ xdotool keydown --window "$WINDOW_ID" w
 xdotool keyup --window "$WINDOW_ID" w
 # Older xdotool builds call XWarpPointer even for absolute motion. Send
 # motion and buttons explicitly through XTEST on the visible window.
-python3 scripts/viewer-x11-pointer.py "$WINDOW_ID"
+python3 scripts/viewer-x11-pointer.py "$WINDOW_ID" | tee -a "$LOG"
 
 REPLACEMENT_READY=0
 REPLACEMENT_DEADLINE=$((SECONDS + 600))

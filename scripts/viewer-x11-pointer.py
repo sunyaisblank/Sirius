@@ -17,6 +17,11 @@ def deliver(window):
     x11.XDefaultRootWindow.argtypes = (display_type,)
     x11.XDefaultRootWindow.restype = window_type
     x11.XDefaultScreen.argtypes = (display_type,)
+    dimension_pointer = c.POINTER(c.c_uint)
+    x11.XGetGeometry.argtypes = (
+        display_type, window_type, window_pointer, pointer, pointer,
+        dimension_pointer, dimension_pointer, dimension_pointer, dimension_pointer,
+    )
     for dimension in (x11.XDisplayWidth, x11.XDisplayHeight):
         dimension.argtypes = (display_type, integer)
     x11.XTranslateCoordinates.argtypes = (
@@ -42,15 +47,26 @@ def deliver(window):
         screen = x11.XDefaultScreen(display)
         width, height = (x11.XDisplayWidth(display, screen), x11.XDisplayHeight(display, screen))
 
-        def translate(x, y):
-            sx, sy, child = integer(), integer(), window_type()
-            if not x11.XTranslateCoordinates(
-                display, window, root, x, y, c.byref(sx), c.byref(sy), c.byref(child),
-            ) or not (0 <= sx.value < width and 0 <= sy.value < height):
-                raise RuntimeError("the viewer input target is outside the visible X11 screen")
-            return sx.value, sy.value
-
-        start, end = translate(120, 120), translate(180, 160)
+        actual_root, child = window_type(), window_type()
+        origin_x, origin_y = integer(), integer()
+        local_x, local_y = integer(), integer()
+        window_width, window_height, border, depth = (c.c_uint() for _ in range(4))
+        if not x11.XGetGeometry(
+            display, window, c.byref(actual_root), c.byref(local_x), c.byref(local_y),
+            c.byref(window_width), c.byref(window_height), c.byref(border), c.byref(depth),
+        ) or not x11.XTranslateCoordinates(
+            display, window, root, 0, 0, c.byref(origin_x), c.byref(origin_y), c.byref(child),
+        ):
+            raise RuntimeError("could not locate the viewer's client area")
+        left, top = max(0, origin_x.value), max(0, origin_y.value)
+        right = min(width, origin_x.value + window_width.value)
+        bottom = min(height, origin_y.value + window_height.value)
+        visible_width, visible_height = right - left, bottom - top
+        if visible_width < 3 or visible_height < 3:
+            raise RuntimeError("the viewer has no visible X11 drag area")
+        start = left + visible_width // 3, top + visible_height // 3
+        end = left + 2 * visible_width // 3, top + 2 * visible_height // 3
+        print(f"Native viewer input area [{left},{right}) x [{top},{bottom})", flush=True)
 
         def move(target):
             if not xtest.XTestFakeMotionEvent(display, screen, *target, 0):
