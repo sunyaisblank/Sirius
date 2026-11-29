@@ -6,6 +6,23 @@ import sys
 import time
 
 
+class XWindowAttributes(c.Structure):
+    # Xlib.h layout, including the fields after map_state that Xlib writes.
+    _fields_ = [
+        ("x", c.c_int), ("y", c.c_int), ("width", c.c_int), ("height", c.c_int),
+        ("border_width", c.c_int), ("depth", c.c_int), ("visual", c.c_void_p),
+        ("root", c.c_ulong), ("window_class", c.c_int), ("bit_gravity", c.c_int),
+        ("win_gravity", c.c_int), ("backing_store", c.c_int), ("backing_planes", c.c_ulong),
+        ("backing_pixel", c.c_ulong), ("save_under", c.c_int), ("colormap", c.c_ulong),
+        ("map_installed", c.c_int), ("map_state", c.c_int), ("all_event_masks", c.c_long),
+        ("your_event_mask", c.c_long), ("do_not_propagate_mask", c.c_long),
+        ("override_redirect", c.c_int), ("screen", c.c_void_p),
+    ]
+
+
+X11_VIEWABLE = 2
+
+
 def deliver(window=None, *, locate_only=False):
     x11 = c.CDLL("libX11.so.6")
     xtest = c.CDLL("libXtst.so.6")
@@ -17,11 +34,14 @@ def deliver(window=None, *, locate_only=False):
     x11.XDefaultRootWindow.argtypes = (display_type,)
     x11.XDefaultRootWindow.restype = window_type
     x11.XDefaultScreen.argtypes = (display_type,)
-    dimension_pointer = c.POINTER(c.c_uint)
-    x11.XGetGeometry.argtypes = (
-        display_type, window_type, window_pointer, pointer, pointer,
-        dimension_pointer, dimension_pointer, dimension_pointer, dimension_pointer,
+    x11.XGetWindowAttributes.argtypes = (display_type, window_type, c.POINTER(XWindowAttributes))
+    x11.XCreateSimpleWindow.argtypes = (
+        display_type, window_type, integer, integer, c.c_uint, c.c_uint, c.c_uint,
+        c.c_ulong, c.c_ulong,
     )
+    x11.XCreateSimpleWindow.restype = window_type
+    x11.XStoreName.argtypes = (display_type, window_type, c.c_char_p)
+    x11.XMapWindow.argtypes = (display_type, window_type)
     for dimension in (x11.XDisplayWidth, x11.XDisplayHeight):
         dimension.argtypes = (display_type, integer)
     x11.XTranslateCoordinates.argtypes = (
@@ -46,37 +66,60 @@ def deliver(window=None, *, locate_only=False):
         root = x11.XDefaultRootWindow(display)
         screen = x11.XDefaultScreen(display)
         width, height = (x11.XDisplayWidth(display, screen), x11.XDisplayHeight(display, screen))
-        if window is None:
-            print(f"Native viewer XTEST available on a {width}x{height} X11 screen", flush=True)
-            return
+        probe_only = window is None
+        if probe_only:
+            window = x11.XCreateSimpleWindow(display, root, 40, 40, 160, 100, 0, 0, 0)
+            if not window:
+                raise RuntimeError("could not create the X11 desktop probe")
+            x11.XStoreName(display, window, b"Sirius viewer desktop check")
+            x11.XMapWindow(display, window)
+            x11.XSync(display, 0)
+            locate_only = True
 
-        actual_root, child = window_type(), window_type()
+        child = window_type()
         origin_x, origin_y = integer(), integer()
-        local_x, local_y = integer(), integer()
-        window_width, window_height, border, depth = (c.c_uint() for _ in range(4))
+        attributes = XWindowAttributes()
+        subject = "desktop probe" if probe_only else "viewer client"
         # After mapping, give the window manager time to place the client.
         deadline = time.monotonic() + (2 if locate_only else 0)
+        visible_since = None
         while True:
-            if not x11.XGetGeometry(
-                display, window, c.byref(actual_root), c.byref(local_x), c.byref(local_y),
-                c.byref(window_width), c.byref(window_height), c.byref(border), c.byref(depth),
-            ) or not x11.XTranslateCoordinates(
+            has_attributes = x11.XGetWindowAttributes(display, window, c.byref(attributes))
+            if not has_attributes or not x11.XTranslateCoordinates(
                 display, window, root, 0, 0, c.byref(origin_x), c.byref(origin_y), c.byref(child),
             ):
-                raise RuntimeError("could not locate the viewer's client area")
+                raise RuntimeError(f"could not locate the {subject}")
             left, top = max(0, origin_x.value), max(0, origin_y.value)
-            right = min(width, origin_x.value + window_width.value)
-            bottom = min(height, origin_y.value + window_height.value)
+            right = min(width, origin_x.value + attributes.width)
+            bottom = min(height, origin_y.value + attributes.height)
             visible_width, visible_height = right - left, bottom - top
-            if visible_width >= 3 and visible_height >= 3:
-                break
-            if time.monotonic() >= deadline:
+            now = time.monotonic()
+            visible = attributes.map_state == X11_VIEWABLE and visible_width >= 3 and visible_height >= 3
+            if visible:
+                if not probe_only:
+                    break
+                if visible_since is None:
+                    visible_since = now
+                # Allow the window manager to replace the initial placement.
+                if now - visible_since >= 0.25:
+                    break
+            else:
+                visible_since = None
+            if now >= deadline:
+                if attributes.map_state != X11_VIEWABLE:
+                    raise RuntimeError(f"the {subject} was not mapped on the X11 desktop")
+                if visible:
+                    raise RuntimeError(f"the {subject} did not settle in a visible X11 position")
                 raise RuntimeError(
-                    f"viewer client {window_width.value}x{window_height.value} at "
+                    f"{subject} {attributes.width}x{attributes.height} at "
                     f"({origin_x.value}, {origin_y.value}) has no usable drag area "
                     f"on the {width}x{height} X11 screen"
                 )
             time.sleep(0.1)
+        if probe_only:
+            print(f"Native viewer XTEST and mapped client are ready on a {width}x{height} X11 screen",
+                  flush=True)
+            return
         print(f"Native viewer input area [{left},{right}) x [{top},{bottom})", flush=True)
         if locate_only:
             return

@@ -225,6 +225,10 @@ On an X11 or XWayland desktop, install `xdotool` and run:
 scripts/validate-viewer.sh
 ```
 
+The script checks XTEST and maps a temporary X11 client before starting the
+build. The run requires visible placement on that desktop and repeats the
+geometry check on the actual Sirius viewer before delivering input.
+
 When the same clean WSL2 checkout has just completed the consolidated Radeon,
 Dozen, and IMAX hardware run, avoid rebuilding and rerunning the full estate:
 

@@ -60,7 +60,7 @@ trap stop_viewer EXIT
 say "Sirius native viewer-input validation ($(date -u +%FT%TZ))"
 say "host: $(uname -a)"
 if ! timeout 10s python3 scripts/viewer-x11-pointer.py --check 2>&1 | tee -a "$LOG"; then
-    say "X11 input preflight failed. Check DISPLAY and XTEST on the viewer desktop."
+    say "X11 desktop preflight failed. Check DISPLAY, XTEST, and visible window placement before starting qualification."
     exit 1
 fi
 if [[ -z "$REUSE_QUALIFICATION_ATTESTATION" ]]; then
