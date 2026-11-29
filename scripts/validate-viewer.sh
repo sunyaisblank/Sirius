@@ -276,7 +276,7 @@ xdotool keydown --window "$WINDOW_ID" w
 xdotool keyup --window "$WINDOW_ID" w
 # Older xdotool builds call XWarpPointer even for absolute motion. Send
 # motion and buttons explicitly through XTEST on the visible window.
-python3 scripts/viewer-x11-pointer.py "$WINDOW_ID" | tee -a "$LOG"
+python3 scripts/viewer-x11-pointer.py "$WINDOW_ID" 2>&1 | tee -a "$LOG"
 
 REPLACEMENT_READY=0
 REPLACEMENT_DEADLINE=$((SECONDS + 600))

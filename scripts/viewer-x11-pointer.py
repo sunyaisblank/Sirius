@@ -63,7 +63,11 @@ def deliver(window):
         bottom = min(height, origin_y.value + window_height.value)
         visible_width, visible_height = right - left, bottom - top
         if visible_width < 3 or visible_height < 3:
-            raise RuntimeError("the viewer has no visible X11 drag area")
+            raise RuntimeError(
+                f"viewer client {window_width.value}x{window_height.value} at "
+                f"({origin_x.value}, {origin_y.value}) has no usable drag area "
+                f"on the {width}x{height} X11 screen"
+            )
         start = left + visible_width // 3, top + visible_height // 3
         end = left + 2 * visible_width // 3, top + 2 * visible_height // 3
         print(f"Native viewer input area [{left},{right}) x [{top},{bottom})", flush=True)
