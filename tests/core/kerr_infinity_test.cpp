@@ -305,6 +305,10 @@ TEST(KerrInfinity, KerrTailMatchesIndependentSeparatedReference) {
 // isolation, factorization, sphere-vector representation, or RK45 controller.
 std::optional<Vector> ScatteringReference(const CarterInput& c, long double step) {
     using State = std::array<long double, 5>;
+    struct AccumulatedState {
+        State value;
+        State lost_increment{};
+    };
     const long double a = c.spin, E = c.energy, L = c.angular_momentum, M = c.mass;
     const long double ct = std::cos(static_cast<long double>(c.theta));
     const long double st = std::sin(static_cast<long double>(c.theta));
@@ -326,33 +330,41 @@ std::optional<Vector> ScatteringReference(const CarterInput& c, long double step
         for (unsigned i = 0; i < y.size(); ++i) y[i] += dt * d[i];
         return y;
     };
-    const auto advance = [&](const State& y, long double dt) {
+    const auto advance = [&](AccumulatedState state, long double dt) {
+        auto& y = state.value;
         const auto k1 = field(y), k2 = field(add(y, k1, dt / 2));
         const auto k3 = field(add(y, k2, dt / 2)), k4 = field(add(y, k3, dt));
-        auto next = y;
-        for (unsigned i = 0; i < y.size(); ++i)
-            next[i] += dt * (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i]) / 6;
-        return next;
+        for (unsigned i = 0; i < y.size(); ++i) {
+            // Compensate committed increments on hosts where long double
+            // has binary64 precision. Event trials work on their own copy.
+            const long double increment = dt * (k1[i] + 2 * k2[i] + 2 * k3[i] + k4[i]) / 6;
+            const long double adjusted = increment - state.lost_increment[i];
+            const long double next = y[i] + adjusted;
+            state.lost_increment[i] = (next - y[i]) - adjusted;
+            y[i] = next;
+        }
+        return state;
     };
     const long double u = 1 / static_cast<long double>(c.radius);
-    State y{c.theta, c.polar_momentum, c.phi, u, std::sqrt(E * E + u * u * (A + u * (B + u * D)))};
+    AccumulatedState state{
+        {c.theta, c.polar_momentum, c.phi, u, std::sqrt(E * E + u * u * (A + u * (B + u * D)))}};
     for (unsigned i = 0; i < 100000; ++i) {
-        const auto next = advance(y, step);
-        if (next[3] <= 0) {
+        const auto next = advance(state, step);
+        if (next.value[3] <= 0) {
             long double lo = 0, hi = step;
             for (unsigned refinement = 0; refinement < 48; ++refinement) {
                 const auto mid = std::midpoint(lo, hi);
-                if (advance(y, mid)[3] > 0)
+                if (advance(state, mid).value[3] > 0)
                     lo = mid;
                 else
                     hi = mid;
             }
-            y = advance(y, std::midpoint(lo, hi));
+            const auto y = advance(state, std::midpoint(lo, hi)).value;
             return Vector{static_cast<double>(std::sin(y[0]) * std::cos(y[2])),
                           static_cast<double>(std::sin(y[0]) * std::sin(y[2])),
                           static_cast<double>(std::cos(y[0]))};
         }
-        y = next;
+        state = next;
     }
     return {};
 }
