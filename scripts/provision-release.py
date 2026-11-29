@@ -31,6 +31,44 @@ def file_record(path: Path, root: Path) -> dict:
             "size_bytes": path.stat().st_size, "sha256": digest}
 
 
+def verify_relocated_render(executable: Path, scratch: Path) -> dict:
+    scratch.mkdir()
+    config = scratch / "config.json"
+    config.write_text("{}\n", encoding="utf-8")
+    image = scratch / "render.ppm"
+    width, height = 128, 128
+    # Use the installed texture and a fixed scene independent of operator
+    # config. The Mandatory gate and native attestations cover Vulkan.
+    environment = {key: value for key, value in os.environ.items()
+                   if not key.upper().startswith("SIRIUS_")}
+    arguments = ["--config", str(config), "--json", "render", "--backend", "cpu",
+                 "--metric", "Minkowski", "--no-disk", "--no-bloom", "--starfield", "texture",
+                 "--width", str(width), "--height", str(height), "--samples", "1",
+                 "--output", str(image)]
+    result = subprocess.run([str(executable), *arguments], cwd=scratch,
+                            env=environment, stdout=subprocess.PIPE, check=True)
+    status = json.loads(result.stdout)
+    if (not isinstance(status, dict) or status.get("success") is not True
+            or status.get("state") != "Complete" or status.get("output") != str(image)):
+        raise ValueError("relocated Sirius did not report a completed render at the expected path")
+    if image.is_symlink() or not image.is_file():
+        raise ValueError("relocated Sirius did not produce a regular PPM image")
+
+    # Match Sirius's binary P6 writer and require one complete RGB raster.
+    header = f"P6\n{width} {height}\n255\n".encode("ascii")
+    size = len(header) + width * height * 3
+    with image.open("rb") as source:
+        raster = source.read(size + 1)
+    if len(raster) != size or not raster.startswith(header):
+        raise ValueError("relocated Sirius did not produce a complete 128x128 RGB PPM")
+    pixels = memoryview(raster)[len(header):]
+    if all(pixels[i:i + 3] == pixels[:3] for i in range(3, len(pixels), 3)):
+        raise ValueError("relocated Sirius produced a spatially uniform image")
+    return {"backend": "cpu", "metric": "Minkowski", "starfield": "texture", "format": "ppm",
+            "width": width, "height": height, "samples_per_pixel": 1, "state": status["state"],
+            "image_bytes": len(raster), "image_sha256": hashlib.sha256(raster).hexdigest()}
+
+
 def verify_package(package: Path, installed: Path, executable: Path, staging: Path) -> list[dict]:
     executable_name = executable.relative_to(installed).as_posix()
     files = {}
@@ -156,17 +194,6 @@ def provision(preset: str, attestations: Path, output: Path,
                 run(["cmake", "--install", str(build), "--config", "Release",
                      "--prefix", str(install)])
                 install.rename(stage_release / "installed")
-            package_stage = staging / "package"
-            with step("package"):
-                run(["cpack", "--config", str(build / "CPackConfig.cmake"),
-                     "-C", "Release", "-G", "ZIP", "-B", str(package_stage)])
-                packages = sorted(package_stage.glob("*.zip"))
-                if len(packages) != 1 or packages[0].stat().st_size == 0:
-                    raise ValueError("CPack did not produce one nonempty release ZIP")
-                package = stage_release / packages[0].name
-                packages[0].rename(package)
-                shutil.rmtree(package_stage)
-
             installed_binary = stage_release / "installed" / "bin" / (
                 "sirius.exe" if os.name == "nt" else "sirius")
             readiness = stage_release / "readiness.json"
@@ -179,6 +206,20 @@ def provision(preset: str, attestations: Path, output: Path,
                         or authority.get("source_revision") != revision):
                     raise ValueError("installed Sirius did not report release readiness")
                 readiness.write_bytes(result.stdout)
+            with step("relocated-render"):
+                render_scratch = staging / "render-check"
+                render = verify_relocated_render(installed_binary, render_scratch)
+                shutil.rmtree(render_scratch)
+            package_stage = staging / "package"
+            with step("package"):
+                run(["cpack", "--config", str(build / "CPackConfig.cmake"),
+                     "-C", "Release", "-G", "ZIP", "-B", str(package_stage)])
+                packages = sorted(package_stage.glob("*.zip"))
+                if len(packages) != 1 or packages[0].stat().st_size == 0:
+                    raise ValueError("CPack did not produce one nonempty release ZIP")
+                package = stage_release / packages[0].name
+                packages[0].rename(package)
+                shutil.rmtree(package_stage)
             with step("verify-package"):
                 installed_files = verify_package(
                     package, stage_release / "installed", installed_binary, staging)
@@ -187,7 +228,7 @@ def provision(preset: str, attestations: Path, output: Path,
                             "revision": revision, "preset": preset,
                             "artifacts": [file_record(path, staging) for path in
                                           (package, installed_binary, readiness)],
-                            "installed_files": installed_files}
+                            "installed_files": installed_files, "relocated_render": render}
                 (stage_release / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n",
                                                              encoding="utf-8")
                 stage_release.rename(release)

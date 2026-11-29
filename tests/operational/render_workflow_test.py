@@ -6,6 +6,7 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -19,6 +20,9 @@ SCRIPT = ROOT / "scripts" / "render.py"
 SPEC = importlib.util.spec_from_file_location("render_workflow", SCRIPT)
 workflow = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(workflow)
+PROVISION = importlib.util.spec_from_file_location("provision_release", ROOT / "scripts/provision-release.py")
+provision = importlib.util.module_from_spec(PROVISION)
+PROVISION.loader.exec_module(provision)
 RUN = subprocess.run
 
 
@@ -140,6 +144,54 @@ class RenderWorkflowTest(unittest.TestCase):
         self.assertEqual(len(document["cases"]), 12)
         self.assertFalse((self.root / "renders").exists())
         self.assertFalse((self.root / "out").exists())
+
+
+class RelocatedRenderTest(unittest.TestCase):
+    def test_requires_matching_status_and_complete_structured_ppm(self):
+        (ROOT / "out").mkdir(exist_ok=True)
+        header = b"P6\n128 128\n255\n"
+        flat = b"\0" * (128 * 128 * 3)
+        valid = header + flat[:-1] + b"\xff"
+        cases = {
+            "valid": (valid, "Complete", False, None),
+            "truncated": (valid[:-1], "Complete", False, "complete 128x128"),
+            "extra byte": (valid + b"\0", "Complete", False, "complete 128x128"),
+            "wrong dimensions": (valid.replace(b"128 128", b"127 128", 1), "Complete", False,
+                                 "complete 128x128"),
+            "flat": (header + flat, "Complete", False, "spatially uniform"),
+            "missing": (None, "Complete", False, "regular PPM"),
+            "cancelled": (valid, "Cancelled", False, "completed render"),
+            "different path": (valid, "Complete", True, "expected path"),
+        }
+        with tempfile.TemporaryDirectory(prefix="provision-render-", dir=ROOT / "out") as base:
+            executable = Path(base) / "relocated install/bin/sirius"
+            for index, (name, (contents, state, wrong_path, error)) in enumerate(cases.items()):
+                with self.subTest(name=name):
+                    scratch = Path(base) / f"probe-{index}"
+
+                    def render(command, *, cwd, env, stdout, check):
+                        self.assertEqual(command[0], str(executable))
+                        self.assertEqual(cwd, scratch)
+                        self.assertNotIn("SIRIUS_RESOURCE_DIR", env)
+                        self.assertEqual(command[command.index("--backend") + 1], "cpu")
+                        output = Path(command[command.index("--output") + 1])
+                        if contents is not None:
+                            output.write_bytes(contents)
+                        if wrong_path:
+                            output = output.with_name("unexpected.ppm")
+                        return subprocess.CompletedProcess(command, 0, stdout=json.dumps({
+                            "success": True, "state": state, "output": str(output)
+                        }).encode())
+
+                    with patch.dict(os.environ, {"SIRIUS_RESOURCE_DIR": "unrelated-tree"}), \
+                            patch.object(provision.subprocess, "run", side_effect=render):
+                        if error is None:
+                            report = provision.verify_relocated_render(executable, scratch)
+                            self.assertEqual(report["image_bytes"], len(valid))
+                            self.assertEqual(report["state"], "Complete")
+                        else:
+                            with self.assertRaisesRegex(ValueError, error):
+                                provision.verify_relocated_render(executable, scratch)
 
 
 if __name__ == "__main__":

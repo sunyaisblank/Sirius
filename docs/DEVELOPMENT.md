@@ -31,12 +31,13 @@ python3 scripts/provision-release.py --preset linux-ci \
   --output out/provision/current
 ```
 
-The command configures release mode, runs the complete Mandatory gate, installs
-with CMake and packages with CPack. It then queries the relocated executable
-for release readiness at the same revision and streams the ZIP contents to
-compare them with the verified installation. The output directory contains an
-installable ZIP, the verified installed tree and a manifest with their file
-hashes after successful completion.
+The command configures release mode, runs the complete Mandatory gate, and
+installs with CMake. It queries the relocated executable for release readiness
+at the same revision and checks that a 128×128 CPU render from the shipped
+starfield produces a complete, nonuniform RGB image. It then packages with
+CPack and compares the ZIP contents with the verified installation. The output
+contains an installable ZIP, the verified installed tree, their file hashes,
+and the render check's image digest.
 
 Add `--json` to stream provisioning events to stdout and child diagnostics
 to stderr. The run also writes the same events to `events.jsonl`, with a run
@@ -44,8 +45,8 @@ ID, source revision, phase, UTC timestamp, result, exit status and duration.
 A phase reports success after its command and output checks finish. The
 terminal `provision.finished` failure names the failed phase. Use that terminal
 event and the process exit status to determine completion. The `publish` phase
-exposes the verified `release/` directory after relocated readiness and package
-verification pass.
+exposes the verified `release/` directory after relocated readiness, the
+installed render, and package verification pass.
 CTest writes a transcript and a JUnit result for the build gate.
 
 Use `sirius --json info readiness` for machine-readable health checks and
