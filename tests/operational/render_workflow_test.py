@@ -147,6 +147,15 @@ class RenderWorkflowTest(unittest.TestCase):
 
 
 class RelocatedRenderTest(unittest.TestCase):
+    def test_provisioning_uses_the_child_failure_reason(self):
+        reason = "io: the relocated starfield is missing"
+        failure = subprocess.CalledProcessError(19, ["sirius"], output=json.dumps({
+            "success": False, "state": "Failed", "phase": "session", "error": reason
+        }).encode())
+        self.assertEqual(provision.failure_detail(failure), reason)
+        unrelated = subprocess.CalledProcessError(19, ["sirius"], output=b"not JSON")
+        self.assertEqual(provision.failure_detail(unrelated), str(unrelated))
+
     def test_requires_matching_status_and_complete_structured_ppm(self):
         (ROOT / "out").mkdir(exist_ok=True)
         header = b"P6\n128 128\n255\n"

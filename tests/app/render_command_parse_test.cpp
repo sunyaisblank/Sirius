@@ -12,6 +12,8 @@
 
 #include <gtest/gtest.h>
 
+#include <nlohmann/json.hpp>
+
 #include <limits>
 #include <string>
 
@@ -173,6 +175,16 @@ TEST(RenderCommandParse, UnknownOptionRejected) {
 
     int rc = cmd.Execute({"--not-a-flag"}, globals, config);
     EXPECT_EQ(rc, 1);
+
+    globals.json_output = true;
+    ::testing::internal::CaptureStdout();
+    rc = cmd.Execute({"--not-a-flag"}, globals, config);
+    const auto report = nlohmann::json::parse(::testing::internal::GetCapturedStdout());
+    EXPECT_EQ(rc, 1);
+    EXPECT_EQ(report.at("success"), false);
+    EXPECT_EQ(report.at("state"), "Failed");
+    EXPECT_EQ(report.at("phase"), "arguments");
+    EXPECT_EQ(report.at("error"), "Unknown option: --not-a-flag");
 }
 
 TEST(RenderCommandParse, TrailingNumericGarbageRejected) {

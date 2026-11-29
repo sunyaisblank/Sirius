@@ -173,9 +173,8 @@ int RenderCommand::Execute(const std::vector<std::string>& args, const GlobalOpt
     // Command objects are reusable through the router/test seam. Backend intent
     // belongs to this invocation and must never leak from an earlier --gpu run.
     gpu_backend_requested_ = IsGpuBackendName(config.backend.preferred);
-    if (!ParseArgs(args, globals, config)) {
-        return 1;
-    }
+    if (auto parsed = ParseArgs(args, config); !parsed)
+        return cli::CommandFailure(globals.json_output, "arguments", parsed.error());
 
     // Backend selection. An explicit request (--gpu / --backend vulkan, or a
     // lower-layer SIRIUS_BACKEND=vulkan) is resolved here, before validation,
@@ -190,30 +189,28 @@ int RenderCommand::Execute(const std::vector<std::string>& args, const GlobalOpt
 #ifdef SIRIUS_HAS_VULKAN_BACKEND
         auto devices = backend::EnumerateVulkanDevices();
         if (!devices.has_value()) {
-            cli::Error("Vulkan device enumeration failed: " + devices.error().Description());
-            return 1;
+            return cli::CommandFailure(
+                globals.json_output, "backend",
+                "Vulkan device enumeration failed: " + devices.error().Description());
         }
         if (devices->empty()) {
-            cli::Error("Vulkan backend requested but no Vulkan device is present; use --cpu");
-            return 1;
+            return cli::CommandFailure(
+                globals.json_output, "backend",
+                "Vulkan backend requested but no Vulkan device is present; use --cpu");
         }
         if (auto selected = backend::ResolveVulkanDeviceIndex(*devices); !selected) {
-            cli::Error(selected.error().Description());
-            return 1;
+            return cli::CommandFailure(globals.json_output, "backend",
+                                       selected.error().Description());
         }
 #else
-        cli::Error("Vulkan backend requested but this build has no Vulkan support; use --cpu");
-        return 1;
+        return cli::CommandFailure(
+            globals.json_output, "backend",
+            "Vulkan backend requested but this build has no Vulkan support; use --cpu");
 #endif
     }
 
     auto errors = ConfigLoader::Validate(config);
-    if (!errors.empty()) {
-        for (const auto& err : errors) {
-            cli::Error(err);
-        }
-        return 1;
-    }
+    if (!errors.empty()) return cli::CommandFailure(globals.json_output, "configuration", errors);
 
     if (!globals.json_output) {
         PrintConfig(config, globals.verbose);
@@ -222,8 +219,8 @@ int RenderCommand::Execute(const std::vector<std::string>& args, const GlobalOpt
     return ExecuteSession(config, globals, use_vulkan);
 }
 
-bool RenderCommand::ParseArgs(const std::vector<std::string>& args,
-                              const GlobalOptions& /*globals*/, SiriusConfig& config) {
+std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std::string>& args,
+                                                          SiriusConfig& config) {
     bool metric_overridden = false;
     bool mass_overridden = false;
     for (std::size_t i = 0; i < args.size(); ++i) {
@@ -284,10 +281,9 @@ bool RenderCommand::ParseArgs(const std::vector<std::string>& args,
                 } else if (topology == "two-sheet" || topology == "TwoSheet") {
                     config.metric.wormhole_topology = "TwoSheet";
                 } else {
-                    cli::Error(
+                    return std::unexpected(
                         "--wormhole-topology expects OneSheetCapture/one-sheet or "
                         "TwoSheet/two-sheet");
-                    return false;
                 }
             } else if (arg == "--warp-velocity" && i + 1 < args.size()) {
                 config.metric.warp_velocity = ParseDouble(args[++i]);
@@ -387,8 +383,7 @@ bool RenderCommand::ParseArgs(const std::vector<std::string>& args,
                 } else if (mode == "texture") {
                     config.point_starfield = false;
                 } else {
-                    cli::Error("--starfield expects 'point' or 'texture'");
-                    return false;
+                    return std::unexpected("--starfield expects 'point' or 'texture'");
                 }
             } else if (arg == "--doppler-beaming" && i + 1 < args.size()) {
                 std::string mode = args[++i];
@@ -399,8 +394,7 @@ bool RenderCommand::ParseArgs(const std::vector<std::string>& args,
                 } else if (mode == "on" || mode == "true" || mode == "1") {
                     config.doppler_beaming = true;
                 } else {
-                    cli::Error("--doppler-beaming expects 'on' or 'off'");
-                    return false;
+                    return std::unexpected("--doppler-beaming expects 'on' or 'off'");
                 }
                 config.disk_enabled = true;
             } else if (arg == "--camera-beta" && i + 1 < args.size()) {
@@ -411,14 +405,12 @@ bool RenderCommand::ParseArgs(const std::vector<std::string>& args,
                 int components = 0;
                 while (start <= spec.size()) {
                     if (components == 3) {
-                        cli::Error("--camera-beta accepts at most three components");
-                        return false;
+                        return std::unexpected("--camera-beta accepts at most three components");
                     }
                     std::size_t comma = spec.find(',', start);
                     std::string tok = spec.substr(start, comma - start);
                     if (tok.empty()) {
-                        cli::Error("--camera-beta components must not be empty");
-                        return false;
+                        return std::unexpected("--camera-beta components must not be empty");
                     }
                     comp[components++] = ParseDouble(tok);
                     if (comma == std::string::npos) break;
@@ -426,8 +418,8 @@ bool RenderCommand::ParseArgs(const std::vector<std::string>& args,
                 }
                 double mag = std::sqrt(comp[0] * comp[0] + comp[1] * comp[1] + comp[2] * comp[2]);
                 if (mag >= 1.0) {
-                    cli::Error("--camera-beta magnitude must be < 1 (sub-luminal worldline)");
-                    return false;
+                    return std::unexpected(
+                        "--camera-beta magnitude must be < 1 (sub-luminal worldline)");
                 }
                 config.observer.camera_beta_forward = comp[0];
                 config.observer.camera_beta_up = comp[1];
@@ -452,15 +444,12 @@ bool RenderCommand::ParseArgs(const std::vector<std::string>& args,
                     gpu_backend_requested_ = false;
                 }
             } else if (arg.substr(0, 1) == "-") {
-                cli::Error("Unknown option: " + arg);
-                return false;
+                return std::unexpected("Unknown option: " + arg);
             } else {
-                cli::Error("Unexpected positional argument: " + arg);
-                return false;
+                return std::unexpected("Unexpected positional argument: " + arg);
             }
         } catch (const std::exception& e) {
-            cli::Error("Invalid value for " + arg + ": " + e.what());
-            return false;
+            return std::unexpected("Invalid value for " + arg + ": " + e.what());
         }
     }
 
@@ -474,7 +463,7 @@ bool RenderCommand::ParseArgs(const std::vector<std::string>& args,
             }
         }
     }
-    return true;
+    return {};
 }
 
 void RenderCommand::PrintConfig(const SiriusConfig& config, bool verbose) {
@@ -555,8 +544,8 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
                                   bool use_vulkan) {
     auto adapted = MakeSessionConfig(config);
     if (!adapted) {
-        cli::Error(adapted.error().Description());
-        return 1;
+        return cli::CommandFailure(globals.json_output, "session_configuration",
+                                   adapted.error().Description());
     }
     auto session_config = std::move(*adapted);
     session_config.verbose_diagnostics = globals.verbose;
@@ -566,8 +555,8 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
 
     render::RenderSession session;
     if (auto configured = session.Configure(session_config); !configured) {
-        cli::Error(configured.error().Description());
-        return 1;
+        return cli::CommandFailure(globals.json_output, "session_configuration",
+                                   configured.error().Description());
     }
 
     auto start_time = std::chrono::steady_clock::now();
@@ -606,10 +595,11 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
         j["success"] = (result == render::SessionState::Complete);
         j["output"] = config.render.output_path;
         j["state"] = std::string(render::StateName(result));
-        if (!error_message.empty()) {
-            j["error"] = error_message;
+        if (result != render::SessionState::Complete) {
+            j["phase"] = "session";
+            j["error"] = error_message.empty() ? "Render session did not start" : error_message;
         }
-        cli::PrintJson(j.dump(2));
+        cli::PrintJson(j.dump(2, ' ', false, nlohmann::json::error_handler_t::replace));
     } else {
         std::cout << std::endl;
         cli::Rule();

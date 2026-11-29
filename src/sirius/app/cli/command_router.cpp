@@ -64,8 +64,8 @@ int CommandRouter::Run(int argc, char* argv[]) {
     }
     auto loaded_config = ConfigLoader::Load(config_path);
     if (!loaded_config) {
-        cli::Error(loaded_config.error().Description());
-        return 1;
+        return cli::CommandFailure(globals.json_output, "configuration",
+                                   loaded_config.error().Description());
     }
     SiriusConfig config = std::move(*loaded_config);
 
@@ -241,18 +241,20 @@ int CommandRouter::RouteCommand(const std::string& command_name,
     if (command_name == "render" || command_name == "view") {
         auto alignment = LoadInstalledAlignmentAuthority();
         if (!alignment) {
-            cli::Error("Sirius initialisation declined: " + alignment.error());
-            return 1;
+            return cli::CommandFailure(globals.json_output, "authority",
+                                       "Sirius initialisation declined: " + alignment.error());
         }
         if (alignment->release_enforced && !alignment->satisfied) {
-            cli::Error("Sirius release initialisation declined: ultimate ideal is not aligned");
-            return 1;
+            return cli::CommandFailure(
+                globals.json_output, "authority",
+                "Sirius release initialisation declined: ultimate ideal is not aligned");
         }
         if (alignment->release_enforced || alignment->qualification_enforced) {
             auto build_gate = LoadInstalledBuildGateAuthority(*alignment);
             if (!build_gate) {
-                cli::Error("Sirius strict initialisation declined: " + build_gate.error());
-                return 1;
+                return cli::CommandFailure(
+                    globals.json_output, "authority",
+                    "Sirius strict initialisation declined: " + build_gate.error());
             }
         }
         if (alignment->qualification_enforced) {
@@ -280,9 +282,10 @@ int CommandRouter::RouteCommand(const std::string& command_name,
         }
     }
 
-    cli::Error("Unknown command: " + command_name);
-    std::cout << "\nRun 'sirius help' for available commands.\n";
-    return 1;
+    const int status =
+        cli::CommandFailure(globals.json_output, "dispatch", "Unknown command: " + command_name);
+    if (!globals.json_output) std::cout << "\nRun 'sirius help' for available commands.\n";
+    return status;
 }
 
 }  // namespace sirius::app

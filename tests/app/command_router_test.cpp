@@ -6,6 +6,8 @@
 
 #include <gtest/gtest.h>
 
+#include <nlohmann/json.hpp>
+
 #include <array>
 #include <string>
 
@@ -40,6 +42,15 @@ TEST(CommandRouter, ExplicitMissingConfigPropagatesFailure) {
     EXPECT_EQ(InvokeRouter(router, {"sirius", "--config", "/definitely/absent/sirius.json", "info",
                                     "system"}),
               1);
+    ::testing::internal::CaptureStdout();
+    const int code = InvokeRouter(
+        router, {"sirius", "--json", "--config", "/definitely/absent/sirius.json", "render"});
+    const auto report = nlohmann::json::parse(::testing::internal::GetCapturedStdout());
+    EXPECT_EQ(code, 1);
+    EXPECT_EQ(report.at("success"), false);
+    EXPECT_EQ(report.at("state"), "Failed");
+    EXPECT_EQ(report.at("phase"), "configuration");
+    EXPECT_NE(report.at("error").get<std::string>().find("sirius.json"), std::string::npos);
 }
 
 TEST(CommandRouter, InfoRejectsEmptyAndSurplusArguments) {

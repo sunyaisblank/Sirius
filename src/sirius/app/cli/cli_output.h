@@ -5,7 +5,9 @@
 // System/backend enumeration moved to info_command (it needs the backend seam);
 // this header stays presentation-only.
 
+#include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 // The config view takes the app-layer config tree by const reference; a
@@ -22,6 +24,8 @@ void SetColorEnabled(bool enabled);
 // --- Coloured status lines --------------------------------------------------
 void Success(const std::string& message);
 void Error(const std::string& message);
+int CommandFailure(bool json, std::string_view phase, const std::string& message);
+int CommandFailure(bool json, std::string_view phase, std::span<const std::string> messages);
 void Warning(const std::string& message);
 void Info(const std::string& message);
 

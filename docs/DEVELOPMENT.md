@@ -50,8 +50,10 @@ installed render, and package verification pass.
 CTest writes a transcript and a JUnit result for the build gate.
 
 Use `sirius --json info readiness` for machine-readable health checks and
-`sirius --json render …` for the render result. Runtime render diagnostics use
-standard error. The render session reports its terminal state once. Retained
+`sirius --json render …` for the render result. A failed render reports its
+phase and error in the JSON result and exits nonzero. Runtime diagnostics use
+standard error. Provisioning includes the reported failure reason in its phase
+events. The render session reports its terminal state once. Retained
 Vulkan reports changing progress at 30-second intervals and reports once
 while its counters stay unchanged. `--verbose` adds state transitions and
 per-stage numerical and dispatch counters. The interactive progress bar is

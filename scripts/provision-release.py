@@ -24,6 +24,19 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def failure_detail(error: BaseException) -> str:
+    if isinstance(error, subprocess.CalledProcessError) and error.output:
+        try:
+            report = json.loads(error.output)
+        except ValueError:
+            report = None
+        if isinstance(report, dict) and report.get("success") is False:
+            reason = report.get("error")
+            if isinstance(reason, str) and reason:
+                return reason
+    return str(error)
+
+
 def file_record(path: Path, root: Path) -> dict:
     with path.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
@@ -163,7 +176,7 @@ def provision(preset: str, attestations: Path, output: Path,
                 status = "interrupted" if isinstance(error, KeyboardInterrupt) else "failed"
                 record("step.finished", phase=name, status=status,
                        duration_ms=(time.monotonic_ns() - start) // 1_000_000,
-                       exit_code=getattr(error, "returncode", None), detail=str(error))
+                       exit_code=getattr(error, "returncode", None), detail=failure_detail(error))
                 raise
             record("step.finished", phase=name, status="passed", exit_code=0,
                    duration_ms=(time.monotonic_ns() - start) // 1_000_000)
@@ -238,7 +251,7 @@ def provision(preset: str, attestations: Path, output: Path,
             shutil.rmtree(release, ignore_errors=True)
             shutil.rmtree(staging, ignore_errors=True)
             record("provision.finished", status="interrupted" if isinstance(error, KeyboardInterrupt)
-                   else "failed", phase=phase, detail=str(error))
+                   else "failed", phase=phase, detail=failure_detail(error))
             raise
 
 
@@ -260,7 +273,7 @@ def main() -> int:
     except KeyboardInterrupt:
         return 130
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        print(f"Sirius release failed: {error}", file=sys.stderr)
+        print(f"Sirius release failed: {failure_detail(error)}", file=sys.stderr)
         return 1
     return 0
 

@@ -7,6 +7,7 @@
 
 #include <ftxui/dom/elements.hpp>
 #include <ftxui/screen/screen.hpp>
+#include <nlohmann/json.hpp>
 
 #include <cmath>
 #include <cstdio>
@@ -99,6 +100,21 @@ void Error(const std::string& message) {
     } else {
         std::cerr << "[ERROR] " << message << std::endl;
     }
+}
+
+int CommandFailure(bool json, std::string_view phase, const std::string& message) {
+    return CommandFailure(json, phase, std::span(&message, 1));
+}
+
+int CommandFailure(bool json, std::string_view phase, std::span<const std::string> messages) {
+    for (const auto& message : messages) Error(message);
+    if (json) {
+        nlohmann::json result = {{"success", false}, {"state", "Failed"}, {"phase", phase}};
+        if (!messages.empty()) result["error"] = messages.front();
+        if (messages.size() > 1) result["errors"] = std::vector(messages.begin(), messages.end());
+        PrintJson(result.dump(2, ' ', false, nlohmann::json::error_handler_t::replace));
+    }
+    return 1;
 }
 
 void Warning(const std::string& message) {
