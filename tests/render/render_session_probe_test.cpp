@@ -730,8 +730,8 @@ TEST(RenderSessionProbe, OnePointRegionFeedsConcurrentDeviceProbesAndCancelsPriv
     } executor;
     struct Capture {
         std::ostringstream output;
-        std::streambuf* previous = std::cout.rdbuf(output.rdbuf());
-        ~Capture() { std::cout.rdbuf(previous); }
+        std::streambuf* previous = std::clog.rdbuf(output.rdbuf());
+        ~Capture() { std::clog.rdbuf(previous); }
     } capture;
     auto entered = executor.entered.get_future();
     SessionConfig config;
@@ -750,6 +750,7 @@ TEST(RenderSessionProbe, OnePointRegionFeedsConcurrentDeviceProbesAndCancelsPriv
     ASSERT_TRUE(configured) << configured.error().Description();
     ASSERT_TRUE(session.Start());
     const bool active = entered.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    EXPECT_EQ(session.GetActivePointDetectorBatches(), 1U);
     const bool cancelled = session.Cancel();
     executor.resume.set_value();
     session.WaitForCompletion();
@@ -757,6 +758,7 @@ TEST(RenderSessionProbe, OnePointRegionFeedsConcurrentDeviceProbesAndCancelsPriv
                         << capture.output.str();
     EXPECT_TRUE(cancelled);
     EXPECT_EQ(session.GetState(), SessionState::Cancelled);
+    EXPECT_EQ(session.GetActivePointDetectorBatches(), 0U);
     EXPECT_EQ(executor.steps.load(), 2);
     EXPECT_EQ(executor.rejected.load(), 2);
     EXPECT_EQ(session.GetTileScheduler().GetTileCount(), 1);

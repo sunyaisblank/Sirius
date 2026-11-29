@@ -273,6 +273,9 @@ class RenderSession {
     float GetProgress() const { return progress_.GetProgress(); }
     double GetEta() const { return progress_.GetEta(); }
     const TileScheduler& GetTileScheduler() const { return tiles_; }
+    unsigned GetActivePointDetectorBatches() const {
+        return active_point_detector_batches_.load(std::memory_order_relaxed);
+    }
     DisplayBuffer& GetDisplayBuffer() { return display_; }
     const std::string& GetErrorMessage() const { return error_message_; }
     bool IsStopping() const {
@@ -372,6 +375,7 @@ class RenderSession {
     std::unique_ptr<core::StarfieldGenerator> star_generator_;
     std::unique_ptr<core::StarfieldSpatialIndex> star_index_;
     std::shared_ptr<const KerrDetectorCatalogue> kerr_detector_catalogue_;
+    mutable std::atomic<unsigned> active_point_detector_batches_{0};
     double pixel_angular_size_ = 0.0;  // fov / height, radians.
     void SampleStarfieldPoints(const backend::TraceResult& result, float& r, float& g,
                                float& b) const;

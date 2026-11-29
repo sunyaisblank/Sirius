@@ -618,7 +618,7 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
                     "worker session did not start");
     constexpr auto progress_period = std::chrono::seconds(30);
     auto next_progress = std::chrono::steady_clock::now() + progress_period;
-    std::optional<std::array<std::uint64_t, 5>> last_progress;
+    std::optional<std::array<std::uint64_t, 6>> last_progress;
     bool reported_unchanged = false;
     while (!session.IsComplete()) {
         if (session.IsStopping()) cancelled = true;
@@ -630,25 +630,29 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
             const auto progress = executor.Statistics();
             const auto& tiles = session.GetTileScheduler();
             const auto completed = tiles.GetCompletedCount();
+            const auto detector_batches = session.GetActivePointDetectorBatches();
             const std::array counters{static_cast<std::uint64_t>(completed),
                                       progress.camera_batches, progress.sample_batches,
-                                      progress.accepted_intervals, progress.rejected_intervals};
+                                      progress.accepted_intervals, progress.rejected_intervals,
+                                      static_cast<std::uint64_t>(detector_batches)};
             if (last_progress != counters || config.verbose_diagnostics) {
                 std::clog
                     << std::format(
                            "[Vulkan] Retained progress: {}/{} work tiles, {} camera batches, "
-                           "{} accepted intervals, {} rejected intervals, {} sample batches\n",
+                           "{} accepted intervals, {} rejected intervals, {} sample batches, "
+                           "{} active point-detector batches\n",
                            completed, tiles.GetTileCount(), progress.camera_batches,
                            progress.accepted_intervals, progress.rejected_intervals,
-                           progress.sample_batches)
+                           progress.sample_batches, detector_batches)
                     << std::flush;
                 last_progress = counters;
                 reported_unchanged = false;
             } else if (!reported_unchanged) {
                 std::clog << std::format(
                                  "[Vulkan] Retained progress counters unchanged for {} seconds "
-                                 "at {}/{} work tiles\n",
-                                 progress_period.count(), completed, tiles.GetTileCount())
+                                 "at {}/{} work tiles, {} active point-detector batches\n",
+                                 progress_period.count(), completed, tiles.GetTileCount(),
+                                 detector_batches)
                           << std::flush;
                 reported_unchanged = true;
             }

@@ -121,6 +121,19 @@ RenderSession::PixelResult RenderSession::ShadeEscaped(const TraceResult& result
 }
 
 namespace {
+
+struct ActivePointDetectorBatch {
+    explicit ActivePointDetectorBatch(std::atomic<unsigned>& active) : active_(active) {
+        active_.fetch_add(1, std::memory_order_relaxed);
+    }
+    ~ActivePointDetectorBatch() { active_.fetch_sub(1, std::memory_order_relaxed); }
+
+    ActivePointDetectorBatch(const ActivePointDetectorBatch&) = delete;
+    ActivePointDetectorBatch& operator=(const ActivePointDetectorBatch&) = delete;
+
+  private:
+    std::atomic<unsigned>& active_;
+};
 std::string_view DetectorFailureName(PointDetectorFailure reason) {
     switch (reason) {
         case PointDetectorFailure::InvalidInput:
@@ -389,6 +402,7 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
             // original footprint or pupil. A failed leaf withholds the block.
             std::optional<PointDetectorBatchResult> shared;
             if (physical_point_detector && !IsStopping()) {
+                const ActivePointDetectorBatch active(active_point_detector_batches_);
                 auto batch = SharedPointSources(
                     *camera_, *tracer, *star_index_,
                     config_.point_starfield_config.brightness_scale,
