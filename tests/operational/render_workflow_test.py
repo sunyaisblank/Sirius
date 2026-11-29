@@ -149,6 +149,30 @@ class RenderWorkflowTest(unittest.TestCase):
 
 
 class RelocatedRenderTest(unittest.TestCase):
+    def test_provisioning_rejects_an_inherited_git_checkout_and_reports_the_failure(self):
+        (ROOT / "out").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="provision-source-", dir=ROOT / "out") as base:
+            source = Path(base).resolve()
+            output = source / "run"
+            (source / "CMakePresets.json").write_bytes((ROOT / "CMakePresets.json").read_bytes())
+            command = ["provision-release.py", "--preset", "linux-ci", "--attestations", str(source),
+                       "--output", str(output), "--json"]
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with patch.object(provision, "ROOT", source), patch.object(sys, "argv", command), \
+                    contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                self.assertEqual(provision.main(), 1)
+            self.assertEqual(stdout.getvalue(), (output / "events.jsonl").read_text())
+            started, finished = [json.loads(line) for line in stdout.getvalue().splitlines()]
+            self.assertEqual((started["event"], finished["event"]),
+                             ("provision.started", "provision.finished"))
+            self.assertIsNone(started["revision"])
+            self.assertIsNone(finished["revision"])
+            self.assertEqual(finished["run_id"], started["run_id"])
+            self.assertEqual((finished["phase"], finished["status"], finished["exit_code"]),
+                             ("prepare-source", "failed", 1))
+            self.assertIn("Sirius Git checkout", finished["detail"])
+            self.assertEqual([path.name for path in output.iterdir()], ["events.jsonl"])
+
     @unittest.skipUnless(os.name == "posix", "POSIX service termination")
     def test_provisioning_sigterm_stops_child_group_and_reports_terminal_event(self):
         (ROOT / "out").mkdir(exist_ok=True)

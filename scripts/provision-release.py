@@ -76,6 +76,15 @@ def failure_detail(error: BaseException) -> str:
     return str(error) or type(error).__name__
 
 
+def source_revision() -> str:
+    source_root, revision = subprocess.check_output(
+        ["git", "rev-parse", "--show-toplevel", "--verify", "HEAD^{commit}"],
+        cwd=ROOT, text=True).splitlines()
+    if Path(source_root).resolve() != ROOT:
+        raise ValueError("release provisioning must run from a Sirius Git checkout")
+    return revision
+
+
 def file_record(path: Path, root: Path) -> dict:
     with path.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
@@ -181,11 +190,16 @@ def verify_package(package: Path, installed: Path, executable: Path, staging: Pa
 
 def provision(preset: str, attestations: Path, output: Path,
               software_vulkan_bundle: Path | None, *, json_logs: bool = False) -> None:
-    revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    revision: str | None = None
     run_id = uuid.uuid4().hex
     staging = output / ".staging"
     release = output / "release"
     build = ROOT / "bin" / preset
+    source_error = None
+    try:
+        revision = source_revision()
+    except (OSError, ValueError, subprocess.CalledProcessError, KeyboardInterrupt) as error:
+        source_error = error
 
     def event_line(event: str, **fields) -> str:
         row = {"schema": "sirius-provision-v1", "event": event,
@@ -213,7 +227,7 @@ def provision(preset: str, attestations: Path, output: Path,
             if json_logs:
                 print(line, flush=True)
 
-        phase: str | None = "prepare-output"
+        phase: str | None = "prepare-source"
 
         @contextmanager
         def step(name: str) -> Iterator[None]:
@@ -242,6 +256,9 @@ def provision(preset: str, attestations: Path, output: Path,
 
         record("provision.started")
         try:
+            if source_error is not None:
+                raise source_error
+            phase = "prepare-output"
             staging.mkdir()
             configure = ["cmake", "--preset", preset, "-DSIRIUS_ALIGNMENT_MODE=release",
                          "-DSIRIUS_REQUIRE_VULKAN_RUNTIME=ON",
