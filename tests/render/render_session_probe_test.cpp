@@ -764,6 +764,11 @@ TEST(RenderSessionProbe, OnePointRegionFeedsConcurrentDeviceProbesAndCancelsPriv
     EXPECT_EQ(session.GetTileScheduler().GetTileCount(), 1);
     EXPECT_EQ(session.GetTileScheduler().GetCompletedCount(), 0);
     const auto output = capture.output.str();
+    for (const std::string_view setup :
+         {"[Session] Starting ", "  Metric:", "  Observer:", "  Disk:", "Color mode:",
+          "Point-source star field:", "render worker(s)"}) {
+        EXPECT_EQ(output.find(setup), std::string::npos) << output;
+    }
     EXPECT_EQ(output.find(sirius::render::kSceneEvidencePrefix), std::string::npos);
     EXPECT_EQ(output.find(sirius::render::kVulkanEvidencePrefix), std::string::npos);
     const auto prefix = sirius::render::kSourceSceneEvidencePrefix;

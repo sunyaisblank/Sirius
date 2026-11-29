@@ -522,12 +522,16 @@ base::Expected<void> RenderSession::Initialise() {
         fsm_.Process(SessionEvent::Cancel);
         return {};
     }
-    std::clog << "[Session] Initialising render..." << std::endl;
-    std::clog << "  Resolution: " << config_.width << " x " << config_.height << std::endl;
-    if (config_.backend == RenderBackend::Cpu) {
+    const bool verbose = config_.verbose_diagnostics;
+    if (!external_step_executor_) {
+        std::clog << "[Session] Starting "
+                  << (config_.backend == RenderBackend::Vulkan ? "Vulkan" : "CPU") << " render ("
+                  << config_.width << "x" << config_.height << ", " << config_.samples_per_pixel
+                  << " spp)" << std::endl;
+    }
+    if (verbose && config_.backend == RenderBackend::Cpu) {
         std::clog << "  Tile size:  " << config_.tile_size << std::endl;
     }
-    std::clog << "  Samples:    " << config_.samples_per_pixel << std::endl;
 
     display_.Initialise(config_.width, config_.height);
     // CPU totals are set after the physical sampling path is known. Vulkan
@@ -558,11 +562,13 @@ base::Expected<void> RenderSession::Initialise() {
     const core::MetricConstructionParameters metric_parameters =
         MetricConstructionParametersFor(config_);
     metric_ = core::CreateCpuMetric(config_.metric_id, metric_parameters);
-    if (metric_) {
-        std::clog << "  Metric:     " << metric_->GetName() << std::endl;
-    } else {
-        std::clog << "  Metric:     " << core::MetricInfoFor(config_.metric_id).canonical_name
-                  << " (GPU backend only)" << std::endl;
+    if (verbose) {
+        if (metric_) {
+            std::clog << "  Metric:     " << metric_->GetName() << std::endl;
+        } else {
+            std::clog << "  Metric:     " << core::MetricInfoFor(config_.metric_id).canonical_name
+                      << " (GPU backend only)" << std::endl;
+        }
     }
 
     // Camera.
@@ -582,18 +588,20 @@ base::Expected<void> RenderSession::Initialise() {
     camera_config.aperture = config_.camera_aperture;
     camera_config.focus_distance = config_.camera_focus_distance;
     camera_ = core::CreateCamera(config_.lens_type, camera_config);
-    std::clog << "  Observer:   r=" << camera_config.r << " coordinate units";
-    if (core::MetricUsesMass(config_.metric_id)) {
-        std::clog << " (r/M=" << camera_config.r / config_.black_hole_mass << ')';
-    } else if (config_.metric_id == MetricId::MorrisThorne) {
-        std::clog << " (rho/b0=" << camera_config.r / config_.throat_radius << ')';
-    } else if (config_.metric_id == MetricId::Alcubierre) {
-        const double scale = core::MetricSceneLengthScale(
-            config_.metric_id, config_.black_hole_mass, config_.throat_radius,
-            config_.bubble_radius, config_.bubble_sigma);
-        std::clog << " (r/L=" << camera_config.r / scale << ", L=max(R,1/sigma))";
+    if (verbose) {
+        std::clog << "  Observer:   r=" << camera_config.r << " coordinate units";
+        if (core::MetricUsesMass(config_.metric_id)) {
+            std::clog << " (r/M=" << camera_config.r / config_.black_hole_mass << ')';
+        } else if (config_.metric_id == MetricId::MorrisThorne) {
+            std::clog << " (rho/b0=" << camera_config.r / config_.throat_radius << ')';
+        } else if (config_.metric_id == MetricId::Alcubierre) {
+            const double scale = core::MetricSceneLengthScale(
+                config_.metric_id, config_.black_hole_mass, config_.throat_radius,
+                config_.bubble_radius, config_.bubble_sigma);
+            std::clog << " (r/L=" << camera_config.r / scale << ", L=max(R,1/sigma))";
+        }
+        std::clog << ", theta=" << (camera_config.theta * 180.0 / math::kPi) << " deg" << std::endl;
     }
-    std::clog << ", theta=" << (camera_config.theta * 180.0 / math::kPi) << " deg" << std::endl;
 
     // Geodesic tracer.
     TracerConfig tracer_config;
@@ -678,33 +686,32 @@ base::Expected<void> RenderSession::Initialise() {
         tracer_ = std::make_unique<GeodesicTracer>(metric_.get(), tracer_config);
         tracer_->SetStepExecutor(external_step_executor_);
         tracer_->SetCancellationCallback([this] { return IsStopping(); });
-        if (tracer_config.enable_disk) {
+        if (verbose && tracer_config.enable_disk) {
             std::clog << "  Disk:       r_in=" << tracer_config.disk_inner
                       << "M, r_out=" << tracer_config.disk_outer << "M" << std::endl;
-        } else if (disk_capable) {
+        } else if (verbose && disk_capable) {
             std::clog << "  Disk:       disabled" << std::endl;
         }
-        std::clog << "[Session] Physics engine initialized (geodesic integration enabled)"
-                  << std::endl;
     }
 
-    // Colour mode.
-    const char* mode_name = "TrueColor";
-    switch (config_.color_mode) {
-        case core::color_modes::Mode::TrueColor:
-            mode_name = "TrueColor (Physical)";
-            break;
-        case core::color_modes::Mode::TemperatureMap:
-            mode_name = "TemperatureMap (False Color)";
-            break;
-        case core::color_modes::Mode::RedshiftMap:
-            mode_name = "RedshiftMap (g-factor)";
-            break;
-        case core::color_modes::Mode::Polarisation:
-            mode_name = "Polarisation";
-            break;
+    if (verbose) {
+        const char* mode_name = "TrueColor";
+        switch (config_.color_mode) {
+            case core::color_modes::Mode::TrueColor:
+                mode_name = "TrueColor (Physical)";
+                break;
+            case core::color_modes::Mode::TemperatureMap:
+                mode_name = "TemperatureMap (False Color)";
+                break;
+            case core::color_modes::Mode::RedshiftMap:
+                mode_name = "RedshiftMap (g-factor)";
+                break;
+            case core::color_modes::Mode::Polarisation:
+                mode_name = "Polarisation";
+                break;
+        }
+        std::clog << "[Session] Color mode: " << mode_name << std::endl;
     }
-    std::clog << "[Session] Color mode: " << mode_name << std::endl;
 
     // The background texture is a physics input, not decorative packaging:
     // substituting grey changes every escaped ray. Missing resources
@@ -735,9 +742,11 @@ base::Expected<void> RenderSession::Initialise() {
         if (external_step_executor_ && UsesPhysicalPointDetector() && !config_.enable_disk &&
             config_.black_hole_spin > 0.0 && FixedPointDetectorLens(*camera_))
             kerr_detector_catalogue_ = PrepareKerrDetectorCatalogue(*star_index_);
-        std::clog << "[Session] Point-source star field: " << star_index_->Size() << " stars, "
-                  << (star_index_->MemoryBytes() / 1024) << " KiB index, beams "
-                  << (config_.ray_bundles ? "on" : "off") << std::endl;
+        if (verbose) {
+            std::clog << "[Session] Point-source star field: " << star_index_->Size() << " stars, "
+                      << (star_index_->MemoryBytes() / 1024) << " KiB index, beams "
+                      << (config_.ray_bundles ? "on" : "off") << std::endl;
+        }
     }
     std::clog << (external_step_executor_ ? kSourceSceneEvidencePrefix : kSceneEvidencePrefix)
               << SessionSceneEvidenceJson(config_, star_index_ ? star_index_->Size() : 0)
@@ -777,12 +786,8 @@ base::Expected<void> RenderSession::Initialise() {
                 thread_tracers_.back()->SetCancellationCallback([this] { return IsStopping(); });
             }
         }
-
-        std::clog << "[Session] Multi-threaded rendering enabled: " << num_threads_ << " threads"
-                  << std::endl;
     } else {
         num_threads_ = 1;
-        std::clog << "[Session] Single-threaded rendering" << std::endl;
     }
 
     // Keep requested tile bounds and publication units. Neighboring small
@@ -792,7 +797,10 @@ base::Expected<void> RenderSession::Initialise() {
                       external_step_executor_ ? device_tile_edge_ : config_.tile_size,
                       point_detector ? kPointDetectorBlockEdge : 0);
     progress_.SetTotals(tiles_.GetTileCount(), config_.samples_per_pixel);
-    std::clog << "  Tiles:      " << tiles_.GetTileCount() << " (spiral work groups)" << std::endl;
+    if (verbose) {
+        std::clog << "[Session] " << num_threads_ << " render worker(s), " << tiles_.GetTileCount()
+                  << " tile(s) in spiral work groups" << std::endl;
+    }
 
     // Detector coordinators retain sequential root refinement. Independent
     // cell probes use separate tracers so one region can occupy several CPU
@@ -946,8 +954,6 @@ void RenderSession::RenderTile(Tile* tile) {
 // =============================================================================
 void RenderSession::RenderVulkanPath() {
 #ifdef SIRIUS_HAS_VULKAN_BACKEND
-    std::clog << "[Session] Dispatching Vulkan render path..." << std::endl;
-
     CompletedTileCallback tile_outlet;
     {
         std::lock_guard<std::mutex> lock(callback_mutex_);
@@ -1021,8 +1027,10 @@ bool RenderSession::LoadStarfieldTexture(const std::string& path) {
     starfield_data_.assign(data.get(), data.get() + size);
 
     starfield_loaded_ = true;
-    std::clog << "[Session] Loaded starfield texture: " << starfield_width_ << "x"
-              << starfield_height_ << " RGBA (" << (size / 1024 / 1024) << " MB)" << std::endl;
+    if (config_.verbose_diagnostics) {
+        std::clog << "[Session] Loaded starfield texture: " << starfield_width_ << "x"
+                  << starfield_height_ << " RGBA (" << (size / 1024 / 1024) << " MiB)" << std::endl;
+    }
 
     return true;
 }
