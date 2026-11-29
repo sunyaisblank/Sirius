@@ -414,13 +414,18 @@ MACOS_RUNTIME_DIAGNOSTIC_PATHS = (
     '${{ runner.temp }}/sirius-macos-runtime/*/native-runtime-transcript.log',
     '${{ runner.temp }}/sirius-macos-runtime/*/native-provider-modules.json',
     '${{ runner.temp }}/sirius-macos-runtime/*/native-provider-bindings.json',
-    'bin/macos/tests/backend/sirius_backend_tests',
     '${{ runner.temp }}/sirius-macos-runtime/producer.log',
     '${{ runner.temp }}/sirius-macos-runtime/os-version.txt',
     '${{ runner.temp }}/sirius-macos-runtime/metal-displays.json',
     '${{ runner.temp }}/sirius-macos-runtime/provider-route.txt',
-    'out/macos-moltenvk-integration/observation',
-    'bin/macos/macos-moltenvk-integration',
+    'out/macos-moltenvk-integration/observation/native-provider.json',
+    'out/macos-moltenvk-integration/observation/provider-source-join.json',
+    'out/macos-moltenvk-integration/observation/toolchain/owner.json',
+    'out/macos-moltenvk-integration/observation/toolchain/*.log',
+    'out/macos-moltenvk-integration/observation/provider-build/owner.json',
+    'out/macos-moltenvk-integration/observation/provider-build/*.log',
+    'out/macos-moltenvk-integration/observation/current-candidate/*/owner.json',
+    'out/macos-moltenvk-integration/observation/current-candidate/*/*.log',
 )
 MACOS_PROVIDER_PROVISION_STEP = r"""      - name: Provision pinned custom MoltenVK for current-source qualification
         if: success()
@@ -886,6 +891,14 @@ def verify_integration_boundary_policy() -> None:
             "            attestations/**\n", 1),
         "diagnostic unbounded scope": valid.replace(
             "            bin/**/generated/sirius/*gate*.json\n", "            **/*\n", 1),
+        "macOS gate diagnostic build tree": valid.replace(
+            "            out/macos-moltenvk-integration/observation/provider-build/owner.json\n",
+            "            bin/macos/macos-moltenvk-integration\n", 1),
+        "macOS gate diagnostic exported provider source": valid.replace(
+            "            out/macos-moltenvk-integration/observation/provider-build/*.log\n",
+            "            out/macos-moltenvk-integration/observation/**/*.log\n", 1),
+        "macOS gate diagnostic missing child errors": valid.replace(
+            "            out/macos-moltenvk-integration/observation/provider-build/*.log\n", "", 1),
         "diagnostic missing failure guard": valid.replace(
             "        if: always()\n", "        if: success()\n", 1),
         "diagnostic extra execution": valid.replace(
