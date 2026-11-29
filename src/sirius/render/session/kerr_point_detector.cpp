@@ -296,7 +296,8 @@ std::optional<Range> BoundFiniteTurnLeg(double mass, double spin, Range radius,
                                         const FiniteTurnScreen& screen, const FiniteTurnLegs& polar,
                                         const AngularCatalogue::Entry& source, unsigned winding,
                                         bool approach, std::size_t& remaining,
-                                        const std::function<bool()>& cancelled) {
+                                        const std::function<bool()>& cancelled,
+                                        AzimuthDerivativeCache* derivative_cache = nullptr) {
     const auto& endpoint = polar.endpoints[approach ? 1 : 0];
     const Range time = Range(2.0 * winding) * screen.half[0] + screen.initial[0] + endpoint[0];
     if (!time.Finite()) return {};
@@ -321,8 +322,9 @@ std::optional<Range> BoundFiniteTurnLeg(double mass, double spin, Range radius,
     --remaining;
     const Range separation = ExpBounds(log_scale);
     if (!separation.Finite()) return {};
-    const auto determinant = EnclosePolarTurnDeterminant(mass, spin, radius, separation, log_scale,
-                                                         chart, winding, approach, polar.angle);
+    const auto determinant =
+        EnclosePolarTurnDeterminant(mass, spin, radius, separation, log_scale, chart, winding,
+                                    approach, polar.angle, derivative_cache);
     if (determinant) {
         // Convert the inverse sky response from log(s) back to H=-s^2.
         const Range roots = Range(last) - Range(first) + Range(1.0);
@@ -348,21 +350,20 @@ std::optional<Range> BoundFiniteTurnLeg(double mass, double spin, Range radius,
         if (!refined) return {};
         const auto legs = EncloseFiniteTurnLegs(*refined, *shape, amplitude, source.latitude);
         if (!legs) return {};
-        const auto bound = BoundFiniteTurnLeg(mass, spin, half, chart, *refined, *legs, source,
-                                              winding, approach, remaining, cancelled);
+        const auto bound =
+            BoundFiniteTurnLeg(mass, spin, half, chart, *refined, *legs, source, winding, approach,
+                               remaining, cancelled, derivative_cache);
         if (!bound) return {};
         total = total + *bound;
     }
     return total.Finite() ? std::optional(total) : std::nullopt;
 }
 
-std::optional<Range> BoundFinitePolarTurn(double mass, double spin, Range radius,
-                                          const StationaryChart& chart,
-                                          const FiniteTurnScreen& screen,
-                                          const FinitePolarShape& shape, Range amplitude,
-                                          const AngularCatalogue::Entry& source, bool north,
-                                          unsigned cutoff, std::size_t& remaining,
-                                          const std::function<bool()>& cancelled) {
+std::optional<Range> BoundFinitePolarTurn(
+    double mass, double spin, Range radius, const StationaryChart& chart,
+    const FiniteTurnScreen& screen, const FinitePolarShape& shape, Range amplitude,
+    const AngularCatalogue::Entry& source, bool north, unsigned cutoff, std::size_t& remaining,
+    const std::function<bool()>& cancelled, AzimuthDerivativeCache& derivative_cache) {
     if (!amplitude.Finite()) return {};
     if (source.latitude.lo > amplitude.hi) return Range{};
     const auto polar = EncloseFiniteTurnLegs(screen, shape, amplitude, source.latitude);
@@ -372,8 +373,9 @@ std::optional<Range> BoundFinitePolarTurn(double mass, double spin, Range radius
         if (remaining == 0 || (cancelled && cancelled())) return {};
         --remaining;
         for (const bool approach : {false, true}) {
-            const auto bound = BoundFiniteTurnLeg(mass, spin, radius, chart, screen, *polar, source,
-                                                  m, approach, remaining, cancelled);
+            const auto bound =
+                BoundFiniteTurnLeg(mass, spin, radius, chart, screen, *polar, source, m, approach,
+                                   remaining, cancelled, &derivative_cache);
             if (!bound) return {};
             // The two closed legs can contain the same turn without
             // understating its contribution.
@@ -2076,15 +2078,16 @@ std::optional<std::array<double, 3>> BoundKerrDetectorCellsInPotential(
     std::optional<FiniteTurnScreen> turn_screen;
     const Range camera_frequency = Range(1.0) / (Range(0.0) - whole->energy);
     Range turn_response;
+    AzimuthDerivativeCache derivative_cache(mass, spin, *whole);
     const auto cover_turn = [&](const AngularCatalogue::Entry& source, bool north) {
         if (!finite_cutoff) return false;
         if (!turn_screen)
             turn_screen = PrepareFiniteTurnScreen(mass, spin, radius, finite_scale, *whole, *shape,
                                                   amplitude);
         if (!turn_screen) return false;
-        const auto density =
-            BoundFinitePolarTurn(mass, spin, radius, *whole, *turn_screen, *shape, amplitude,
-                                 source, north, *finite_cutoff, remaining, cancelled);
+        const auto density = BoundFinitePolarTurn(mass, spin, radius, *whole, *turn_screen, *shape,
+                                                  amplitude, source, north, *finite_cutoff,
+                                                  remaining, cancelled, derivative_cache);
         if (!density) return false;
         if (density->hi > 0.0)
             turn_response = turn_response +
@@ -2156,7 +2159,6 @@ std::optional<std::array<double, 3>> BoundKerrDetectorCellsInPotential(
                              full_colour / determinant, grouped_error);
     if (!screen) return {};
     upper_bound = upper_bound + screen->grouped_rgb;
-    AzimuthDerivativeCache derivative_cache(mass, spin, *whole);
     for (const auto& candidate : screen->candidates) {
         const auto density = BoundAzimuthImages(mass, spin, radius, scale, *whole, *screen, *polar,
                                                 candidate, cancelled, remaining,

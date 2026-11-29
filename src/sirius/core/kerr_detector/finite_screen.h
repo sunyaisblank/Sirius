@@ -784,6 +784,10 @@ struct AzimuthPolarTerms {
 // and its own log separation, even below the binary64 underflow boundary.
 class AzimuthDerivativeCache {
   public:
+    // A latitude endpoint and a turn angle can have the same numeric range.
+    // Each quadrature keeps its own result for that key.
+    enum class Quadrature { LatitudePanels, LatitudeGauss, TurnGauss };
+
     AzimuthDerivativeCache(double mass, double spin, const StationaryChart& chart)
         : mass_(mass), spin_(spin), chart_(chart) {}
 
@@ -802,17 +806,19 @@ class AzimuthDerivativeCache {
     }
 
     template <typename Calculate>
-    AzimuthPolarTerms Polar(Range centre, Range latitude, bool enclosed, Calculate calculate) {
+    AzimuthPolarTerms Polar(Range centre, Range endpoint, Quadrature quadrature,
+                            Calculate calculate) {
+        const auto index = static_cast<std::size_t>(quadrature);
         for (auto& entry : polar_) {
-            if (!SameRange(centre, entry.centre) || !SameRange(latitude, entry.latitude)) continue;
-            auto& terms = entry.terms[enclosed];
+            if (!SameRange(centre, entry.centre) || !SameRange(endpoint, entry.endpoint)) continue;
+            auto& terms = entry.terms[index];
             if (!terms) terms.emplace(calculate());
             return *terms;
         }
         auto& slot = polar_[next_];
         next_ = (next_ + 1) % polar_.size();
-        slot = {centre, latitude, {}};
-        return slot.terms[enclosed].emplace(calculate());
+        slot = {centre, endpoint, {}};
+        return slot.terms[index].emplace(calculate());
     }
 
   private:
@@ -821,8 +827,8 @@ class AzimuthDerivativeCache {
     }
 
     struct Entry {
-        Range centre, latitude;
-        std::array<std::optional<AzimuthPolarTerms>, 2> terms;
+        Range centre, endpoint;
+        std::array<std::optional<AzimuthPolarTerms>, 3> terms;
     };
 
     double mass_, spin_;
@@ -888,13 +894,13 @@ inline std::array<FilmJet, 2> IntegratePolarDerivatives(const FilmJet& phase, co
 // polar coordinate at a turn. The auxiliary map is (|mu|, T_polar -
 // T_radial, total azimuth) in (u, log(s), angle). The angle runs from an
 // equator to the turn on each leg, reflected on the approaching leg.
-inline std::optional<Range> EnclosePolarTurnDeterminant(double mass, double spin, Range centre,
-                                                        Range s, Range log_s,
-                                                        const StationaryChart& chart,
-                                                        unsigned winding, bool approach,
-                                                        Range angle) {
+inline std::optional<Range> EnclosePolarTurnDeterminant(
+    double mass, double spin, Range centre, Range s, Range log_s, const StationaryChart& chart,
+    unsigned winding, bool approach, Range angle, AzimuthDerivativeCache* cache = nullptr) {
+    if (cache && !cache->Applies(mass, spin, chart, s)) cache = nullptr;
     const auto radial =
-        EncloseRegularizedRadialPhase(mass, spin, centre, s, chart.inverse_start, 128);
+        cache ? cache->Radial(centre, s)
+              : EncloseRegularizedRadialPhase(mass, spin, centre, s, chart.inverse_start, 128);
     const FilmJet u(centre, {Range(1.0), Range(0.0)}), scale(s, {Range(0.0), Range(1.0)});
     const auto constants =
         InvertStationaryScalars(mass, spin, std::array{u, FilmJet(0.0) - Square(scale)});
@@ -911,14 +917,21 @@ inline std::optional<Range> EnclosePolarTurnDeterminant(double mass, double spin
         return IntegratePolarDerivatives(phase, omega2, modulation, amplitude2, constants->lambda,
                                          drag);
     };
-    const FilmJet ratio = FilmJet(Abs(chart.initial_mu)) / amplitude;
-    const Range initial_cosine = sqrt(Range(1.0) - Square(ratio.value));
-    const FilmJet initial_angle(AsinBounds(ratio.value), {ratio.derivative[0] / initial_cosine,
-                                                          ratio.derivative[1] / initial_cosine});
-    const auto quarter = integral(FilmJet(Range(kPiBounds.lo * .5, kPiBounds.hi * .5)));
-    const std::array period{quarter[0] * FilmJet(2.0), quarter[1] * FilmJet(2.0)};
-    const auto initial = FirstEquatorTravel(period, integral(initial_angle), chart.mu_rate);
-    const auto endpoint = integral(FilmJet(angle));
+    const auto calculate = [&] {
+        const FilmJet ratio = FilmJet(Abs(chart.initial_mu)) / amplitude;
+        const Range initial_cosine = sqrt(Range(1.0) - Square(ratio.value));
+        const FilmJet initial_angle(
+            AsinBounds(ratio.value),
+            {ratio.derivative[0] / initial_cosine, ratio.derivative[1] / initial_cosine});
+        const auto quarter = integral(FilmJet(Range(kPiBounds.lo * .5, kPiBounds.hi * .5)));
+        const std::array period{quarter[0] * FilmJet(2.0), quarter[1] * FilmJet(2.0)};
+        const auto initial = FirstEquatorTravel(period, integral(initial_angle), chart.mu_rate);
+        return AzimuthPolarTerms{period, initial, integral(FilmJet(angle))};
+    };
+    const auto [period, initial, endpoint] =
+        cache
+            ? cache->Polar(centre, angle, AzimuthDerivativeCache::Quadrature::TurnGauss, calculate)
+            : calculate();
     std::array<FilmJet, 2> target;
     for (unsigned i = 0; i < target.size(); ++i)
         target[i] = period[i] * FilmJet(winding) + initial[i] +
@@ -1010,8 +1023,10 @@ inline std::optional<AzimuthDerivative> DifferentiateFiniteAzimuth(
                 FirstEquatorTravel(period, quadrature(asin_mu(chart.initial_mu)), chart.mu_rate);
             return AzimuthPolarTerms{period, initial, quadrature(asin_mu(source_mu))};
         };
+        using Quadrature = AzimuthDerivativeCache::Quadrature;
+        const auto rule = enclosed ? Quadrature::LatitudeGauss : Quadrature::LatitudePanels;
         const auto [period, initial, final] =
-            cache ? cache->Polar(centre, source_mu, enclosed, calculate) : calculate();
+            cache ? cache->Polar(centre, source_mu, rule, calculate) : calculate();
         std::array<FilmJet, 2> target;
         for (unsigned i = 0; i < 2; ++i)
             target[i] = period[i] * FilmJet(winding) + initial[i] +
