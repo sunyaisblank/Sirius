@@ -169,12 +169,15 @@ Windows, and macOS jobs. Pull requests compile and exercise the authority
 controls but cannot publish evidence. An explicit dispatch may additionally
 issue only the Windows/macOS compilation domains through the separate
 native-build gate. Neither path creates a Mandatory promotion receipt;
-runtime qualification requires the full CI dispatch, the macOS-only
-qualification dispatch, a protected-branch push, or the applicable external
-runbook. The full Windows job publishes its native-build record before setting
-up SwiftShader. After preflight, one Mandatory run records the complete CTest
-estate and its bound JUnit. On a clean candidate ref, `macos_qualification_only`
-runs the macOS build gate and publishes its receipt before provisioning MoltenVK.
+runtime qualification requires an opted-in CI dispatch, a protected-branch
+push, or the applicable external runbook. On a clean candidate ref,
+`windows_qualification_only` runs the Windows build and Mandatory job, and
+`macos_qualification_only` runs the macOS build and MoltenVK job. Enabling both
+runs both native jobs. Use `full_qualification` by itself for the full matrix.
+The Windows job publishes its native-build record before setting up SwiftShader.
+After preflight, one Mandatory run records the complete CTest estate and its
+bound JUnit. The macOS job publishes its native-build receipt before provisioning
+MoltenVK.
 The runtime producer streams native build and test progress to the job console
 and records JUnit results and the gate log for verification.
 
