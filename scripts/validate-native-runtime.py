@@ -109,6 +109,29 @@ def run(
     return process.stdout or ""
 
 
+def run_frame(command: list[str], *, environment: dict[str, str], transcript: Path,
+              header: str) -> str:
+    print("+ " + " ".join(command), flush=True)
+    with transcript.open("x", encoding="utf-8") as log:
+        log.write(header)
+        log.flush()
+        with subprocess.Popen(command, cwd=ROOT, env=environment, text=True, errors="replace",
+                              stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as process:
+            try:
+                assert process.stdout is not None
+                for line in process.stdout:
+                    log.write(line)
+                    log.flush()
+                    print(line, end="", flush=True)
+                return_code = process.wait()
+            except BaseException:
+                process.kill()
+                raise
+    require(return_code == 0,
+            f"native Vulkan render failed with exit code {return_code}; see {transcript}")
+    return transcript.read_text(encoding="utf-8")[len(header):]
+
+
 def clean_source_revision(expected_revision: str | None = None) -> str:
     try:
         revision = subprocess.run(
@@ -371,7 +394,15 @@ def write_runtime_attestation(args: argparse.Namespace) -> Path:
     render_environment = dict(environment)
     if provider is not None:
         render_environment["DYLD_PRINT_LIBRARIES"] = "1"
-    render_output = run(
+    transcript_header = (
+        f"== source revision: {revision}\n"
+        f"== [1/6] configure + build ({profile.preset})\n"
+        "== readiness: evidence_generation=true vulkan=true "
+        f"selected_device_index={selected['index']}\n"
+        f"100% tests passed, 0 tests failed out of {report['cases']}\n"
+        "== native Vulkan probe output\n"
+    )
+    render_output = run_frame(
         [
             str(binary),
             "render",
@@ -396,23 +427,14 @@ def write_runtime_attestation(args: argparse.Namespace) -> Path:
             str(frame_path),
         ],
         environment=render_environment,
+        transcript=transcript_path,
+        header=transcript_header,
     )
     require(frame_path.is_file() and frame_path.stat().st_size > 0,
             "native Vulkan probe emitted no PNG")
 
     if provider is not None:
         native_provider.bind_frame(provider, provider_binding, revision, render_output, output)
-
-    transcript = (
-        f"== source revision: {revision}\n"
-        f"== [1/6] configure + build ({profile.preset})\n"
-        "== readiness: evidence_generation=true vulkan=true "
-        f"selected_device_index={selected['index']}\n"
-        f"100% tests passed, 0 tests failed out of {report['cases']}\n"
-        "== native Vulkan probe output\n"
-        + render_output
-    )
-    transcript_path.write_text(transcript, encoding="utf-8")
 
     # Output is ignored by the default runbook location; a custom in-tree path
     # is accepted only when it likewise leaves the tested source identity clean.
@@ -475,6 +497,10 @@ def write_runtime_attestation(args: argparse.Namespace) -> Path:
 
 
 def self_test() -> None:
+    from contextlib import redirect_stdout
+    from io import StringIO
+    from tempfile import TemporaryDirectory
+
     from governance.build_policy import verify_native_provider_policy, verify_native_runtime_preflight_policy
 
     verify_native_runtime_preflight_policy(Path(__file__).read_text(encoding="utf-8"))
@@ -489,6 +515,42 @@ def self_test() -> None:
     runtime_identity_self_test()
     preflight_self_test()
     qualification_reuse_self_test()
+
+    # The child waits for its own output to reach the transcript, then exits.
+    # A buffered producer cannot satisfy the handshake while the child is live.
+    emit = """
+import sys, time
+from pathlib import Path
+path = Path(sys.argv[1])
+print('runtime-output', flush=True)
+print('runtime-diagnostic', file=sys.stderr, flush=True)
+deadline = time.monotonic() + 5
+while time.monotonic() < deadline:
+    if path.read_text(encoding='utf-8').endswith('runtime-output\\nruntime-diagnostic\\n'):
+        raise SystemExit(int(sys.argv[2]))
+    time.sleep(0.02)
+raise SystemExit(99)
+"""
+    with TemporaryDirectory(prefix="sirius-native-transcript-") as directory:
+        header = "== original probe header\n"
+        lines = "runtime-output\nruntime-diagnostic\n"
+        for status in (0, 23):
+            transcript = Path(directory) / f"runtime-{status}.log"
+            command = [sys.executable, "-c", emit, str(transcript), str(status)]
+            with redirect_stdout(StringIO()) as console:
+                try:
+                    output = run_frame(command, environment=os.environ.copy(),
+                                       transcript=transcript, header=header)
+                except ValueError as error:
+                    require(status == 23 and "exit code 23" in str(error),
+                            "native transcript failed to retain live failure diagnostics")
+                else:
+                    require(status == 0 and output == lines,
+                            "native transcript must return the complete successful child output")
+            require(transcript.read_text(encoding="utf-8") == header + lines
+                    and console.getvalue().endswith(lines),
+                    "native output must be written to both the console and the transcript")
+
     windows = profile_for_host("win32")
     macos = profile_for_host("darwin")
     base_device = {

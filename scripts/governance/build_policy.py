@@ -1286,13 +1286,19 @@ def native_provider_binding_errors(source: str) -> list[str]:
         if ast.dump(binding[0]) != ast.dump(expected):
             errors.append("native provider must bind the current app/backend and original exact preflight")
     calls = [node for node in ast.walk(function) if isinstance(node, ast.Call)]
-    frame_runs = [node for node in calls if isinstance(node.func, ast.Name) and node.func.id == "run"
+    frame_runs = [node for node in calls if isinstance(node.func, ast.Name) and node.func.id == "run_frame"
                   and node.args and isinstance(node.args[0], ast.List)
                   and any(isinstance(item, ast.Constant) and item.value == "render" for item in node.args[0].elts)]
     frame_env = guarded("provider is not None", "render_environment['DYLD_PRINT_LIBRARIES'] = '1'")
-    if (len(frame_runs) != 1 or not any(keyword.arg == "environment" and same(keyword.value, "render_environment")
-                                       for keyword in frame_runs[0].keywords)
-            or len(frame_env) != 1):
+    frame_arguments = {
+        "environment": "render_environment",
+        "transcript": "transcript_path",
+        "header": "transcript_header",
+    }
+    if (len(frame_runs) != 1 or len(frame_env) != 1
+            or not all(any(keyword.arg == argument and same(keyword.value, value)
+                           for keyword in frame_runs[0].keywords)
+                       for argument, value in frame_arguments.items())):
         errors.append("original native frame must retain actual provider loaded-image observation")
     if ('native_provider.bundle_proofs(provider, provider_binding, revision, output)' not in source
             or '*provider_artifacts,' not in source):
@@ -1370,6 +1376,8 @@ def verify_native_provider_policy(producer: str, provider: str, owner: str) -> N
         (producer.replace('preflight, environment, output,', 'None, environment, output,', 1), provider, owner),
         (producer.replace('native_provider.verify_binding(provider, provider_binding, revision)', 'pass', 1), provider, owner),
         (producer.replace('native_provider.bind_frame(provider, provider_binding, revision, render_output, output)', 'pass', 1), provider, owner),
+        (producer.replace('environment=render_environment,', 'environment=environment,', 1), provider, owner),
+        (producer.replace('transcript=transcript_path,', 'transcript=frame_path,', 1), provider, owner),
         (producer, provider.replace('revision == expected_revision and status == ""', 'True', 1), owner),
         (producer, provider.replace('payload, payload_inputs = d.stage_payload(OUTPUT)', 'payload, payload_inputs = d.common.prepare(OUTPUT)', 1), owner),
         (producer, provider.replace('source_snapshot=lambda: strict_source_snapshot(revision)', 'source_snapshot=None', 1), owner),
