@@ -109,6 +109,8 @@ fi
 IFS=$'\t' read -r SELECTED_INDEX SELECTED_DEVICE FP64_SUPPORTED <<<"$SELECTION"
 export SIRIUS_VULKAN_DEVICE="$SELECTED_INDEX"
 
+python3 -B scripts/qualification_products.py "$(dirname "$SIRIUS")/resources" "$OUT" \
+    2>&1 | tee -a "$LOG"
 cmake --build --preset "$PRESET" --target RunMandatoryTests -j"$(nproc)" \
     2>&1 | tee -a "$LOG"
 QUALIFICATION_EXECUTABLE="$OUT/qualification-sirius.bin"
@@ -125,26 +127,6 @@ MANDATORY_GATE_SOURCE="bin/$PRESET/generated/sirius/mandatory_gate.json"
     exit 1
 }
 cp "$MANDATORY_GATE_SOURCE" "$OUT/mandatory_gate.json"
-QUALIFICATION_RESOURCE_ROOT="$(dirname "$SIRIUS")/resources"
-QUALIFICATION_PRODUCTS=(
-    "operating_model=model/operating_model.json"
-    "starfield=assets/Starfield.png"
-    "trace_fp32comp_spv=kernels/trace_fp32comp.spv"
-    "trace_fp64_spv=kernels/trace_fp64.spv"
-    "trace_spv=kernels/trace.spv"
-    "viewer_rdsd003a_fragment=shaders/RDSD003A.frag"
-    "viewer_rdsd003a_vertex=shaders/RDSD003A.vert"
-)
-for product in "${QUALIFICATION_PRODUCTS[@]}"; do
-    logical_name="${product%%=*}"
-    relative_path="${product#*=}"
-    source_path="$QUALIFICATION_RESOURCE_ROOT/$relative_path"
-    [ -s "$source_path" ] || {
-        say "qualification product missing at $source_path"
-        exit 1
-    }
-    cp "$source_path" "$OUT/qualification-product-$logical_name"
-done
 
 say "[2/6] physical-device and readiness precondition"
 # Re-report under the selector that every subsequent test and render inherits.

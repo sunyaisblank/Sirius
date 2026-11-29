@@ -22,6 +22,7 @@ from pathlib import Path
 
 from attestation_preflight import inspect_candidate_authority, run_preflight
 from attestation_preflight import self_test as preflight_self_test
+from qualification_products import stage_qualification_products
 from reuse_qualification_evidence import self_test as qualification_reuse_self_test
 from runtime_identity import self_test as runtime_identity_self_test
 from runtime_identity import validate_record as verify_runtime_identity
@@ -29,15 +30,6 @@ from runtime_identity import validate_record as verify_runtime_identity
 
 ROOT = Path(__file__).resolve().parent.parent
 VERIFIER_PATH = ROOT / "scripts" / "verify-attestation.py"
-QUALIFICATION_RUNTIME_PRODUCTS = {
-    "operating_model": Path("model/operating_model.json"),
-    "starfield": Path("assets/Starfield.png"),
-    "trace_fp32comp_spv": Path("kernels/trace_fp32comp.spv"),
-    "trace_fp64_spv": Path("kernels/trace_fp64.spv"),
-    "trace_spv": Path("kernels/trace.spv"),
-    "viewer_rdsd003a_fragment": Path("shaders/RDSD003A.frag"),
-    "viewer_rdsd003a_vertex": Path("shaders/RDSD003A.vert"),
-}
 NATIVE_COMPILE_TARGETS = (
     "SiriusAlignmentGate",
     "SiriusSourceGovernance",
@@ -215,17 +207,6 @@ def artifact_record(path: Path) -> dict:
     }
 
 
-def copy_qualification_products(resource_root: Path, output: Path) -> list[Path]:
-    bundled = []
-    for logical_name, relative_path in QUALIFICATION_RUNTIME_PRODUCTS.items():
-        source = resource_root / relative_path
-        require(source.is_file(), f"qualification product is missing: {source}")
-        destination = output / f"qualification-product-{logical_name}"
-        shutil.copy2(source, destination)
-        bundled.append(destination)
-    return bundled
-
-
 def write_runtime_attestation(args: argparse.Namespace) -> Path:
     profile = profile_for_host(sys.platform)
     for command in ("cmake", "ctest", "git"):
@@ -287,6 +268,7 @@ def write_runtime_attestation(args: argparse.Namespace) -> Path:
             ROOT / "bin/macos/tests/backend/sirius_backend_tests",
             preflight, environment, output,
         )
+    qualification_products = stage_qualification_products(binary.parent / "resources", output)
     # Preserve the original complete Mandatory build after exact-candidate
     # preflight. Its receipt requires every registered case to be Mandatory.
     run(["cmake", "--build", "--preset", profile.preset, "--target", "RunMandatoryTests"],
@@ -297,7 +279,6 @@ def write_runtime_attestation(args: argparse.Namespace) -> Path:
     if provider is not None:
         native_provider.verify_binding(provider, provider_binding, revision)
     shutil.copy2(binary, qualification_executable_path)
-    qualification_products = copy_qualification_products(binary.parent / "resources", output)
     configured_receipt = (
         ROOT / "bin" / profile.preset / "generated" / "sirius" / "alignment_receipt.json"
     )

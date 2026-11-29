@@ -59,6 +59,10 @@ Repository source governance separately rejects a detached source-root CLI.
 
 ## Zero-render preflight
 
+Keep hardware, native-runtime, and viewer qualification output on the same
+filesystem as the checkout. These runbooks hardlink the read-only starfield
+into each fresh evidence bundle before running Mandatory.
+
 Before any expensive test estate, renderer, or native viewer is started,
 `scripts/attestation_preflight.py` can prove that the exact qualification
 candidate, compiled alignment receipt, governed resources, executing host,
