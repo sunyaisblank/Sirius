@@ -48,22 +48,41 @@ inline std::optional<AffineRadialFlight> EncloseAffineFlight(
     if (!(lower < upper && radial_at(lower).Bounds().lo > 0.0 &&
           radial_at(upper).Bounds().hi < 0.0))
         return {};
-    const auto bracket = [&](auto radial, bool left_edge) {
+    constexpr unsigned bracket_steps = 40;
+    const auto bracket = [&](auto radial) -> Range {
+        const auto finish = [&](double lo, double hi, bool left_edge, unsigned i) {
+            for (; i < bracket_steps; ++i) {
+                const double middle = std::midpoint(lo, hi);
+                const Range value = radial(middle);
+                if (left_edge ? value.lo > 0.0 : !(value.hi < 0.0))
+                    lo = middle;
+                else
+                    hi = middle;
+            }
+            return left_edge ? lo : hi;
+        };
+        // Both edges use the same bracket until a midpoint can have either sign.
         double lo = lower, hi = upper;
-        for (unsigned i = 0; i < 40; ++i) {
+        for (unsigned i = 0; i < bracket_steps; ++i) {
             const double middle = std::midpoint(lo, hi);
             const Range value = radial(middle);
-            if (left_edge ? value.lo > 0.0 : !(value.hi < 0.0))
+            const bool advance_left = value.lo > 0.0, advance_right = !(value.hi < 0.0);
+            if (advance_left != advance_right)
+                return {
+                    finish(advance_left ? middle : lo, advance_left ? hi : middle, true, i + 1),
+                    finish(advance_right ? middle : lo, advance_right ? hi : middle, false, i + 1)};
+            if (advance_left)
                 lo = middle;
             else
                 hi = middle;
         }
-        return left_edge ? lo : hi;
+        return {lo, hi};
     };
     const auto nominal = [&](double r) { return radial_at(r).centre; };
     const auto all = [&](double r) { return radial_at(r).Bounds(); };
-    const Range turn_box(bracket(all, true), bracket(all, false));
-    const double anchor = std::midpoint(bracket(nominal, true), bracket(nominal, false));
+    const Range turn_box = bracket(all);
+    const Range nominal_edges = bracket(nominal);
+    const double anchor = std::midpoint(nominal_edges.lo, nominal_edges.hi);
     if (!(turn_box.Finite() && turn_box.lo > lower)) return {};
 
     const std::array slope{PupilAffine{}, coefficients[2] * PupilAffine(2.0),
