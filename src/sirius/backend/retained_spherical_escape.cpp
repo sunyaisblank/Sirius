@@ -2,6 +2,60 @@
 #include "sirius/core/spherical_continuation/coupled_admission.h"
 
 namespace sirius::backend {
+namespace {
+using core::relativity::finite_tail_detail::Range;
+
+Range EncloseRetainedValue(const RetainedValue& value) {
+    // The committed expansion defines the next local initial value, as in Step.
+    return value.IsRepresented() ? Range(value.high) + Range(value.low) + Range(value.tail)
+                                 : core::relativity::finite_tail_detail::InvalidRange();
+}
+}  // namespace
+
+std::optional<std::array<RetainedValue, 40>> RetainedTraceExecutor::CommittedSphericalState(
+    const Snapshot& snapshot) {
+    std::lock_guard lock(mutex_);
+    const auto thread = std::this_thread::get_id();
+    const auto found = continuations_.find(thread);
+    if (error_ || stopping_ || !active_traces_.contains(thread) || found == continuations_.end() ||
+        !found->second.finish.valid || !found->second.dopri || !(snapshot == found->second.after))
+        return {};
+    return found->second.finish.physical;
+}
+
+bool RetainedTraceExecutor::TryDarkSphericalCapture(core::IMetric& metric,
+                                                    const core::Lightray& ray,
+                                                    const core::Rk45CoupledState& coupled,
+                                                    const core::relativity::SphericalThinDisk& disk,
+                                                    const std::function<bool()>& should_cancel) {
+    using namespace core::relativity;
+    using namespace finite_tail_detail;
+    const auto cancelled = [&] {
+        return (should_cancel && should_cancel()) || (should_cancel_ && should_cancel_());
+    };
+    if (!SupportsSphericalEscape() || cancelled()) return false;
+    const auto* outgoing = dynamic_cast<const core::OutgoingKerrSchild*>(&metric);
+    const auto* family =
+        outgoing ? &outgoing->Source() : dynamic_cast<const core::KerrSchildFamily*>(&metric);
+    if (!family) return false;
+    const auto parameters = family->GetParams();
+    if (parameters.a != 0 || parameters.Q != 0 || parameters.Lambda != 0) return false;
+    const auto snapshot = PhysicalSnapshot(ray, coupled.variations, parameters, outgoing ? -1 : 1);
+    const auto physical = CommittedSphericalState(snapshot);
+    if (!physical) return false;
+    Four position, tangent;
+    for (unsigned i = 0; i < position.size(); ++i) {
+        position[i] = EncloseRetainedValue((*physical)[i]);
+        tangent[i] = EncloseRetainedValue((*physical)[4 + i]);
+    }
+    const auto chart =
+        outgoing ? SphericalKerrSchildChart::Outgoing : SphericalKerrSchildChart::Ingoing;
+    if (!CertifyDarkSphericalCapture(position, tangent, parameters.M, chart, disk) || cancelled())
+        return false;
+    std::lock_guard lock(mutex_);
+    ++stats_.certified_dark_spherical_captures;
+    return true;
+}
 
 void RetainedTraceExecutor::RecordSphericalEscape(const SphericalEscapeTrial& trial) {
     std::lock_guard lock(mutex_);
@@ -29,32 +83,15 @@ std::optional<SphericalEscapeTrial> RetainedTraceExecutor::TrySphericalEscape(
     if (parameters.a != 0 || parameters.Q != 0 || parameters.Lambda != 0) return {};
 
     const auto snapshot = PhysicalSnapshot(ray, coupled.variations, parameters, outgoing ? -1 : 1);
-    std::array<RetainedValue, 40> physical;
-    {
-        std::lock_guard lock(mutex_);
-        const auto thread = std::this_thread::get_id();
-        const auto found = continuations_.find(thread);
-        if (error_ || stopping_ || !active_traces_.contains(thread) ||
-            found == continuations_.end() || !found->second.finish.valid || !found->second.dopri ||
-            !(snapshot == found->second.after))
-            return {};
-        physical = found->second.finish.physical;
-    }
-
-    // The committed expansion defines the next local initial value, as in
-    // Step. Preserve all three limbs of each projected physical component.
-    const auto expansion = [&](std::size_t i) {
-        const auto& value = physical[i];
-        return value.IsRepresented() ? Range(value.high) + Range(value.low) + Range(value.tail)
-                                     : InvalidRange();
-    };
+    const auto physical = CommittedSphericalState(snapshot);
+    if (!physical) return {};
     CoupledLaunch launch;
     for (unsigned i = 0; i < launch.position.size(); ++i) {
-        launch.position[i] = expansion(i);
-        launch.tangent[i] = expansion(4 + i);
+        launch.position[i] = EncloseRetainedValue((*physical)[i]);
+        launch.tangent[i] = EncloseRetainedValue((*physical)[4 + i]);
         for (unsigned column = 0; column < launch.displacement.size(); ++column) {
-            launch.displacement[column][i] = expansion(8 + 8 * column + i);
-            launch.derivative[column][i] = expansion(12 + 8 * column + i);
+            launch.displacement[column][i] = EncloseRetainedValue((*physical)[8 + 8 * column + i]);
+            launch.derivative[column][i] = EncloseRetainedValue((*physical)[12 + 8 * column + i]);
         }
     }
     SphericalTailControl control;

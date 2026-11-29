@@ -399,8 +399,8 @@ class GeodesicTracer {
     // result.outcome describes the termination condition.
     TraceResult Trace(const sirius::core::CameraRay& camera_ray);
 
-    // Image shading needs only the absence of radiance for an enclosed
-    // vacuum capture. An empty result certifies that case. Other rays
+    // An empty result certifies capture with no intervening source radiance.
+    // Other rays
     // retain the ordinary trace, including cancellation and error state.
     std::optional<TraceResult> TraceImageRay(const sirius::core::CameraRay& camera_ray);
 

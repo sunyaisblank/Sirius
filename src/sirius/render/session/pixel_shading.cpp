@@ -367,10 +367,12 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
     std::optional<base::Error> sample_error;
     int sample_index = 0;
     const bool physical_point_detector = UsesPhysicalPointDetector();
-    const bool certify_dark_capture = config_.backend == RenderBackend::Cpu &&
-                                      config_.metric_id == core::MetricId::Schwarzschild &&
-                                      !config_.enable_disk && !config_.ray_bundles &&
-                                      !config_.point_starfield;
+    const bool certify_dark_capture =
+        !config_.ray_bundles && !config_.point_starfield &&
+        ((config_.backend == RenderBackend::Cpu &&
+          config_.metric_id == core::MetricId::Schwarzschild && !config_.enable_disk) ||
+         (config_.backend == RenderBackend::Vulkan && config_.enable_disk &&
+          !config_.enable_volumetric_disk && !config_.enable_polarisation));
     const int samples_taken =
         ForEachCameraSample(config_.samples_per_pixel, [&](const CameraSample& sample) {
             const int current_sample = sample_index++;

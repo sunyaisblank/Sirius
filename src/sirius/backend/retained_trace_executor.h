@@ -48,6 +48,10 @@ class RetainedTraceExecutor final : public TraceStepExecutor {
         const core::Rk45CoupledState& coupled, const SphericalEscapeRequest& request,
         const std::function<bool()>& should_cancel) override;
     void RecordSphericalEscape(const SphericalEscapeTrial&) override;
+    bool TryDarkSphericalCapture(core::IMetric& metric, const core::Lightray& ray,
+                                 const core::Rk45CoupledState& coupled,
+                                 const core::relativity::SphericalThinDisk& disk,
+                                 const std::function<bool()>& should_cancel) override;
     std::optional<DetectorLaunchFrame> EncloseDetectorLaunchFrame(
         core::IMetric& metric, double absolute_spin, const core::CameraRay& camera) override;
     // A submission safety error includes its observed one-row stage and host
@@ -70,6 +74,7 @@ class RetainedTraceExecutor final : public TraceStepExecutor {
         std::uint64_t certified_spherical_escapes = 0;
         std::uint64_t certified_spherical_turns = 0;
         std::uint64_t certified_spherical_panels = 0;
+        std::uint64_t certified_dark_spherical_captures = 0;
         std::uint64_t rejected_intervals = 0;
         // Observations of final returned attempt rows only. Discarded private
         // projection retries, cancellations and sticky-error defaults can have
@@ -151,6 +156,7 @@ class RetainedTraceExecutor final : public TraceStepExecutor {
     };
     static Snapshot PhysicalSnapshot(const core::Lightray&, const core::GeodesicVariations&,
                                      const core::KerrSchildParams&, double chart);
+    std::optional<std::array<RetainedValue, 40>> CommittedSphericalState(const Snapshot& snapshot);
     struct Continuation {
         Snapshot before, after;
         RetainedEndpointOutput start, finish;

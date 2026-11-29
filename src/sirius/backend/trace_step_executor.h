@@ -6,6 +6,10 @@
 
 #include <functional>
 
+namespace sirius::core::relativity {
+struct SphericalThinDisk;
+}
+
 namespace sirius::backend {
 
 struct DetectorLaunchFrame {
@@ -88,6 +92,12 @@ class TraceStepExecutor {
         return std::nullopt;
     }
     virtual void RecordSphericalEscape(const SphericalEscapeTrial&) {}
+    virtual bool TryDarkSphericalCapture(core::IMetric&, const core::Lightray&,
+                                         const core::Rk45CoupledState&,
+                                         const core::relativity::SphericalThinDisk&,
+                                         const std::function<bool()>&) {
+        return false;
+    }
     // The launch event and tetrad stay fixed as the film coordinates vary at
     // a fixed pupil. Only an executor that encloses both may certify them.
     virtual std::optional<DetectorLaunchFrame> EncloseDetectorLaunchFrame(core::IMetric&, double,

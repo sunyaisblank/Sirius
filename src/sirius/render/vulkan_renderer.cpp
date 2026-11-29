@@ -753,12 +753,17 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
     stats.accepted_intervals = execution.accepted_intervals;
     stats.certified_spherical_escapes = execution.certified_spherical_escapes;
     stats.certified_spherical_turns = execution.certified_spherical_turns;
+    stats.certified_dark_spherical_captures = execution.certified_dark_spherical_captures;
     stats.certified_spherical_panels = execution.certified_spherical_panels;
     if (execution.certified_spherical_escapes > 0) {
         std::clog << "[Vulkan] Certified spherical escapes: "
                   << execution.certified_spherical_escapes
                   << ", exterior turns: " << execution.certified_spherical_turns
                   << ", quadrature panels: " << execution.certified_spherical_panels << std::endl;
+    }
+    if (execution.certified_dark_spherical_captures > 0) {
+        std::clog << "[Vulkan] Certified dark spherical captures: "
+                  << execution.certified_dark_spherical_captures << std::endl;
     }
     stats.retained_preparation = preparation;
     stats.initialization_seconds = preparation.wall_ms / 1000;

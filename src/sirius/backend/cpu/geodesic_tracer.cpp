@@ -9,6 +9,7 @@
 #include "sirius/core/metrics/warp_drive_family.h"
 #include "sirius/core/observer_frame.h"
 #include "sirius/core/spectral/colour_modes.h"
+#include "sirius/core/spherical_continuation/finite_tail.h"
 #include "sirius/core/trace_boundary.h"
 
 #include <algorithm>
@@ -945,6 +946,7 @@ TraceResult GeodesicTracer::TraceInCurrentChart(const CameraRay& camera_ray,
 
     relativity::ObserverFrame launch_frame;
     GeodesicVariations launch_variations;
+    bool* const image_capture = !allow_infinity_handoff ? detector_capture : nullptr;
     if (!DetectorCaptureAllowed(config_)) detector_capture = nullptr;
     Lightray ray = InitializeLightray(camera_ray, &launch_frame, &launch_variations,
                                       detector_capture, detector_launch);
@@ -1008,6 +1010,15 @@ TraceResult GeodesicTracer::TraceInCurrentChart(const CameraRay& camera_ray,
     const double spherical_inner_limit = std::max(disk_support_radius, spherical_strong_limit);
     double next_spherical_radius = spherical_inner_limit;
     bool first_spherical_interval = true;
+    const bool can_try_dark_capture = can_try_spherical_escape && image_capture &&
+                                      config_.enable_disk && !config_.enable_volumetric &&
+                                      !config_.enable_ray_bundles &&
+                                      config_.strong_field_max_step == 0;
+    const relativity::SphericalThinDisk capture_disk{
+        std::nextafter(static_cast<float>(config_.disk_inner),
+                       -std::numeric_limits<float>::infinity()),
+        disk_support_radius};
+    bool tried_inside_disk = false;
     Rk45CoupledState coupled;
     std::optional<TraceResult::Beam> admitted_source_maps;
     if (use_coupled) {
@@ -2027,6 +2038,20 @@ TraceResult GeodesicTracer::TraceInCurrentChart(const CameraRay& camera_ray,
         }
 
         if (can_try_spherical_escape && d_lambda > 0.0 && result.steps_taken < config_.max_steps) {
+            const bool inside_disk_cavity = r < capture_disk.inner_radius;
+            if (can_try_dark_capture &&
+                (first_spherical_interval || (inside_disk_cavity && !tried_inside_disk))) {
+                tried_inside_disk = inside_disk_cavity;
+                const bool dark = step_executor_->TryDarkSphericalCapture(
+                    *metric_, ray, coupled, capture_disk, should_cancel_);
+                if (should_cancel_ && should_cancel_()) return cancelled_result();
+                if (dark) {
+                    // This image-only caller needs no horizon event or tangent.
+                    // Any disk crossing in the accepted segment already terminated above.
+                    *image_capture = true;
+                    return result;
+                }
+            }
             const double radial_motion =
                 x * ray.velocity(1) + y * ray.velocity(2) + z * ray.velocity(3);
             const double speed = std::hypot(ray.velocity(1), ray.velocity(2), ray.velocity(3));

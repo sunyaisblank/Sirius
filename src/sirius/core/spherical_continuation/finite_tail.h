@@ -179,7 +179,8 @@ inline Range AngleFromTurn(Range radius, Range turn, Range impact, double mass,
     return sum;
 }
 
-inline bool ClearsDiskWindow(const Momentum& launch, Range impact, Range entry, Range exit) {
+inline bool ClearsDiskWindow(Range initial_height, Range vertical_impact, Range impact, Range entry,
+                             Range exit) {
     if (!entry.Finite() || !exit.Finite() || entry.lo < 0.0 || exit.hi < entry.lo ||
         !((Range(exit.hi) - Range(entry.lo)).hi < 3.0))
         return false;
@@ -188,8 +189,8 @@ inline bool ClearsDiskWindow(const Momentum& launch, Range impact, Range entry, 
     const auto height = [&](double angle) {
         const auto rotation = AngularRotation(Jet(1.0), Jet(angle));
         if (!rotation) return InvalidRange();
-        return launch.normal[2].real * rotation->cosine.real +
-               (launch.angular[2].real / impact) * rotation->scaled_sine.real;
+        return initial_height * rotation->cosine.real +
+               (vertical_impact / impact) * rotation->scaled_sine.real;
     };
     const Range first = height(entry.lo), last = height(exit.hi);
     return first.Finite() && last.Finite() &&
@@ -204,12 +205,65 @@ inline bool ClearsThinDisk(const Momentum& launch, Range turn, double mass,
     const Range start = AngleFromTurn(launch.radius.real, turn, impact, mass, control, panels);
     const Range outer =
         AngleFromTurn(Range(disk.outer_radius), turn, impact, mass, control, panels);
-    if (turn.hi >= disk.inner_radius)
-        return ClearsDiskWindow(launch, impact, start - outer, start + outer);
+    const auto clears = [&](Range entry, Range exit) {
+        return ClearsDiskWindow(launch.normal[2].real, launch.angular[2].real, impact, entry, exit);
+    };
+    if (turn.hi >= disk.inner_radius) return clears(start - outer, start + outer);
     const Range inner =
         AngleFromTurn(Range(disk.inner_radius), turn, impact, mass, control, panels);
-    return ClearsDiskWindow(launch, impact, start - outer, start - inner) &&
-           ClearsDiskWindow(launch, impact, start + inner, start + outer);
+    return clears(start - outer, start - inner) && clears(start + inner, start + outer);
+}
+
+inline bool CertifyDarkSphericalCapture(const Four& position, const Four& tangent, double mass,
+                                        SphericalKerrSchildChart chart,
+                                        const SphericalThinDisk& disk) {
+    if (!RoundingEnvironment() || !(mass > 0.0) || !std::isfinite(disk.outer_radius) ||
+        !(disk.outer_radius >= disk.inner_radius))
+        return false;
+    const Range horizon = Range(2.0) * Range(mass);
+    if (!(disk.inner_radius > horizon.hi)) return false;
+    const Range radius = sqrt(Square(position[1]) + Square(position[2]) + Square(position[3]));
+    if (!(radius.lo > horizon.hi) || !radius.Finite()) return false;
+    const Range f = Range(1.0) - horizon / radius;
+    const std::array normal{position[1] / radius, position[2] / radius, position[3] / radius};
+    const Range radial = normal[0] * tangent[1] + normal[1] * tangent[2] + normal[2] * tangent[3];
+    const Range orientation(chart == SphericalKerrSchildChart::Ingoing ? 1.0 : -1.0);
+    const Range energy = orientation * (horizon / radius) * radial - f * tangent[0];
+    if (!(radial.hi < 0.0) || !(energy.lo > 0.0)) return false;
+    const Range impact_scale = radius / energy;
+    const std::array transverse{tangent[1] - radial * normal[0], tangent[2] - radial * normal[1],
+                                tangent[3] - radial * normal[2]};
+    const Range transverse_squared =
+        (Square(transverse[0]) + Square(transverse[1]) + Square(transverse[2])) / Square(energy);
+    const Range impact_squared = Square(radius) * transverse_squared;
+    // Keep the represented tangent's norm defect in the potential. The
+    // Schwarzschild radial equation divided by E² is 1 - f (b²/r² + defect).
+    const Range defect = (Range(1.0) - Square(radial / energy) - f * transverse_squared) / f;
+    const Range maximum_potential = Range(1.0) / (Range(27.0) * Square(Range(mass)));
+    const Range defect_cap(std::max(0.0, defect.hi));
+    const Range global_floor = Range(1.0) - impact_squared * maximum_potential - defect_cap;
+    if (!global_floor.Finite() || !(global_floor.lo > 0.0)) return false;
+    if (radius.hi < disk.inner_radius) return true;
+
+    // The ray is strictly inward until capture. Over the disk annulus, bound
+    // d(angle)/d(1/r) by extrema of the positive radial potential.
+    const Range impact = sqrt(impact_squared);
+    if (!(impact.lo > 0.0)) return false;
+    const Range start = Range(1.0) / radius;
+    const Range outer = Range(1.0) / Range(disk.outer_radius);
+    const Range inner = Range(1.0) / Range(disk.inner_radius);
+    const Range entry = outer - start;
+    const Range exit = inner - start;
+    const Range upper_speed_squared = Range(1.0) + Range(std::max(0.0, -defect.lo));
+    Range lower_speed_squared = global_floor;
+    if ((Range(3.0) * Range(mass) * inner).hi < 1.0) {
+        const Range annulus_potential = Square(inner) * (Range(1.0) - horizon * inner);
+        lower_speed_squared = Range(1.0) - impact_squared * annulus_potential - defect_cap;
+    }
+    const Range entry_angle = impact * Range(std::max(0.0, entry.lo)) / sqrt(upper_speed_squared);
+    const Range exit_angle = impact * Range(exit.hi) / sqrt(lower_speed_squared);
+    return ClearsDiskWindow(normal[2], transverse[2] * impact_scale, impact,
+                            Range(std::max(0.0, entry_angle.lo)), exit_angle);
 }
 
 inline SphericalTailBound Bound(Range value) { return {value.lo, value.hi}; }

@@ -77,6 +77,7 @@ struct VulkanRenderStats {
     std::uint64_t accepted_intervals = 0;
     std::uint64_t certified_spherical_escapes = 0;
     std::uint64_t certified_spherical_turns = 0;
+    std::uint64_t certified_dark_spherical_captures = 0;
     std::uint64_t certified_spherical_panels = 0;
     // Film camera, joint RK, projection, dense sampling, initialization, smooth ray camera.
     // Counts kernel commands, including both commands in a shared submission.
