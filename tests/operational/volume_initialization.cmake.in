@@ -18,7 +18,7 @@ set(_source_corpus "${_backend_directory}/resources/${_corpus_relative}")
 file(MAKE_DIRECTORY "${_test_stage}/resources/tests/backend"
     "${_hostile}/resources/tests/backend")
 file(COPY "${SIRIUS_BACKEND_TESTS}" DESTINATION "${_test_stage}")
-file(COPY "${_source_corpus}" DESTINATION "${_test_stage}/resources/tests/backend")
+file(CREATE_LINK "${_source_corpus}" "${_test_stage}/resources/${_corpus_relative}")
 file(RENAME "${_test_stage}" "${_test_volume}")
 set(_test_binary "${_test_volume}/${_backend_name}")
 set(_test_corpus "${_test_volume}/resources/${_corpus_relative}")
@@ -44,6 +44,7 @@ function(_check_relocated_corpus expected_result)
 endfunction()
 
 _check_relocated_corpus(0)
+# Unlink the immutable corpus before writing the tampered fixture.
 file(REMOVE "${_test_corpus}")
 _check_relocated_corpus(1)
 file(WRITE "${_test_corpus}" "tampered corpus")
@@ -232,8 +233,8 @@ endif()
 # directory. Plant a valid decoy so this is a constructive obstruction test,
 # not merely an absence test.
 file(MAKE_DIRECTORY "${_hostile}/assets")
-file(COPY "@CMAKE_SOURCE_DIR@/assets/Starfield.png"
-    DESTINATION "${_hostile}/assets")
+file(CREATE_LINK "${_resource_root}/assets/Starfield.png"
+    "${_hostile}/assets/Starfield.png")
 file(RENAME
     "${_resource_root}/assets/Starfield.png"
     "${_resource_root}/assets/Starfield.png.missing")
