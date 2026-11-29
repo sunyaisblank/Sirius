@@ -65,10 +65,22 @@ if(TARGET sirius_kernels)
     add_dependencies(sirius_render_tests sirius_kernels)
 endif()
 
+# These two E2 witnesses are CPU-only and write no shared outputs. Discover
+# them without the device lock so they can run alongside the Vulkan witnesses.
+set(sirius_cpu_polarisation_tests
+    GeodesicTracerTest.LiveDiskCrossingCarriesTransportedPhysicalStokesOrientation
+    RenderSessionProbe.CpuPolarisationModeConsumesTransportedDiskStokes)
+list(JOIN sirius_cpu_polarisation_tests ":" sirius_cpu_polarisation_filter)
+
 gtest_discover_tests(
     sirius_render_tests
+    TEST_FILTER "*-${sirius_cpu_polarisation_filter}"
     PROPERTIES
-        # This includes render-capable CLI/viewer and end-to-end cases. Use the
-        # backend suite's lock; unrelated CPU/application suites stay parallel.
         RESOURCE_LOCK sirius_vulkan_device
+        LABELS "Correctness")
+
+gtest_discover_tests(
+    sirius_render_tests
+    TEST_FILTER "${sirius_cpu_polarisation_filter}"
+    PROPERTIES
         LABELS "Correctness")
