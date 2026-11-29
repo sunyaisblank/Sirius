@@ -8,9 +8,11 @@ import io
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -147,6 +149,57 @@ class RenderWorkflowTest(unittest.TestCase):
 
 
 class RelocatedRenderTest(unittest.TestCase):
+    @unittest.skipUnless(os.name == "posix", "POSIX service termination")
+    def test_provisioning_sigterm_stops_child_group_and_reports_terminal_event(self):
+        (ROOT / "out").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="provision-sigterm-", dir=ROOT / "out") as base:
+            root = Path(base)
+            ready, stopped = root / "ready", root / "stopped"
+            child = root / "child.py"
+            child.write_text(
+                "from pathlib import Path\nimport signal, sys, time\n"
+                f"signal.signal(signal.SIGTERM, lambda *_: "
+                f"(Path({str(stopped)!r}).touch(), sys.exit(0)))\n"
+                f"Path({str(ready)!r}).touch()\n"
+                "time.sleep(10)\n", encoding="utf-8")
+            cmake = root / "cmake"
+            cmake.write_text(
+                "#!/usr/bin/env python3\nimport subprocess, sys\n"
+                f"sys.exit(subprocess.call([sys.executable, {str(child)!r}]))\n",
+                encoding="utf-8")
+            cmake.chmod(0o700)
+            output = root / "run"
+            command = [sys.executable, str(ROOT / "scripts/provision-release.py"),
+                       "--preset", "linux-ci", "--attestations", str(root),
+                       "--output", str(output), "--json"]
+            env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ["PATH"])
+            with (root / "stdout").open("w+") as stdout, (root / "stderr").open("w") as stderr:
+                with subprocess.Popen(command, env=env, stdout=stdout, stderr=stderr,
+                                      start_new_session=True) as process:
+                    try:
+                        deadline = time.monotonic() + 5
+                        while (not ready.exists() and process.poll() is None
+                               and time.monotonic() < deadline):
+                            time.sleep(.01)
+                        self.assertTrue(ready.exists(), "fake CMake descendant did not start")
+                        process.terminate()
+                        self.assertEqual(process.wait(timeout=6), 128 + signal.SIGTERM)
+                    finally:
+                        with contextlib.suppress(ProcessLookupError):
+                            os.killpg(process.pid, signal.SIGKILL)
+                stdout.seek(0)
+                self.assertEqual(stdout.read(), (output / "events.jsonl").read_text())
+            self.assertTrue(stopped.exists(), "CMake descendant did not receive SIGTERM")
+            events = [json.loads(line) for line in (output / "events.jsonl").read_text().splitlines()]
+            self.assertEqual([row["event"] for row in events],
+                             ["provision.started", "step.started", "step.finished",
+                              "provision.finished"])
+            self.assertEqual((events[-1]["phase"], events[-1]["status"]),
+                             ("configure", "interrupted"))
+            self.assertEqual(events[-1]["exit_code"], 128 + signal.SIGTERM)
+            self.assertFalse((output / ".staging").exists())
+            self.assertFalse((output / "release").exists())
+
     def test_provisioning_uses_the_child_failure_reason(self):
         reason = "io: the relocated starfield is missing"
         failure = subprocess.CalledProcessError(19, ["sirius"], output=json.dumps({
@@ -178,7 +231,7 @@ class RelocatedRenderTest(unittest.TestCase):
                 with self.subTest(name=name):
                     scratch = Path(base) / f"probe-{index}"
 
-                    def render(command, *, cwd, env, stdout, check):
+                    def render(command, *, cwd, env, stdout):
                         self.assertEqual(command[0], str(executable))
                         self.assertEqual(cwd, scratch)
                         self.assertNotIn("SIRIUS_RESOURCE_DIR", env)
@@ -193,7 +246,7 @@ class RelocatedRenderTest(unittest.TestCase):
                         }).encode())
 
                     with patch.dict(os.environ, {"SIRIUS_RESOURCE_DIR": "unrelated-tree"}), \
-                            patch.object(provision.subprocess, "run", side_effect=render):
+                            patch.object(provision, "run_command", side_effect=render):
                         if error is None:
                             report = provision.verify_relocated_render(executable, scratch)
                             self.assertEqual(report["image_bytes"], len(valid))

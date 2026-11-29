@@ -49,6 +49,11 @@ exposes the verified `release/` directory after relocated readiness, the
 installed render, and package verification pass.
 CTest writes a transcript and a JUnit result for the build gate.
 
+On Linux and macOS, Ctrl+C or a service manager's `SIGTERM` stops the active
+phase's process group before staging is removed. `provision.finished` records
+the interrupted phase and process exit code, 130 for Ctrl+C or 143 for
+`SIGTERM`. The event log stays available to the caller.
+
 Use `sirius --json info readiness` for machine-readable health checks and
 `sirius --json render …` for the render result. A failed render reports its
 phase and error in the JSON result and exits nonzero. Runtime diagnostics use

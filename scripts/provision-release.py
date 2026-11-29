@@ -12,6 +12,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -24,6 +25,44 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class ProvisionInterrupted(KeyboardInterrupt):
+    def __init__(self, signum: int):
+        super().__init__(signal.Signals(signum).name)
+        self.returncode = 128 + signum
+
+
+def stop_process_group(child: subprocess.Popen) -> None:
+    try:
+        os.killpg(child.pid, signal.SIGTERM)
+        deadline = time.monotonic() + 1
+        while time.monotonic() < deadline:
+            child.poll()
+            os.killpg(child.pid, 0)
+            time.sleep(.02)
+        os.killpg(child.pid, signal.SIGKILL)
+    except ProcessLookupError:
+        pass
+    child.wait()
+
+
+def run_command(command: list[str], *, cwd: Path, stdout,
+                env: dict[str, str] | None = None) -> subprocess.CompletedProcess[bytes]:
+    if os.name != "posix":
+        return subprocess.run(command, cwd=cwd, env=env, stdout=stdout, check=True)
+    # CMake may have spawned build or test workers. Give every phase its own
+    # group so an interruption can stop its workers before removing staging.
+    with subprocess.Popen(command, cwd=cwd, env=env, stdout=stdout,
+                          start_new_session=True) as child:
+        try:
+            output, _ = child.communicate()
+        except KeyboardInterrupt:
+            stop_process_group(child)
+            raise
+        result = subprocess.CompletedProcess(command, child.returncode, stdout=output)
+        result.check_returncode()
+        return result
+
+
 def failure_detail(error: BaseException) -> str:
     if isinstance(error, subprocess.CalledProcessError) and error.output:
         try:
@@ -34,7 +73,7 @@ def failure_detail(error: BaseException) -> str:
             reason = report.get("error")
             if isinstance(reason, str) and reason:
                 return reason
-    return str(error)
+    return str(error) or type(error).__name__
 
 
 def file_record(path: Path, root: Path) -> dict:
@@ -58,8 +97,8 @@ def verify_relocated_render(executable: Path, scratch: Path) -> dict:
                  "--metric", "Minkowski", "--no-disk", "--no-bloom", "--starfield", "texture",
                  "--width", str(width), "--height", str(height), "--samples", "1",
                  "--output", str(image)]
-    result = subprocess.run([str(executable), *arguments], cwd=scratch,
-                            env=environment, stdout=subprocess.PIPE, check=True)
+    result = run_command([str(executable), *arguments], cwd=scratch,
+                         env=environment, stdout=subprocess.PIPE)
     status = json.loads(result.stdout)
     if (not isinstance(status, dict) or status.get("success") is not True
             or status.get("state") != "Complete" or status.get("output") != str(image)):
@@ -159,10 +198,12 @@ def provision(preset: str, attestations: Path, output: Path,
         event_log = (output / "events.jsonl").open("x", encoding="utf-8", newline="\n")
     except (OSError, KeyboardInterrupt) as error:
         if json_logs:
+            stopped = isinstance(error, KeyboardInterrupt)
             print(event_line("provision.started"), flush=True)
             print(event_line("provision.finished", phase="prepare-output",
-                             status="interrupted" if isinstance(error, KeyboardInterrupt)
-                             else "failed", detail=failure_detail(error)), flush=True)
+                             status="interrupted" if stopped else "failed",
+                             exit_code=getattr(error, "returncode", 130) if stopped else 1,
+                             detail=failure_detail(error)), flush=True)
         raise
 
     with event_log:
@@ -197,14 +238,11 @@ def provision(preset: str, attestations: Path, output: Path,
         def run(command: list[str], *, cwd: Path = ROOT,
                 capture: bool = False) -> subprocess.CompletedProcess[bytes]:
             stdout = subprocess.PIPE if capture else sys.stderr if json_logs else None
-            return subprocess.run(command, cwd=cwd, check=True, stdout=stdout)
+            return run_command(command, cwd=cwd, stdout=stdout)
 
         record("provision.started")
-        staging_created = False
-        published = False
         try:
             staging.mkdir()
-            staging_created = True
             configure = ["cmake", "--preset", preset, "-DSIRIUS_ALIGNMENT_MODE=release",
                          "-DSIRIUS_REQUIRE_VULKAN_RUNTIME=ON",
                          f"-DSIRIUS_ATTESTATION_ROOT={attestations}",
@@ -261,16 +299,15 @@ def provision(preset: str, attestations: Path, output: Path,
                 (stage_release / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n",
                                                              encoding="utf-8")
                 stage_release.rename(release)
-                published = True
                 staging.rmdir()
-            record("provision.finished", status="passed")
+            record("provision.finished", status="passed", exit_code=0)
         except (OSError, ValueError, subprocess.CalledProcessError, KeyboardInterrupt) as error:
-            if published:
-                shutil.rmtree(release, ignore_errors=True)
-            if staging_created:
-                shutil.rmtree(staging, ignore_errors=True)
-            record("provision.finished", status="interrupted" if isinstance(error, KeyboardInterrupt)
-                   else "failed", phase=phase, detail=failure_detail(error))
+            shutil.rmtree(release, ignore_errors=True)
+            shutil.rmtree(staging, ignore_errors=True)
+            stopped = isinstance(error, KeyboardInterrupt)
+            record("provision.finished", status="interrupted" if stopped else "failed",
+                   phase=phase, detail=failure_detail(error),
+                   exit_code=getattr(error, "returncode", 130) if stopped else 1)
             raise
 
 
@@ -285,15 +322,30 @@ def main() -> int:
     parser.add_argument("--json", action="store_true",
                         help="stream lifecycle JSON Lines to stdout and diagnostics to stderr")
     args = parser.parse_args()
+    previous_handlers = {}
+    interrupted = False
+
+    def interrupt(signum, _frame):
+        nonlocal interrupted
+        if not interrupted:
+            interrupted = True
+            raise ProvisionInterrupted(signum)
+
     try:
+        if os.name == "posix":
+            for signum in (signal.SIGINT, signal.SIGTERM):
+                previous_handlers[signum] = signal.signal(signum, interrupt)
         bundle = args.software_vulkan_bundle
         provision(args.preset, args.attestations.resolve(), args.output.resolve(),
                   bundle.resolve() if bundle else None, json_logs=args.json)
-    except KeyboardInterrupt:
-        return 130
+    except KeyboardInterrupt as error:
+        return getattr(error, "returncode", 130)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"Sirius release failed: {failure_detail(error)}", file=sys.stderr)
         return 1
+    finally:
+        for signum, handler in previous_handlers.items():
+            signal.signal(signum, handler)
     return 0
 
 
