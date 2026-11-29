@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cfenv>
 #include <cmath>
+#include <cstdint>
 #include <expected>
 #include <functional>
 #include <limits>
@@ -64,8 +66,31 @@ struct Range {
 };
 
 inline constexpr double kInfinity = std::numeric_limits<double>::infinity();
+template <bool Up, typename Float>
+inline Float AdjacentBound(Float value) {
+    if constexpr (sizeof(Float) == sizeof(std::uint64_t) && std::numeric_limits<Float>::is_iec559 &&
+                  std::numeric_limits<Float>::digits == 53 &&
+                  std::numeric_limits<Float>::max_exponent == 1024) {
+        constexpr std::uint64_t sign = UINT64_C(0x8000000000000000);
+        if constexpr (std::bit_cast<std::uint64_t>(Float{1}) == UINT64_C(0x3ff0000000000000) &&
+                      std::bit_cast<std::uint64_t>(-Float{0}) == sign) {
+            const auto bits = std::bit_cast<std::uint64_t>(value);
+            const auto magnitude = bits & ~sign;
+            // Internal normal words have a normal neighbor on either side.
+            // Keep the library's exception behavior at the range boundaries.
+            if (magnitude > UINT64_C(0x0010000000000000) &&
+                magnitude < UINT64_C(0x7fefffffffffffff)) {
+                const bool negative = (bits & sign) != 0;
+                return std::bit_cast<Float>(negative == Up ? bits - 1 : bits + 1);
+            }
+        }
+    }
+    return std::nextafter(value, Up ? std::numeric_limits<Float>::infinity()
+                                    : -std::numeric_limits<Float>::infinity());
+}
+
 inline Range Widen(double low, double high) {
-    return {std::nextafter(low, -kInfinity), std::nextafter(high, kInfinity)};
+    return {AdjacentBound<false>(low), AdjacentBound<true>(high)};
 }
 inline Range InvalidRange() { return {-kInfinity, kInfinity}; }
 inline Range operator+(Range a, Range b) {

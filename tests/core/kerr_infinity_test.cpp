@@ -8,7 +8,9 @@
 #include <gtest/gtest.h>
 
 #include <array>
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <numbers>
 
@@ -52,6 +54,23 @@ KerrInfinityConfig Accurate() {
     config.absolute_tolerance = 1e-12;
     config.relative_tolerance = 1e-11;
     return config;
+}
+
+TEST(KerrInfinity, IntervalWideningPreservesBinary64Bounds) {
+    using finite_tail_detail::Widen;
+    using Limits = std::numeric_limits<double>;
+    for (double magnitude : {0.0, Limits::denorm_min(), Limits::min(),
+                             std::nextafter(Limits::min(), Limits::infinity()), 1.0, Limits::max(),
+                             Limits::infinity()}) {
+        for (double value : {magnitude, -magnitude}) {
+            SCOPED_TRACE(std::bit_cast<std::uint64_t>(value));
+            const auto bounds = Widen(value, value);
+            EXPECT_EQ(std::bit_cast<std::uint64_t>(bounds.lo),
+                      std::bit_cast<std::uint64_t>(std::nextafter(value, -Limits::infinity())));
+            EXPECT_EQ(std::bit_cast<std::uint64_t>(bounds.hi),
+                      std::bit_cast<std::uint64_t>(std::nextafter(value, Limits::infinity())));
+        }
+    }
 }
 
 TEST(KerrInfinity, FlatOblateRaysAndAxesReachExactCartesianSky) {

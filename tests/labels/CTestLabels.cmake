@@ -575,6 +575,7 @@ set_tests_properties(
 )
 
 set_tests_properties(
+    KerrInfinity.IntervalWideningPreservesBinary64Bounds
     KerrInfinity.FlatOblateRaysAndAxesReachExactCartesianSky
     KerrInfinity.VaryingHandoffAndTangentMatchExactFlatDerivative
     KerrInfinity.FrequencyScaleAndSignedParityArePreserved
