@@ -1,7 +1,8 @@
 # === Install and packaging ===
 if(TARGET sirius)
     install(TARGETS sirius RUNTIME DESTINATION bin)
-    install(FILES assets/Starfield.png DESTINATION share/sirius/assets)
+    install(FILES assets/Starfield.png assets/Starfield.CREDIT.md
+        DESTINATION share/sirius/assets)
     install(FILES tests/operating_model.json DESTINATION share/sirius/model)
     install(FILES "${SIRIUS_ALIGNMENT_RECEIPT}"
         DESTINATION share/sirius/model)

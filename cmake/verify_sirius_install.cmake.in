@@ -5,6 +5,7 @@ set(_sirius_install_root "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}")
 set(_sirius_required
     "${_sirius_install_root}/bin/sirius@CMAKE_EXECUTABLE_SUFFIX@"
     "${_sirius_install_root}/share/sirius/assets/Starfield.png"
+    "${_sirius_install_root}/share/sirius/assets/Starfield.CREDIT.md"
     "${_sirius_install_root}/share/sirius/model/operating_model.json"
     "${_sirius_install_root}/share/sirius/model/alignment_receipt.json")
 
