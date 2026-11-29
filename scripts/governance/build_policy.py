@@ -394,7 +394,6 @@ GATE_DIAGNOSTIC_PATHS = (
     "bin/**/Testing/Temporary/LastTestsFailed.log",
 )
 WINDOWS_VULKAN_PREFLIGHT_DIAGNOSTIC_PATHS = (
-    "windows-tests.xml",
     "bin/windows-msvc/generated/sirius/windows_vulkan_preflight_inventory.json",
     "bin/windows-msvc/generated/sirius/windows_vulkan_preflight_identity.json",
     "bin/windows-msvc/generated/sirius/windows_vulkan_preflight.xml",

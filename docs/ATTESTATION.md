@@ -167,10 +167,12 @@ issue only the Windows/macOS compilation domains through the separate
 native-build gate. Neither path creates a Mandatory promotion receipt;
 runtime qualification requires the full CI dispatch, the macOS-only
 qualification dispatch, a protected-branch push, or the applicable external
-runbook. On a clean candidate ref, `macos_qualification_only` runs the macOS
-build gate and publishes its receipt before provisioning MoltenVK. The runtime
-producer streams native build and test progress to the job console and records
-JUnit results and the gate log for verification.
+runbook. The full Windows job publishes its native-build record before setting
+up SwiftShader. After preflight, one Mandatory run records the complete CTest
+estate and its bound JUnit. On a clean candidate ref, `macos_qualification_only`
+runs the macOS build gate and publishes its receipt before provisioning MoltenVK.
+The runtime producer streams native build and test progress to the job console
+and records JUnit results and the gate log for verification.
 
 `windows-native-vulkan` separately requires a native Windows host, a physical
 Vulkan device, readiness, and runtime artifacts; Dozen is expressly rejected
