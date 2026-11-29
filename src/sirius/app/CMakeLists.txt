@@ -203,8 +203,10 @@ endif()
 add_executable(sirius main.cpp)
 target_link_libraries(sirius PRIVATE sirius_app_lib)
 sirius_configure_target(sirius)
+set(sirius_starfield "${CMAKE_SOURCE_DIR}/assets/Starfield.png")
+set(sirius_build_starfield "$<TARGET_FILE_DIR:sirius>/resources/assets/Starfield.png")
 set_property(TARGET sirius APPEND PROPERTY LINK_DEPENDS
-    "${SIRIUS_OPERATING_MODEL}")
+    "${SIRIUS_OPERATING_MODEL}" "${sirius_starfield}")
 
 # Stage the exact runtime tree used by installed volumes beside the build-tree
 # executable. Resource discovery is therefore identical in both environments.
@@ -213,9 +215,14 @@ add_custom_command(TARGET sirius POST_BUILD
         "$<TARGET_FILE_DIR:sirius>/resources/assets"
     COMMAND ${CMAKE_COMMAND} -E make_directory
         "$<TARGET_FILE_DIR:sirius>/resources/model"
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different
-        "${CMAKE_SOURCE_DIR}/assets/Starfield.png"
-        "$<TARGET_FILE_DIR:sirius>/resources/assets/Starfield.png"
+    # Replace the staged name atomically so a previous hardlink is never
+    # overwritten in place. The corpus is read-only in both locations.
+    COMMAND ${CMAKE_COMMAND} -E rm -f "${sirius_build_starfield}.pending"
+    COMMAND ${CMAKE_COMMAND} -E create_hardlink
+        "${sirius_starfield}" "${sirius_build_starfield}.pending"
+    COMMAND ${CMAKE_COMMAND} -E rename
+        "${sirius_build_starfield}.pending" "${sirius_build_starfield}"
+    COMMAND ${CMAKE_COMMAND} -E rm -f "${sirius_build_starfield}.pending"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${SIRIUS_OPERATING_MODEL}"
         "$<TARGET_FILE_DIR:sirius>/resources/model/operating_model.json"
@@ -223,6 +230,7 @@ add_custom_command(TARGET sirius POST_BUILD
         "${SIRIUS_ALIGNMENT_RECEIPT}"
         "$<TARGET_FILE_DIR:sirius>/resources/model/alignment_receipt.json"
     COMMENT "Staging Sirius runtime resources beside the executable"
+    VERBATIM
 )
 
 if(SIRIUS_VIEWER_AVAILABLE)
