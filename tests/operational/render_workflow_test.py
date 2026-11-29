@@ -18,6 +18,7 @@ from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
 SCRIPT = ROOT / "scripts" / "render.py"
 SPEC = importlib.util.spec_from_file_location("render_workflow", SCRIPT)
 workflow = importlib.util.module_from_spec(SPEC)
@@ -55,7 +56,7 @@ class RenderWorkflowTest(unittest.TestCase):
         # an executable shell script (which would exclude native Windows).
         def child(command, **kwargs):
             return RUN([sys.executable, str(fake), *command[1:]], **kwargs)
-        with patch.object(workflow.subprocess, "run", side_effect=child) as calls:
+        with patch.object(workflow, "run_command", side_effect=child) as calls:
             result = workflow.execute(document)
         manifest = json.loads((self.root / "out/render/example/run.json").read_text(encoding="utf-8"))
         return result, manifest, calls.call_count
@@ -96,7 +97,7 @@ class RenderWorkflowTest(unittest.TestCase):
         output = Path(document["cases"][0]["output"])
         output.parent.mkdir(parents=True)
         output.write_bytes(b'old image')
-        with patch.object(workflow.subprocess, "run") as child:
+        with patch.object(workflow, "run_command") as child:
             with self.assertRaises(FileExistsError):
                 workflow.execute(document)
             child.assert_not_called()
@@ -107,12 +108,49 @@ class RenderWorkflowTest(unittest.TestCase):
         def interrupt(*args, **kwargs):
             Path(document["cases"][0]["output"]).write_bytes(b'partial')
             raise KeyboardInterrupt
-        with patch.object(workflow.subprocess, "run", side_effect=interrupt):
+        with patch.object(workflow, "run_command", side_effect=interrupt):
             with self.assertRaises(KeyboardInterrupt):
                 workflow.execute(document)
         manifest = json.loads((self.root / "out/render/example/run.json").read_text(encoding="utf-8"))
         self.assertEqual(manifest["status"], "interrupted")
         self.assertFalse(Path(document["cases"][0]["output"]).exists())
+
+    @unittest.skipUnless(os.name == "posix", "POSIX service termination")
+    def test_sigterm_stops_render_before_removing_partial_output(self):
+        ready, stopped = self.root / "renderer-ready", self.root / "renderer-stopped"
+        fake = self.root / "renderer"
+        fake.write_text("#!/usr/bin/env python3\n"
+                        "from pathlib import Path\nimport signal, sys, time\n"
+                        f"signal.signal(signal.SIGTERM, lambda *_: "
+                        f"(Path({str(stopped)!r}).touch(), sys.exit(0)))\n"
+                        "Path(sys.argv[sys.argv.index('--output') + 1]).write_bytes(b'partial')\n"
+                        f"Path({str(ready)!r}).touch()\n"
+                        "time.sleep(10)\n", encoding="utf-8")
+        fake.chmod(0o700)
+        launcher = self.root / "launch-render.py"
+        launcher.write_text("from pathlib import Path\nimport sys\n"
+                            f"sys.path.insert(0, {str(ROOT / 'scripts')!r})\n"
+                            f"import render\nrender.ROOT = Path({str(self.root)!r})\n"
+                            "raise SystemExit(render.main())\n", encoding="utf-8")
+        command = [sys.executable, "-B", str(launcher), "--binary", str(fake), "--scene", "kerr"]
+        with subprocess.Popen(command, start_new_session=True, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL) as parent:
+            try:
+                deadline = time.monotonic() + 5
+                while not ready.exists() and parent.poll() is None and time.monotonic() < deadline:
+                    time.sleep(.01)
+                self.assertTrue(ready.exists(), "render command did not start")
+                parent.terminate()
+                self.assertEqual(parent.wait(timeout=6), 128 + signal.SIGTERM)
+            finally:
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(parent.pid, signal.SIGKILL)
+        self.assertTrue(stopped.exists(), "render command did not receive SIGTERM")
+        manifest, = (self.root / "out/render").glob("*/run.json")
+        record = json.loads(manifest.read_text(encoding="utf-8"))
+        self.assertEqual((record["status"], record["cases"][0]["status"]),
+                         ("interrupted", "interrupted"))
+        self.assertEqual(list((self.root / "renders").iterdir()), [])
 
     def test_missing_binary_is_reported_without_creating_outputs(self):
         self.args.binary = self.root / "missing"

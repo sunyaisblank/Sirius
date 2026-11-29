@@ -12,6 +12,8 @@ import subprocess
 import sys
 import uuid
 
+from operator_process import operator_interrupts, run_command
+
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -136,14 +138,15 @@ def execute(document: dict) -> int:
         pending.replace(manifest)
 
     document["status"] = "running"
-    record()
     try:
+        record()
         for case in document["cases"]:
             print(f"Rendering {case['scene']} (log: {case['log']})", flush=True)
             case["status"] = "running"
             record()
             with Path(case["log"]).open("w", encoding="utf-8") as log:
-                result = subprocess.run(case["command"], cwd=ROOT, stdout=log, stderr=subprocess.STDOUT)
+                result = run_command(case["command"], cwd=ROOT, stdout=log,
+                                     stderr=subprocess.STDOUT, check=False)
             case["returncode"] = result.returncode
             output = Path(case["output"])
             if result.returncode != 0 or not output.is_file() or output.stat().st_size == 0:
@@ -157,11 +160,12 @@ def execute(document: dict) -> int:
         document["status"] = "complete"
         print(f"Images: {image_dir}\nLogs and command record: {log_dir}")
         return 0
-    except (OSError, KeyboardInterrupt):
-        document["status"] = "interrupted"
+    except (OSError, KeyboardInterrupt) as error:
+        status = "interrupted" if isinstance(error, KeyboardInterrupt) else "failed"
+        document["status"] = status
         for case in document["cases"]:
             if case.get("status") == "running":
-                case["status"] = "interrupted"
+                case["status"] = status
                 Path(case["output"]).unlink(missing_ok=True)
         raise
     finally:
@@ -200,13 +204,14 @@ def main() -> int:
         if args.dry_run:
             print(json.dumps(document, indent=2))
             return 0
-        return execute(document)
+        with operator_interrupts():
+            return execute(document)
     except (OSError, ValueError) as error:
         print(f"render workflow: {error}", file=sys.stderr)
         return 1
-    except KeyboardInterrupt:
-        print("Render interrupted; partial image removed and logs retained.", file=sys.stderr)
-        return 130
+    except KeyboardInterrupt as error:
+        print("Render interrupted. Partial image removed and logs retained.", file=sys.stderr)
+        return getattr(error, "returncode", 130)
 
 
 if __name__ == "__main__":

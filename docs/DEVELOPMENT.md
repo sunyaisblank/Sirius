@@ -122,6 +122,10 @@ python3 scripts/render.py --scene kerr --scene schwarzschild --format exr \
   --width 512 --height 512 --samples 32
 ```
 
+On Linux and macOS, Ctrl+C or `SIGTERM` stops the active example render before
+its partial image is removed. The command records `interrupted` in `run.json`
+and returns 130 for Ctrl+C or 143 for `SIGTERM`.
+
 Use `python` instead of `python3` where that is the Python 3 executable.
 No selection lists scenes and exits. `--all` explicitly selects the whole
 catalogue. Defaults are 128×128, one sample per pixel, PNG, and CPU; these are

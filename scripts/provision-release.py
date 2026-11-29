@@ -12,7 +12,6 @@ import json
 import os
 from pathlib import Path
 import shutil
-import signal
 import stat
 import subprocess
 import sys
@@ -21,46 +20,10 @@ import uuid
 import zipfile
 import zlib
 
+from operator_process import operator_interrupts, run_command
+
 
 ROOT = Path(__file__).resolve().parents[1]
-
-
-class ProvisionInterrupted(KeyboardInterrupt):
-    def __init__(self, signum: int):
-        super().__init__(signal.Signals(signum).name)
-        self.returncode = 128 + signum
-
-
-def stop_process_group(child: subprocess.Popen) -> None:
-    try:
-        os.killpg(child.pid, signal.SIGTERM)
-        deadline = time.monotonic() + 1
-        while time.monotonic() < deadline:
-            child.poll()
-            os.killpg(child.pid, 0)
-            time.sleep(.02)
-        os.killpg(child.pid, signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-    child.wait()
-
-
-def run_command(command: list[str], *, cwd: Path, stdout,
-                env: dict[str, str] | None = None) -> subprocess.CompletedProcess[bytes]:
-    if os.name != "posix":
-        return subprocess.run(command, cwd=cwd, env=env, stdout=stdout, check=True)
-    # CMake may have spawned build or test workers. Give every phase its own
-    # group so an interruption can stop its workers before removing staging.
-    with subprocess.Popen(command, cwd=cwd, env=env, stdout=stdout,
-                          start_new_session=True) as child:
-        try:
-            output, _ = child.communicate()
-        except KeyboardInterrupt:
-            stop_process_group(child)
-            raise
-        result = subprocess.CompletedProcess(command, child.returncode, stdout=output)
-        result.check_returncode()
-        return result
 
 
 def failure_detail(error: BaseException) -> str:
@@ -339,30 +302,16 @@ def main() -> int:
     parser.add_argument("--json", action="store_true",
                         help="stream lifecycle JSON Lines to stdout and diagnostics to stderr")
     args = parser.parse_args()
-    previous_handlers = {}
-    interrupted = False
-
-    def interrupt(signum, _frame):
-        nonlocal interrupted
-        if not interrupted:
-            interrupted = True
-            raise ProvisionInterrupted(signum)
-
     try:
-        if os.name == "posix":
-            for signum in (signal.SIGINT, signal.SIGTERM):
-                previous_handlers[signum] = signal.signal(signum, interrupt)
         bundle = args.software_vulkan_bundle
-        provision(args.preset, args.attestations.resolve(), args.output.resolve(),
-                  bundle.resolve() if bundle else None, json_logs=args.json)
+        with operator_interrupts():
+            provision(args.preset, args.attestations.resolve(), args.output.resolve(),
+                      bundle.resolve() if bundle else None, json_logs=args.json)
     except KeyboardInterrupt as error:
         return getattr(error, "returncode", 130)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         print(f"Sirius release failed: {failure_detail(error)}", file=sys.stderr)
         return 1
-    finally:
-        for signum, handler in previous_handlers.items():
-            signal.signal(signum, handler)
     return 0
 
 
