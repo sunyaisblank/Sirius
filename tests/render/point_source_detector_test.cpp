@@ -1113,6 +1113,88 @@ TEST(PointSourceDetector, SharedTerminalCellChargesOmissionToEachOriginalBeam) {
     }
 }
 
+TEST(PointSourceDetector, SharedFilmOmissionPreservesOriginalErrorsAndFallback) {
+    using Rgb = std::array<double, 3>;
+    const core::StarfieldSpatialIndex catalogue(std::vector<core::StarEntry>{});
+    std::array<PointDetectorFootprint, 16> beams;
+    for (unsigned i = 0; i < beams.size(); ++i) beams[i].centre = {double(i % 4), double(i / 4)};
+    const PointDetectorSampler sample = [](const DetectorCoordinate& q) {
+        return Gnomonic(kScale * q[0], kScale * q[1], kScale, kScale);
+    };
+    PointDetectorPolicy policy;
+    policy.minimum_depth = policy.maximum_depth = 2;
+    policy.maximum_probes = kPointDetectorProbeBatchSize;
+    struct Run {
+        std::expected<PointDetectorBatchResult, PointDetectorError> result;
+        std::size_t visits, separate, shared;
+    };
+    enum class Proof { Separate, Shared, Malformed };
+    const auto run = [&](Proof proof) -> Run {
+        std::size_t visits = 0, separate = 0, shared = 0;
+        const auto debit = [&](std::size_t& remaining) {
+            EXPECT_GT(remaining, 0U);
+            --remaining;
+            ++visits;
+        };
+        const PointDetectorCandidateQuery unproved =
+            [&](const PointDetectorCell&, std::size_t& remaining, PointDetectorQueryMode mode,
+                std::span<const std::uint32_t>) -> std::optional<PointDetectorCandidates> {
+            if (mode == PointDetectorQueryMode::Terminal) debit(remaining);
+            return {};
+        };
+        const auto bound = [](const PointDetectorFootprint& beam, const PointDetectorCell& cell) {
+            const double x = std::clamp(0.0, cell.lower[0], cell.upper[0]);
+            const double y = std::clamp(0.0, cell.lower[1], cell.upper[1]);
+            return beam.centre == DetectorCoordinate{3, 3} && x * x + y * y <= 16
+                       ? Rgb{1e-12, .5e-12, 0.0}
+                       : Rgb{};
+        };
+        const PointDetectorGroupedCellBound independent =
+            [&](const PointDetectorFootprint& beam, std::span<const PointDetectorCell> cells,
+                std::size_t& remaining) {
+                debit(remaining);
+                ++separate;
+                return std::optional{bound(beam, cells.front())};
+            };
+        PointDetectorSharedCellBound common;
+        if (proof != Proof::Separate)
+            common = [&](const PointDetectorCell&, std::span<const PointDetectorBoundBeam> active,
+                         std::size_t& remaining) -> std::optional<std::vector<Rgb>> {
+                debit(remaining);
+                ++shared;
+                std::vector<Rgb> bounds;
+                if (proof == Proof::Shared)
+                    for (const auto& beam : active)
+                        bounds.push_back(bound(beam.footprint.get(), beam.standard));
+                return bounds;
+            };
+        auto result =
+            EvaluatePointDetectorGroup(catalogue, 1, beams, sample, {}, policy, BulkSampler(sample),
+                                       {}, {}, independent, unproved, common);
+        return {std::move(result), visits, separate, shared};
+    };
+    const auto separate = run(Proof::Separate), shared = run(Proof::Shared),
+               malformed = run(Proof::Malformed);
+    for (const auto* candidate : {&separate, &shared, &malformed}) {
+        ASSERT_TRUE(candidate->result);
+        EXPECT_EQ(candidate->result->statistics.candidate_visits, candidate->visits);
+        ASSERT_EQ(candidate->result->samples.size(), beams.size());
+        for (std::size_t i = 0; i < beams.size(); ++i) {
+            const auto& result = candidate->result->samples[i];
+            EXPECT_EQ(result.rgb, Rgb{});
+            EXPECT_EQ(result.estimated_error, separate.result->samples[i].estimated_error);
+            if (i + 1 == beams.size())
+                EXPECT_GT(result.estimated_error[0], 0.0);
+            else
+                EXPECT_EQ(result.estimated_error, Rgb{});
+        }
+    }
+    EXPECT_GT(shared.shared, 0U);
+    EXPECT_GT(malformed.shared, 0U);
+    EXPECT_LT(shared.separate, malformed.separate);
+    EXPECT_LT(shared.visits, separate.visits);
+}
+
 TEST(PointSourceDetector, NewlyDetectedHiddenRegionRetainsOriginalSamplingDepth) {
     core::StarfieldSpatialIndex catalogue({Star(.1, .1)});
     std::array<PointDetectorFootprint, 2> footprints{};

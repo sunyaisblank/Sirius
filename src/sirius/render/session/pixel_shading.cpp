@@ -317,6 +317,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> SharedPointSources(
     }
     PointDetectorCellBound cell_bound;
     PointDetectorGroupedCellBound grouped_cell_bound;
+    PointDetectorSharedCellBound shared_cell_bound;
     PointDetectorCandidateQuery candidate_query;
     if (prepared && kerr_catalogue) {
         const DetectorCoordinate origin{x + double(sample.image_u), y + double(sample.image_v)};
@@ -334,15 +335,22 @@ std::expected<PointDetectorBatchResult, PointDetectorError> SharedPointSources(
                                           camera.GetConfig(), *prepared, origin, footprint, cells,
                                           cancelled, remaining);
         };
+        shared_cell_bound = [&, origin](const PointDetectorCell& film,
+                                        std::span<const PointDetectorBoundBeam> beams,
+                                        std::size_t& remaining) {
+            return BoundKerrSharedDetectorCell(*kerr_catalogue, brightness, *fixed_lens,
+                                               camera.GetConfig(), *prepared, origin, film, beams,
+                                               cancelled, remaining);
+        };
         cell_bound = [&](const PointDetectorFootprint& footprint, const DetectorCoordinate& lower,
                          const DetectorCoordinate& upper, std::size_t& remaining) {
             const std::array cells{PointDetectorCell{lower, upper}};
             return grouped_cell_bound(footprint, cells, remaining);
         };
     }
-    const auto group = EvaluatePointDetectorGroup(catalogue, brightness, footprints, probe,
-                                                  cancelled, {}, probe_batch, dark_cell, cell_bound,
-                                                  grouped_cell_bound, candidate_query);
+    const auto group = EvaluatePointDetectorGroup(
+        catalogue, brightness, footprints, probe, cancelled, {}, probe_batch, dark_cell, cell_bound,
+        grouped_cell_bound, candidate_query, shared_cell_bound);
     if (!group) return std::unexpected(group.error());
     result.statistics = group->statistics;
     for (std::size_t i = 0; i < indices.size(); ++i) result.samples[indices[i]] = group->samples[i];

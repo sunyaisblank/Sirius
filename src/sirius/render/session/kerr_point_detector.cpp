@@ -1924,7 +1924,8 @@ std::optional<std::array<double, 3>> BoundKerrDetectorCellsInPotential(
     const core::CameraConfig& camera, const backend::DetectorLaunchFrame& launch,
     const DetectorCoordinate& film_origin, const PointDetectorFootprint& footprint,
     std::span<const PointDetectorCell> cells, const std::function<bool()>& cancelled,
-    std::size_t& remaining, std::optional<Range> potential_slab) {
+    std::size_t& remaining, std::optional<Range> potential_slab,
+    std::optional<double> common_weight = std::nullopt) {
     using core::KerrSchildParams;
     const auto& [mass, spin, charge, lambda] = launch.metric;
     if (!(mass > spin && spin > 0.0) || charge != 0.0 || lambda != 0.0 || !RoundingEnvironment() ||
@@ -1947,20 +1948,24 @@ std::optional<std::array<double, 3>> BoundKerrDetectorCellsInPotential(
         if (cancelled && cancelled()) return {};
         FilmVector box{Range(cell.lower[0], cell.upper[0]), Range(cell.lower[1], cell.upper[1])};
         if (!box[0].Finite() || !box[1].Finite()) return {};
-        // Retain only the axis-aligned hull of the original Gaussian disk
-        // in this cell. The omitted portion cannot reach a catalogue source.
-        const std::array nearest{std::clamp(0.0, box[0].lo, box[0].hi),
-                                 std::clamp(0.0, box[1].lo, box[1].hi)};
-        for (unsigned axis = 0; axis < 2; ++axis) {
-            const Range extent2 = Range(16.0) - Square(Range(nearest[1 - axis]));
-            if (extent2.hi < 0.0) {
-                box[axis] = InvalidRange();
-                break;
+        // A shared proof encloses the full film cell. Its supplied weight
+        // already accounts for the original Gaussian and its change of basis.
+        if (!common_weight) {
+            // Retain only the axis-aligned hull of the original Gaussian disk
+            // in this cell. The omitted portion cannot reach a catalogue source.
+            const std::array nearest{std::clamp(0.0, box[0].lo, box[0].hi),
+                                     std::clamp(0.0, box[1].lo, box[1].hi)};
+            for (unsigned axis = 0; axis < 2; ++axis) {
+                const Range extent2 = Range(16.0) - Square(Range(nearest[1 - axis]));
+                if (extent2.hi < 0.0) {
+                    box[axis] = InvalidRange();
+                    break;
+                }
+                const double extent = sqrt(Range(extent2.hi)).hi;
+                box[axis] = Range(std::max(box[axis].lo, -extent), std::min(box[axis].hi, extent));
             }
-            const double extent = sqrt(Range(extent2.hi)).hi;
-            box[axis] = Range(std::max(box[axis].lo, -extent), std::min(box[axis].hi, extent));
+            if (!box[0].Finite() || !box[1].Finite()) continue;
         }
-        if (!box[0].Finite() || !box[1].Finite()) continue;
         const auto chart = evaluate(box);
         if (!chart) return {};
         auto target = CoverEscapingChart(box, *chart, evaluate);
@@ -1974,7 +1979,7 @@ std::optional<std::array<double, 3>> BoundKerrDetectorCellsInPotential(
         if (target[1].lo > 0.0 && chart->positive_radial_endpoints) continue;
         const auto& [radial, potential] = chart->jacobian;
         const Range determinant = Abs(radial[0] * potential[1] - radial[1] * potential[0]);
-        const Range gaussian = BoundGaussian(box);
+        const Range gaussian = common_weight ? Range(*common_weight) : BoundGaussian(box);
         if (!(determinant.lo > 0.0 && target[1].lo < 0.0 && gaussian.Finite())) return {};
         radius = film_hull ? hull(radius, target[0]) : target[0];
         minimum_potential = std::min(minimum_potential, target[1].lo);
@@ -2025,7 +2030,7 @@ std::optional<std::array<double, 3>> BoundKerrDetectorCellsInPotential(
         const auto bound = [&](Range slab) {
             return BoundKerrDetectorCellsInPotential(catalogue, brightness, lens, camera, launch,
                                                      film_origin, footprint, cells, cancelled,
-                                                     remaining, slab);
+                                                     remaining, slab, common_weight);
         };
         const auto late = bound(Range(cut, 0.0));
         if (!late) return {};
@@ -2162,6 +2167,49 @@ std::optional<std::array<double, 3>> BoundKerrDetectorCells(
     return BoundKerrDetectorCellsInPotential(catalogue, brightness, lens, camera, launch,
                                              film_origin, footprint, cells, cancelled, remaining,
                                              std::nullopt);
+}
+
+std::optional<std::vector<std::array<double, 3>>> BoundKerrSharedDetectorCell(
+    const KerrDetectorCatalogue& catalogue, double brightness, core::LensType lens,
+    const core::CameraConfig& camera, const backend::DetectorLaunchFrame& launch,
+    const DetectorCoordinate& film_origin, const PointDetectorCell& film,
+    std::span<const PointDetectorBoundBeam> beams, const std::function<bool()>& cancelled,
+    std::size_t& remaining) {
+    if (beams.empty() || !RoundingEnvironment() || (cancelled && cancelled())) return {};
+    std::vector<double> weights;
+    weights.reserve(beams.size());
+    double largest = 0.0;
+    for (const auto& beam : beams) {
+        const auto& box = beam.standard;
+        const auto& matrix = beam.footprint.get().chart_from_standard;
+        const Range determinant = Abs(Range(matrix[0][0]) * Range(matrix[1][1]) -
+                                      Range(matrix[0][1]) * Range(matrix[1][0]));
+        if (!(determinant.lo > 0.0)) return {};
+        const FilmVector standard{Range(box.lower[0], box.upper[0]),
+                                  Range(box.lower[1], box.upper[1])};
+        const auto weight = BoundGaussian(standard) / Range(determinant.lo);
+        if (!weight.Finite() || !(weight.hi > 0.0)) return {};
+        weights.push_back(weight.hi);
+        largest = std::max(largest, weight.hi);
+    }
+    // The common film chart contributes its own invariant determinant.
+    // A beam's determinant additionally includes its standard-to-film map.
+    const auto common = BoundKerrDetectorCellsInPotential(
+        catalogue, brightness, lens, camera, launch, film_origin, {}, std::span(&film, 1),
+        cancelled, remaining, std::nullopt, largest);
+    if (!common || (cancelled && cancelled())) return {};
+    std::vector<std::array<double, 3>> output;
+    output.reserve(weights.size());
+    for (const auto weight : weights) {
+        std::array<double, 3> channels;
+        for (unsigned channel = 0; channel < channels.size(); ++channel) {
+            const auto bound = Range((*common)[channel]) * (Range(weight) / Range(largest));
+            if (!bound.Finite() || !(bound.hi >= 0.0)) return {};
+            channels[channel] = bound.hi;
+        }
+        output.push_back(channels);
+    }
+    return output;
 }
 
 }  // namespace sirius::render

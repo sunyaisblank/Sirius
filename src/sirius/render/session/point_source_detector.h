@@ -125,6 +125,19 @@ struct PointDetectorCell {
     DetectorCoordinate lower, upper;
 };
 
+// One original Gaussian and the outward inverse of the common film cell.
+struct PointDetectorBoundBeam {
+    std::reference_wrapper<const PointDetectorFootprint> footprint;
+    PointDetectorCell standard;
+    std::size_t index;
+};
+
+// Return an RGB omission bound in input beam order. An inconclusive shared
+// proof leaves the same visit ledger available to the independent bounds.
+using PointDetectorSharedCellBound =
+    std::function<std::optional<std::vector<std::array<double, 3>>>(
+        const PointDetectorCell&, std::span<const PointDetectorBoundBeam>, std::size_t&)>;
+
 inline constexpr std::size_t kPointDetectorRegularImageCapacity = 3;
 
 struct PointDetectorCandidates {
@@ -223,6 +236,7 @@ EvaluatePointDetectorGroup(const core::StarfieldSpatialIndex& catalogue, double 
                            const PointDetectorDarkCell& dark_cell = {},
                            const PointDetectorCellBound& cell_bound = {},
                            const PointDetectorGroupedCellBound& grouped_cell_bound = {},
-                           const PointDetectorCandidateQuery& candidate_query = {});
+                           const PointDetectorCandidateQuery& candidate_query = {},
+                           const PointDetectorSharedCellBound& shared_cell_bound = {});
 
 }  // namespace sirius::render

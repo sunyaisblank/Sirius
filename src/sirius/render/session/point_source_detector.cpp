@@ -1901,7 +1901,8 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
     const PointDetectorProbeBatchSampler& sample_batch, const PointDetectorDarkCell& dark_cell,
     const PointDetectorCandidateQuery& candidate_query,
     std::span<PointDetectorStatistics> sector_work,
-    const PointDetectorGroupedCellBound& grouped_cell_bound = {}) {
+    const PointDetectorGroupedCellBound& grouped_cell_bound = {},
+    const PointDetectorSharedCellBound& shared_cell_bound = {}) {
     PointDetectorStatistics statistics;
     const auto failure = [&](PointDetectorFailure reason) {
         return std::unexpected(PointDetectorError{reason, statistics});
@@ -2012,21 +2013,48 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                 // contributes only to that beam's own final RGB error.
                 const auto prove_beams = [&]() -> std::optional<TerminalCertificate> {
                     TerminalCertificate proof;
+                    const auto admissible = [&](const Rgb& bound) {
+                        return std::ranges::all_of(bound, [&](double value) {
+                            return std::isfinite(value) && value >= 0.0 &&
+                                   value <= policy.absolute_rgb_error;
+                        });
+                    };
+                    const auto record = [&](std::size_t beam, const Rgb& bound) {
+                        if (bound == Rgb{}) return;
+                        if (proof.beam_omission.empty())
+                            proof.beam_omission.resize(footprints.size());
+                        proof.beam_omission[beam] = bound;
+                    };
+                    std::vector<PointDetectorBoundBeam> active;
+                    active.reserve(footprints.size());
                     for (std::size_t beam = 0; beam < footprints.size(); ++beam) {
                         if (cancelled && cancelled()) return {};
                         const auto original = EncloseDetectorRoot(footprints[beam], *film);
                         if (!original) return {};
-                        const auto bound = grouped_cell_bound(footprints[beam],
-                                                              std::span(&*original, 1), remaining);
-                        if (!bound || !std::ranges::all_of(*bound, [&](double value) {
-                                return std::isfinite(value) && value >= 0.0 &&
-                                       value <= policy.absolute_rgb_error;
-                            }))
-                            return {};
-                        if (*bound == Rgb{}) continue;
-                        if (proof.beam_omission.empty())
-                            proof.beam_omission.resize(footprints.size());
-                        proof.beam_omission[beam] = *bound;
+                        using finite_tail::Range;
+                        const auto radius_squared =
+                            finite_tail::Square(Range(original->lower[0], original->upper[0])) +
+                            finite_tail::Square(Range(original->lower[1], original->upper[1]));
+                        if (shared_cell_bound && radius_squared.Finite() &&
+                            radius_squared.lo > 16.0)
+                            continue;
+                        active.push_back({footprints[beam], *original, beam});
+                    }
+                    if (shared_cell_bound && active.size() >= 2) {
+                        const auto bounds = shared_cell_bound(*film, active, remaining);
+                        if (bounds && bounds->size() == active.size() &&
+                            std::ranges::all_of(*bounds, admissible)) {
+                            for (std::size_t i = 0; i < active.size(); ++i)
+                                record(active[i].index, (*bounds)[i]);
+                            return proof;
+                        }
+                    }
+                    for (const auto& beam : active) {
+                        if (cancelled && cancelled()) return {};
+                        const auto bound = grouped_cell_bound(
+                            beam.footprint.get(), std::span(&beam.standard, 1), remaining);
+                        if (!bound || !admissible(*bound)) return {};
+                        record(beam.index, *bound);
                     }
                     return proof;
                 };
@@ -2323,7 +2351,8 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
     const PointDetectorProbeBatchSampler& sample_batch, const PointDetectorDarkCell& dark_cell,
     const PointDetectorCellBound& cell_bound,
     const PointDetectorGroupedCellBound& grouped_cell_bound,
-    const PointDetectorCandidateQuery& candidate_query) {
+    const PointDetectorCandidateQuery& candidate_query,
+    const PointDetectorSharedCellBound& shared_cell_bound) {
     PointDetectorStatistics statistics;
     const auto failure = [&](PointDetectorFailure reason) {
         return std::unexpected(PointDetectorError{reason, statistics});
@@ -2398,7 +2427,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                     partitioned
                         ? std::span<PointDetectorStatistics>(sector_work).first(subset.size())
                         : std::span<PointDetectorStatistics>{},
-                    grouped_cell_bound);
+                    grouped_cell_bound, shared_cell_bound);
                 const auto& work = batch ? batch->statistics : batch.error().statistics;
                 account(work);
                 if (!partitioned)

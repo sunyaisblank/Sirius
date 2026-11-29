@@ -43,4 +43,13 @@ class KerrDetectorCatalogue;
     std::span<const PointDetectorCell> cells, const std::function<bool()>& cancelled,
     std::size_t& remaining);
 
+// Bound one common film cell and apply each original beam's own Gaussian
+// normalization and standard-to-film determinant to the common result.
+[[nodiscard]] std::optional<std::vector<std::array<double, 3>>> BoundKerrSharedDetectorCell(
+    const KerrDetectorCatalogue& catalogue, double brightness, core::LensType lens,
+    const core::CameraConfig& camera, const backend::DetectorLaunchFrame& launch,
+    const DetectorCoordinate& film_origin, const PointDetectorCell& film,
+    std::span<const PointDetectorBoundBeam> beams, const std::function<bool()>& cancelled,
+    std::size_t& remaining);
+
 }  // namespace sirius::render
