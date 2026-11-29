@@ -115,6 +115,41 @@ class RenderWorkflowTest(unittest.TestCase):
         self.assertEqual(manifest["status"], "interrupted")
         self.assertFalse(Path(document["cases"][0]["output"]).exists())
 
+    @unittest.skipUnless(os.name == "posix", "POSIX diagnostic pipe")
+    def test_provisioning_retains_bounded_diagnostics_after_reader_disconnects(self):
+        cmake = self.root / "cmake"
+        cmake.write_text(
+            "#!/usr/bin/env python3\nimport sys\n"
+            "sys.stdout.buffer.write(b'first message\\n' + b'x' * 8192)\n"
+            "sys.stdout.buffer.flush()\n"
+            "sys.stderr.buffer.write(b'\\nmissing physical-radeon-780m authority\\n')\n"
+            "raise SystemExit(27)\n", encoding="utf-8")
+        cmake.chmod(0o700)
+        output = self.root / "provisioned"
+        command = [sys.executable, str(ROOT / "scripts/provision-release.py"),
+                   "--preset", "linux-ci", "--attestations", str(self.root),
+                   "--output", str(output), "--json"]
+        env = dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ["PATH"])
+        read_end, write_end = os.pipe()
+        os.close(read_end)
+        with os.fdopen(write_end, "wb") as disconnected:
+            process = subprocess.run(command, env=env, stdout=subprocess.PIPE,
+                                     stderr=disconnected, text=True, timeout=10, check=False)
+        self.assertEqual(process.returncode, 1)
+        journal = (output / "events.jsonl").read_text()
+        self.assertEqual(journal, process.stdout)
+        events = [json.loads(line) for line in journal.splitlines()]
+        step = events[-2]
+        self.assertEqual((step["phase"], step["exit_code"]), ("configure", 27))
+        terminal = events[-1]
+        self.assertEqual((terminal["phase"], terminal["status"], terminal["exit_code"]),
+                         ("configure", "failed", 1))
+        diagnostics = terminal["diagnostic_tail"]
+        self.assertEqual(len(diagnostics.encode("utf-8")), provision.DIAGNOSTIC_TAIL_BYTES)
+        self.assertTrue(diagnostics.endswith("missing physical-radeon-780m authority\n"))
+        self.assertNotIn("first message", diagnostics)
+        self.assertFalse((output / ".staging").exists())
+
     @unittest.skipUnless(os.name == "posix", "POSIX service termination")
     def test_sigterm_stops_render_before_removing_partial_output(self):
         ready, stopped = self.root / "renderer-ready", self.root / "renderer-stopped"

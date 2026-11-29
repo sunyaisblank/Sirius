@@ -24,6 +24,7 @@ from operator_process import operator_interrupts, run_command
 
 
 ROOT = Path(__file__).resolve().parents[1]
+DIAGNOSTIC_TAIL_BYTES = 4096
 
 
 def failure_detail(error: BaseException) -> str:
@@ -171,6 +172,12 @@ def provision(preset: str, attestations: Path, output: Path,
         return json.dumps(row, ensure_ascii=True)
 
     stream_events = json_logs
+    diagnostic_stream = sys.stderr if json_logs else sys.stdout
+    diagnostic_tail = bytearray()
+
+    def discard_pending_output(stream) -> None:
+        with suppress(OSError, ValueError), open(os.devnull, "w") as sink:
+            os.dup2(sink.fileno(), stream.fileno())
 
     def forward(line: str) -> None:
         nonlocal stream_events
@@ -181,9 +188,23 @@ def provision(preset: str, attestations: Path, output: Path,
         except BrokenPipeError:
             # The on-disk journal remains authoritative after a reader exits.
             stream_events = False
-            # Discard any bytes Python would otherwise flush at shutdown.
-            with suppress(OSError, ValueError), open(os.devnull, "w") as sink:
-                os.dup2(sink.fileno(), sys.stdout.fileno())
+            discard_pending_output(sys.stdout)
+
+    def forward_diagnostics(data: bytes) -> None:
+        nonlocal diagnostic_stream
+        diagnostic_tail.extend(data)
+        del diagnostic_tail[:-DIAGNOSTIC_TAIL_BYTES]
+        if diagnostic_stream is None:
+            return
+        try:
+            if hasattr(diagnostic_stream, "buffer"):
+                diagnostic_stream.buffer.write(data)
+            else:
+                diagnostic_stream.write(data.decode("utf-8", errors="replace"))
+            diagnostic_stream.flush()
+        except (OSError, ValueError):
+            discard_pending_output(diagnostic_stream)
+            diagnostic_stream = None
 
     try:
         output.mkdir(parents=True, exist_ok=False)
@@ -210,6 +231,7 @@ def provision(preset: str, attestations: Path, output: Path,
         def step(name: str) -> Iterator[None]:
             nonlocal phase
             phase = name
+            diagnostic_tail.clear()
             start = time.monotonic_ns()
             record("step.started", phase=name)
             if not json_logs:
@@ -228,8 +250,9 @@ def provision(preset: str, attestations: Path, output: Path,
 
         def run(command: list[str], *, cwd: Path = ROOT,
                 capture: bool = False) -> subprocess.CompletedProcess[bytes]:
-            stdout = subprocess.PIPE if capture else sys.stderr if json_logs else None
-            return run_command(command, cwd=cwd, stdout=stdout)
+            if capture:
+                return run_command(command, cwd=cwd, stdout=subprocess.PIPE)
+            return run_command(command, cwd=cwd, output_callback=forward_diagnostics)
 
         record("provision.started")
         owns_staging = False
@@ -303,9 +326,11 @@ def provision(preset: str, attestations: Path, output: Path,
             if owns_staging:
                 shutil.rmtree(staging, ignore_errors=True)
             stopped = isinstance(error, KeyboardInterrupt)
+            diagnostics = ({"diagnostic_tail": diagnostic_tail.decode("utf-8", errors="replace")}
+                           if diagnostic_tail else {})
             record("provision.finished", status="interrupted" if stopped else "failed",
                    phase=phase, detail=failure_detail(error),
-                   exit_code=getattr(error, "returncode", 130) if stopped else 1)
+                   exit_code=getattr(error, "returncode", 130) if stopped else 1, **diagnostics)
             raise
 
 

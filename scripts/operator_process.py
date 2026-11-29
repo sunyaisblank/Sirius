@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import contextmanager
 import os
 from pathlib import Path
@@ -30,21 +31,36 @@ def stop_process_group(child: subprocess.Popen) -> None:
     child.wait()
 
 
-def run_command(command: list[str], *, cwd: Path, stdout, stderr=None, check: bool = True,
-                env: dict[str, str] | None = None) -> subprocess.CompletedProcess[bytes]:
-    if os.name != "posix":
+def run_command(command: list[str], *, cwd: Path, stdout=None, stderr=None, check: bool = True,
+                env: dict[str, str] | None = None,
+                output_callback: Callable[[bytes], None] | None = None
+                ) -> subprocess.CompletedProcess[bytes]:
+    if os.name != "posix" and output_callback is None:
         return subprocess.run(command, cwd=cwd, env=env, stdout=stdout, stderr=stderr,
                               check=check)
+    if output_callback is not None:
+        stdout, stderr = subprocess.PIPE, subprocess.STDOUT
     # An operator interruption retires the command and its workers before
     # the caller removes their staged files.
     with subprocess.Popen(command, cwd=cwd, env=env, stdout=stdout, stderr=stderr,
-                          start_new_session=True) as child:
+                          start_new_session=os.name == "posix") as child:
         try:
-            output, _ = child.communicate()
-        except KeyboardInterrupt:
-            stop_process_group(child)
+            if output_callback is None:
+                output, errors = child.communicate()
+            else:
+                output, errors = None, None
+                assert child.stdout is not None
+                while data := child.stdout.read1(4096):
+                    output_callback(data)
+                child.wait()
+        except (KeyboardInterrupt, OSError, ValueError):
+            if os.name == "posix":
+                stop_process_group(child)
+            else:
+                child.kill()
+                child.wait()
             raise
-        result = subprocess.CompletedProcess(command, child.returncode, stdout=output)
+        result = subprocess.CompletedProcess(command, child.returncode, stdout=output, stderr=errors)
         if check:
             result.check_returncode()
         return result
