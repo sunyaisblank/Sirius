@@ -1475,6 +1475,95 @@ TEST(PointSourceDetector, FoldKeepsBothImagesOfTheSameCatalogueEntry) {
                                 2 * kScale * kScale * root / std::pow(1 + x * x + y * y, 1.5));
     for (int channel = 0; channel < 3; ++channel)
         EXPECT_NEAR(result->rgb[channel], 2 * image[channel], 2e-6 * image[channel]);
+
+    // Both images lie in the same shared terminal tile. The catalogue cover
+    // isolates them only after splitting that tile into disjoint proof boxes.
+    constexpr DetectorCoordinate offset{2.7, 2.2};
+    constexpr double sigma = .73;
+    std::array<PointDetectorFootprint, 16> footprints;
+    for (unsigned i = 0; i < footprints.size(); ++i)
+        footprints[i] = {{double(i % 4), double(i / 4)}, {{{sigma, 0}, {0, sigma}}}};
+    const std::array<DetectorCoordinate, 2> positions{
+        DetectorCoordinate{offset[0] - root, offset[1] + y / kScale},
+        DetectorCoordinate{offset[0] + root, offset[1] + y / kScale},
+    };
+    const PointDetectorSampler shared_sample =
+        [&](DetectorCoordinate film) -> std::expected<PointDetectorProbe, PointDetectorFailure> {
+        if (std::ranges::none_of(positions, [&](const auto& position) {
+                return std::hypot(film[0] - position[0], film[1] - position[1]) < 1e-5;
+            }))
+            return std::unexpected(PointDetectorFailure::TraceFailed);
+        const double u = film[0] - offset[0];
+        return Gnomonic(kScale * (u * u - .4), kScale * (film[1] - offset[1]), 2 * kScale * u,
+                        kScale);
+    };
+    policy.minimum_depth = policy.maximum_depth = 2;
+    policy.maximum_probes = kPointDetectorProbeBatchSize;
+    const PointDetectorGroupedCellBound no_omission =
+        [](const PointDetectorFootprint&, std::span<const PointDetectorCell>,
+           std::size_t&) -> std::optional<std::array<double, 3>> { return {}; };
+    bool combined_query = false;
+    bool overlapping_certificate = false;
+    std::size_t visits = 0;
+    const PointDetectorCandidateQuery query =
+        [&](const PointDetectorCell& cell, std::size_t& remaining, PointDetectorQueryMode mode,
+            std::span<const std::uint32_t>) -> std::optional<PointDetectorCandidates> {
+        PointDetectorCandidates candidates;
+        std::array<PointDetectorCell, kPointDetectorRegularImageCapacity> roots{};
+        unsigned found = 0;
+        for (const auto& p : positions) {
+            if (cell.lower[0] > p[0] || cell.upper[0] < p[0] || cell.lower[1] > p[1] ||
+                cell.upper[1] < p[1])
+                continue;
+            roots[found++] = {{p[0] - 1e-10, p[1] - 1e-10}, {p[0] + 1e-10, p[1] + 1e-10}};
+        }
+        if (found) {
+            if (remaining == 0) return {};
+            --remaining;
+            ++visits;
+            candidates.count = 1;
+        }
+        if (mode == PointDetectorQueryMode::Terminal) {
+            combined_query |= found == positions.size();
+            if (found == 1) candidates.regular_roots = roots;
+            if (overlapping_certificate && found == positions.size()) {
+                candidates.count = found;
+                roots[1] = roots[0];
+                candidates.regular_roots = roots;
+            }
+        }
+        return candidates;
+    };
+    const auto shared = EvaluatePointDetectorGroup(catalogue, 1, footprints, shared_sample, {},
+                                                   policy, {}, {}, {}, no_omission, query);
+    ASSERT_TRUE(shared) << static_cast<int>(shared.error().reason);
+    EXPECT_TRUE(combined_query);
+    EXPECT_EQ(shared->statistics.candidate_visits, visits);
+    EXPECT_LE(shared->statistics.probes, 2 * positions.size());
+    ASSERT_EQ(shared->samples.size(), footprints.size());
+    const double determinant =
+        sigma * sigma * 2 * kScale * kScale * root / std::pow(1 + x * x + y * y, 1.5);
+    for (unsigned i = 0; i < footprints.size(); ++i) {
+        const auto& centre = footprints[i].centre;
+        std::array<double, 3> expected{};
+        for (const auto& position : positions) {
+            const DetectorCoordinate z{(position[0] - centre[0]) / sigma,
+                                       (position[1] - centre[1]) / sigma};
+            const auto contribution = Expected(star, z, determinant);
+            for (unsigned channel = 0; channel < expected.size(); ++channel)
+                expected[channel] += contribution[channel];
+        }
+        for (unsigned channel = 0; channel < expected.size(); ++channel)
+            EXPECT_NEAR(shared->samples[i].rgb[channel], expected[channel],
+                        2e-6 * expected[channel]);
+    }
+    overlapping_certificate = true;
+    visits = 0;
+    const auto ambiguous = EvaluatePointDetectorGroup(catalogue, 1, footprints, shared_sample, {},
+                                                      policy, {}, {}, {}, no_omission, query);
+    ASSERT_FALSE(ambiguous);
+    EXPECT_EQ(ambiguous.error().reason, PointDetectorFailure::TraceFailed);
+    EXPECT_EQ(ambiguous.error().statistics.candidate_visits, visits);
 }
 
 TEST(PointSourceDetector, FoldOwnershipSurvivesRotationTranslationAndTighterRefinement) {

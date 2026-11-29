@@ -1279,7 +1279,28 @@ class Detector {
                          .Finite())
                     return false;
             if (FilmDisjoint({cell.lower, cell.upper}, certificate.root)) continue;
-            if (!AccumulateCertified(cell, certificate, estimate)) return false;
+            auto owner = cell;
+            for (const auto& other : certificates.Values()) {
+                if (&other == &certificate || other.source != certificate.source) continue;
+                // The root cache is keyed by source and region. Separate
+                // different images of the same source before reusing a root.
+                bool separated = false;
+                for (unsigned axis = 0; axis < 2 && !separated; ++axis) {
+                    if (certificate.root.upper[axis] < other.root.lower[axis]) {
+                        owner.upper[axis] = std::min(
+                            owner.upper[axis],
+                            std::midpoint(certificate.root.upper[axis], other.root.lower[axis]));
+                        separated = true;
+                    } else if (other.root.upper[axis] < certificate.root.lower[axis]) {
+                        owner.lower[axis] = std::max(
+                            owner.lower[axis],
+                            std::midpoint(other.root.upper[axis], certificate.root.lower[axis]));
+                        separated = true;
+                    }
+                }
+                if (!separated) return false;
+            }
+            if (!AccumulateCertified(owner, certificate, estimate)) return false;
             contained.images[contained.count++] = certificate;
         }
         estimate.certified_dark = contained.count == 0;
@@ -2097,13 +2118,13 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                     if (sources->count > complete.images.size() - complete.count) return false;
                     for (std::size_t i = 0; i < sources->count; ++i) {
                         const auto source = sources->indices[i];
-                        if (std::ranges::any_of(complete.Values(), [&](const auto& image) {
-                                return image.source == source;
-                            }))
-                            return false;
                         const auto root =
                             EncloseDetectorRoot(discovery_chart, (*sources->regular_roots)[i]);
                         if (!root) return false;
+                        if (std::ranges::any_of(complete.Values(), [&](const auto& image) {
+                                return image.source == source && !FilmDisjoint(image.root, *root);
+                            }))
+                            return false;
                         complete.images[complete.count++] = {source, *root};
                     }
                     return true;
