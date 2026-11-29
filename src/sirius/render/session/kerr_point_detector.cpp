@@ -625,7 +625,8 @@ std::optional<Range> BoundAzimuthImages(double mass, double spin, Range centre, 
                                         const PolarIntegralTable& polar, FiniteCandidate candidate,
                                         const std::function<bool()>& cancelled,
                                         std::size_t& remaining,
-                                        const NearCriticalPhases* shared_phases = nullptr) {
+                                        const NearCriticalPhases* shared_phases = nullptr,
+                                        AzimuthDerivativeCache* derivative_cache = nullptr) {
     if (cancelled && cancelled()) return {};
     const auto& star = *candidate.source;
     std::optional<RefinedCandidate> refined;
@@ -649,10 +650,10 @@ std::optional<Range> BoundAzimuthImages(double mass, double spin, Range centre, 
     if (!whole_latitude) --remaining;
     const auto derivative =
         whole_latitude
-            ? DifferentiateFiniteAzimuth(mass, spin, centre,
-                                         Range(separation.lo, std::min(separation.hi, scale.hi)),
-                                         refined->log_scale, chart, candidate.winding,
-                                         candidate.approaching_equator, star.latitude)
+            ? DifferentiateFiniteAzimuth(
+                  mass, spin, centre, Range(separation.lo, std::min(separation.hi, scale.hi)),
+                  refined->log_scale, chart, candidate.winding, candidate.approaching_equator,
+                  star.latitude, derivative_cache)
             : ExtendLatitudeBranch(mass, spin, centre, scale, chart, candidate);
     if (!whole_latitude && !derivative) return {};
     if (derivative) {
@@ -671,7 +672,7 @@ std::optional<Range> BoundAzimuthImages(double mass, double spin, Range centre, 
         if (remaining == 0) return {};
         --remaining;
         return BoundAzimuthImages(mass, spin, centre, scale, chart, screen, polar, candidate,
-                                  cancelled, remaining);
+                                  cancelled, remaining, nullptr, derivative_cache);
     }
 
     // An inconclusive derivative need not imply a caustic image. Retest
@@ -683,8 +684,9 @@ std::optional<Range> BoundAzimuthImages(double mass, double spin, Range centre, 
     for (Range half : {Range(centre.lo, middle), Range(middle, centre.hi)}) {
         if (remaining == 0) return {};
         --remaining;
-        const auto bound = BoundAzimuthImages(mass, spin, half, scale, chart, screen, polar,
-                                              candidate, cancelled, remaining);
+        const auto bound =
+            BoundAzimuthImages(mass, spin, half, scale, chart, screen, polar, candidate, cancelled,
+                               remaining, nullptr, derivative_cache);
         if (!bound) return {};
         total = total + *bound;
     }
@@ -2154,10 +2156,11 @@ std::optional<std::array<double, 3>> BoundKerrDetectorCellsInPotential(
                              full_colour / determinant, grouped_error);
     if (!screen) return {};
     upper_bound = upper_bound + screen->grouped_rgb;
+    AzimuthDerivativeCache derivative_cache(mass, spin, *whole);
     for (const auto& candidate : screen->candidates) {
-        const auto density =
-            BoundAzimuthImages(mass, spin, radius, scale, *whole, *screen, *polar, candidate,
-                               cancelled, remaining, phases ? &*phases : nullptr);
+        const auto density = BoundAzimuthImages(mass, spin, radius, scale, *whole, *screen, *polar,
+                                                candidate, cancelled, remaining,
+                                                phases ? &*phases : nullptr, &derivative_cache);
         if (!density) return {};
         if (density->hi == 0.0) continue;
         const Range shifted_temperature =

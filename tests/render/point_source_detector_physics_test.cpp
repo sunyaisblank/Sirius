@@ -134,6 +134,33 @@ TEST(PointSourceDetector, HighWindingKerrLongitudeSlopeStaysNegative) {
     ASSERT_TRUE(branch);
     EXPECT_GT(branch->conditioned_radial_slope.lo, 0.0);
 
+    // The tiny separation is shared, while different windings, radii and
+    // source latitudes must still use their own derivative enclosures.
+    detector::AzimuthDerivativeCache cache(1.0, .9, northbound);
+    for (const unsigned winding : {800U, 802U}) {
+        const Range log_depth(-1.5 * winding - 1.0, -1.5 * winding);
+        for (const auto radius : {branch_radius, turning_radius}) {
+            for (const auto latitude : {branch_latitude, Range(.71)}) {
+                for (const bool approach : {false, true}) {
+                    const auto expected = detector::DifferentiateFiniteAzimuth(
+                        1.0, .9, radius, deep, log_depth, northbound, winding, approach, latitude);
+                    const auto reused = detector::DifferentiateFiniteAzimuth(
+                        1.0, .9, radius, deep, log_depth, northbound, winding, approach, latitude,
+                        &cache);
+                    ASSERT_TRUE(expected);
+                    ASSERT_TRUE(reused);
+                    for (const auto field :
+                         {&detector::AzimuthDerivative::conditioned_radial_slope,
+                          &detector::AzimuthDerivative::latitude_log_slope_magnitude,
+                          &detector::AzimuthDerivative::mu_speed}) {
+                        EXPECT_EQ(((*expected).*field).lo, ((*reused).*field).lo);
+                        EXPECT_EQ(((*expected).*field).hi, ((*reused).*field).hi);
+                    }
+                }
+            }
+        }
+    }
+
     // At the 63562 polar contact the latitude speed vanishes, but the
     // absolute sky Jacobian can be bounded using the angle chart.
     const Range contact_radius(0.28663957045020111, 0.28663957065020113);
