@@ -40,6 +40,9 @@ struct WindingTail {
 };
 
 inline constexpr unsigned kOrdinaryWindingScreenLimit = 1024;
+inline constexpr auto kMaximumWindingTailCutoff = unsigned(std::numeric_limits<int>::max() / 7);
+
+inline constexpr int WindingTailExponent(unsigned cutoff) { return -((7 * int(cutoff)) / 2); }
 
 inline Range IntegerPower(Range factor, unsigned exponent) {
     Range result(1.0);
@@ -56,7 +59,7 @@ inline std::optional<WindingTail> EncloseWindingTail(
     double catalogue_clearance, Range film_determinant, const RegularizedRadialPhase& radial,
     const LatitudeRootProof& latitude, unsigned first_requested, unsigned winding_limit) {
     // The geometric tail stores -floor(7*m/2) as an int.
-    winding_limit = std::min(winding_limit, unsigned(std::numeric_limits<int>::max() / 7));
+    winding_limit = std::min(winding_limit, kMaximumWindingTailCutoff);
     unsigned first = std::max(8U, first_requested);
     if (first > winding_limit) return {};
     const FilmJet u(centre, {Range(1.0), Range(0.0)}), s(scale, {Range(0.0), Range(1.0)});
@@ -222,7 +225,7 @@ inline std::optional<WindingTail> EncloseWindingTail(
                        wraps.hi,
                        film_gain.hi,
                        prefactor.hi,
-                       -((7 * int(first)) / 2)};
+                       WindingTailExponent(first)};
 }
 
 }  // namespace sirius::core::relativity::finite_tail_detail

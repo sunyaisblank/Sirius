@@ -2030,9 +2030,11 @@ std::optional<std::array<double, 3>> BoundKerrDetectorCells(
         *colour * PlanckFraction(camera_frequency * Range(angular->MaximumTemperature()));
 
     constexpr std::size_t additional_winding_limit =
-        std::numeric_limits<unsigned>::max() - kOrdinaryWindingScreenLimit;
+        kMaximumWindingTailCutoff - kOrdinaryWindingScreenLimit;
     const unsigned winding_limit =
         kOrdinaryWindingScreenLimit + unsigned(std::min(remaining, additional_winding_limit));
+    constexpr double absolute_error = PointDetectorPolicy{}.absolute_rgb_error;
+    constexpr double grouped_error = absolute_error * .01;
     std::array<unsigned, 3> cutoffs{};
     for (std::size_t i = 0; i < reachable->bands.size(); ++i) {
         const auto& band = reachable->bands[i];
@@ -2047,20 +2049,31 @@ std::optional<std::array<double, 3>> BoundKerrDetectorCells(
         if (!tail) return {};
         const double factor =
             (full_colour * band.weighted_temperature * Range(tail->tail_prefactor)).hi;
-        const double bound = std::nextafter(std::scalbn(factor, tail->tail_exponent), kInfinity);
+        const auto suffix = [factor](int exponent) {
+            return std::nextafter(std::scalbn(factor, exponent), kInfinity);
+        };
+        double bound = suffix(tail->tail_exponent);
         if (!std::isfinite(bound)) return {};
+        unsigned cutoff = tail->first_winding;
+        if (bound > absolute_error) {
+            // The admissible slope remains valid for later windings, and
+            // the prefactor's (1/first + wraps) only decreases. Use the
+            // same prefactor and screen the added finite prefix below.
+            while (bound > grouped_error && cutoff < winding_limit)
+                bound = suffix(WindingTailExponent(++cutoff));
+        }
         upper_bound = upper_bound + Range(0.0, bound);
-        cutoffs[i] = tail->first_winding;
+        cutoffs[i] = cutoff;
     }
 
     const auto polar = MakePolarIntegralTable(*shape);
     if (!polar) return {};
     const auto phases = PrepareNearCriticalPhases(mass, spin, radius, scale, *whole);
-    const auto screen = ScreenFiniteWindings(
-        mass, spin, radius, scale, *whole, *polar, *phase, reachable->rows, cutoffs, remaining,
-        cancelled, phases ? &*phases : nullptr,
-        finite_cutoff ? std::optional(finite_scale) : std::nullopt, full_colour / determinant,
-        PointDetectorPolicy{}.absolute_rgb_error * .01);
+    const auto screen =
+        ScreenFiniteWindings(mass, spin, radius, scale, *whole, *polar, *phase, reachable->rows,
+                             cutoffs, remaining, cancelled, phases ? &*phases : nullptr,
+                             finite_cutoff ? std::optional(finite_scale) : std::nullopt,
+                             full_colour / determinant, grouped_error);
     if (!screen) return {};
     upper_bound = upper_bound + screen->grouped_rgb;
     for (const auto& candidate : screen->candidates) {
