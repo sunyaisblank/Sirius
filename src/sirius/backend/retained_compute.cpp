@@ -192,10 +192,15 @@ base::Expected<std::unique_ptr<RetainedCompute>> RetainedCompute::Create(Compute
                           ? std::span(kEndpointFmaShader)
                           : shader(kEndpointShader, kEndpointFp64Shader, kEndpointPortableShader,
                                    kEndpointPortableFp64Shader));
-    // Give Dozen one shared projection and interpreter body for both routes.
-    // The normal device admission continues to require native FP32 controls.
-    if (!portable && !fp64_products && device.Info().driver_id == VK_DRIVER_ID_MESA_DOZEN)
-        endpoint = kEndpointDozenShader;
+    // Dozen and the measured Windows Radeon 780M can share the native
+    // projection and interpreter body. The Radeon reports device 0x1900.
+    const auto& info = device.Info();
+    bool shared_endpoint = info.driver_id == VK_DRIVER_ID_MESA_DOZEN;
+#ifdef _WIN32
+    shared_endpoint = shared_endpoint || (info.driver_id == VK_DRIVER_ID_AMD_PROPRIETARY &&
+                                          info.vendor_id == 0x1002 && info.device_id == 0x1900);
+#endif
+    if (!portable && !fp64_products && shared_endpoint) endpoint = kEndpointDozenShader;
     status = create(result->endpoint_, KernelStage::kEndpoint, endpoint);
     if (!status) return std::unexpected(status.error());
     status = create(
