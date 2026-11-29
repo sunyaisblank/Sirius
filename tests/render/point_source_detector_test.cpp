@@ -913,6 +913,17 @@ TEST(PointSourceDetector, AdjacentFourByFourBeamsShareOneImageDiscovery) {
                                        {}, {}, inconclusive, finer_query);
         ASSERT_TRUE(terminal) << static_cast<int>(terminal.error().reason);
         ASSERT_EQ(terminal->samples.size(), footprints.size());
+        // The unpartitioned batch has a complete catalogue certificate
+        // and traced roots even though it has no terminal-proof callback.
+        PointDetectorPolicy batch_policy;
+        batch_policy.maximum_depth = 1;
+        batch_policy.maximum_cells = 2;
+        const auto batch = EvaluatePointDetectorBatch(catalogue, 1, footprints, sample, {},
+                                                      batch_policy, {}, {}, query);
+        ASSERT_TRUE(batch) << static_cast<int>(batch.error().reason);
+        ASSERT_EQ(batch->samples.size(), footprints.size());
+        EXPECT_EQ(batch->statistics.cells, 2U);
+        EXPECT_EQ(batch->statistics.probes, 2 * count);
         for (std::size_t i = 0; i < footprints.size(); ++i) {
             const auto& centre = footprints[i].centre;
             std::array<double, 3> expected{};
@@ -928,6 +939,8 @@ TEST(PointSourceDetector, AdjacentFourByFourBeamsShareOneImageDiscovery) {
                 EXPECT_NEAR(result->samples[i].rgb[channel], expected[channel],
                             2e-6 * expected[channel]);
                 EXPECT_NEAR(terminal->samples[i].rgb[channel], expected[channel],
+                            2e-6 * expected[channel]);
+                EXPECT_NEAR(batch->samples[i].rgb[channel], expected[channel],
                             2e-6 * expected[channel]);
             }
         }

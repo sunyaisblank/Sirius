@@ -1727,7 +1727,7 @@ class Detector {
     bool AcceptCertifiedCell(const Cell& cell, const Estimate& estimate) const {
         // A complete image list with verified physical response and error
         // can close its region at the required sampling depth.
-        return terminal_proof_ && estimate.certificates && cell.depth >= policy_.minimum_depth &&
+        return estimate.certificates && cell.depth >= policy_.minimum_depth &&
                WithinCellAllowance(cell, estimate);
     }
     template <class Bound>
