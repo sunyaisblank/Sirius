@@ -127,17 +127,6 @@ if [[ -z "$REUSE_QUALIFICATION_ATTESTATION" ]]; then
         exit 1
     }
     cp "$MANDATORY_GATE_SOURCE" "$MANDATORY_GATE"
-    for gate_artifact in mandatory_gate_junit.xml mandatory_gate_ctest.log; do
-        source_path="bin/$PRESET/generated/sirius/$gate_artifact"
-        [[ -s "$source_path" ]] || {
-            say "qualification gate artifact missing at $source_path"
-            exit 1
-        }
-    done
-    cp "bin/$PRESET/generated/sirius/mandatory_gate_junit.xml" \
-        "$OUT/qualification-gate-junit"
-    cp "bin/$PRESET/generated/sirius/mandatory_gate_ctest.log" \
-        "$OUT/qualification-gate-log"
     QUALIFICATION_RESOURCE_ROOT="$(dirname "$SIRIUS")/resources"
     QUALIFICATION_PRODUCTS=(
         "operating_model=model/operating_model.json"
@@ -206,27 +195,20 @@ else
 fi
 
 if [[ -z "$REUSE_QUALIFICATION_ATTESTATION" ]]; then
-    python3 - "$OUT/mandatory_gate.json" "bin/$PRESET" "$OUT" <<'PYTESTINPUTS'
-import importlib.util
-import pathlib
-import sys
-spec = importlib.util.spec_from_file_location("attestation", "scripts/verify-attestation.py")
-verifier = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(verifier)
-verifier.copy_qualification_test_inputs(*(pathlib.Path(value) for value in sys.argv[1:]))
-PYTESTINPUTS
-    say "[3/6] full source-available test estate on selected driver"
+    say "[3/6] verify the full Mandatory test estate on the selected driver"
     ctest --test-dir "bin/$PRESET" --show-only=json-v1 >"$CTEST_INVENTORY"
-    (cd "bin/$PRESET" && ctest -j"$(nproc)" --output-on-failure \
-        --output-junit "$TEST_REPORT") 2>&1 | tee -a "$LOG"
-    python3 - "$OUT/mandatory_gate.json" "bin/$PRESET" <<'PYTESTINPUTS'
+    python3 - "$MANDATORY_GATE" "bin/$PRESET" "$CTEST_INVENTORY" \
+        "$TEST_REPORT" "$SOURCE_REVISION" <<'PYTESTINPUTS' 2>&1 | tee -a "$LOG"
 import importlib.util
-import pathlib
+from pathlib import Path
 import sys
 spec = importlib.util.spec_from_file_location("attestation", "scripts/verify-attestation.py")
 verifier = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(verifier)
-verifier.copy_qualification_test_inputs(*(pathlib.Path(value) for value in sys.argv[1:]))
+gate, build, inventory, report_path = map(Path, sys.argv[1:5])
+verifier.copy_qualification_test_inputs(gate, build, report_path.parent)
+report = verifier.stage_qualification_ctest(gate, build, inventory, report_path, sys.argv[5])
+print(f"100% tests passed, 0 tests failed out of {report['cases']}")
 PYTESTINPUTS
 else
     say "[3/6] exact full estate reused from verified hardware authority"

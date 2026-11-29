@@ -23,8 +23,8 @@ from pathlib import Path
 from attestation_preflight import inspect_candidate_authority, run_preflight
 from attestation_preflight import self_test as preflight_self_test
 from reuse_qualification_evidence import self_test as qualification_reuse_self_test
-from runtime_identity import capture as capture_runtime_identity
 from runtime_identity import self_test as runtime_identity_self_test
+from runtime_identity import validate_record as verify_runtime_identity
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -288,8 +288,9 @@ def write_runtime_attestation(args: argparse.Namespace) -> Path:
             preflight, environment, output,
         )
     # Preserve the original complete Mandatory build after exact-candidate
-    # preflight, with the same selected device as the later runtime estate.
-    run(["cmake", "--build", "--preset", profile.preset], environment=environment, live=True)
+    # preflight. Its receipt requires every registered case to be Mandatory.
+    run(["cmake", "--build", "--preset", profile.preset, "--target", "RunMandatoryTests"],
+        environment=environment, live=True)
     require({"path": str(binary.resolve()), **inspect_candidate_authority(binary, revision)}
             == preflight["candidate"],
             "qualification candidate authority changed after exact-candidate preflight")
@@ -313,12 +314,6 @@ def write_runtime_attestation(args: argparse.Namespace) -> Path:
     qualification_test_inputs = verifier.copy_qualification_test_inputs(
         mandatory_gate_path, ROOT / "bin" / profile.preset, output
     )
-    configured_gate_junit = configured_gate.with_name("mandatory_gate_junit.xml")
-    configured_gate_log = configured_gate.with_name("mandatory_gate_ctest.log")
-    require(configured_gate_junit.is_file() and configured_gate_log.is_file(),
-            "qualification build-gate JUnit or log artifact is missing")
-    shutil.copy2(configured_gate_junit, qualification_gate_junit_path)
-    shutil.copy2(configured_gate_log, qualification_gate_log_path)
 
     initial_inventory = json.loads(
         run([str(binary), "--json", "info", "system"], environment=environment)
@@ -340,11 +335,11 @@ def write_runtime_attestation(args: argparse.Namespace) -> Path:
         "selected device did not remain authoritative in the bound inventory",
     )
     inventory_path.write_text(json.dumps(inventory, indent=2) + "\n", encoding="utf-8")
-    runtime_identity = capture_runtime_identity(
-        ROOT, revision, True, binary, True, "before_native_runtime_estate", inventory,
-        environment=environment, output=runtime_identity_path
-    )
-    runtime_identity_path.write_text(json.dumps(runtime_identity, indent=2) + "\n", encoding="utf-8")
+    configured_identity = configured_gate.with_name("mandatory_runtime_identity_gate.json")
+    shutil.copy2(configured_identity, runtime_identity_path)
+    runtime_identity = json.loads(runtime_identity_path.read_text(encoding="utf-8"))
+    verify_runtime_identity(runtime_identity, revision, artifact_record(qualification_executable_path),
+                            inventory, required=True, clean=True)
 
     readiness = json.loads(
         run(
@@ -361,16 +356,6 @@ def write_runtime_attestation(args: argparse.Namespace) -> Path:
         "native readiness did not bind the selected physical Vulkan device",
     )
 
-    ctest_command = [
-        "ctest",
-        "--test-dir",
-        str(ROOT / "bin" / profile.preset),
-        "--output-on-failure",
-        "--output-junit",
-        str(report_path),
-    ]
-    if profile.platform == "windows":
-        ctest_command[3:3] = ["-C", "Release"]
     inventory_command = [
         "ctest",
         "--test-dir",
@@ -383,13 +368,8 @@ def write_runtime_attestation(args: argparse.Namespace) -> Path:
         run(inventory_command, environment=environment, print_output=False),
         encoding="utf-8",
     )
-    run(ctest_command, environment=environment, live=True)
-    verifier.copy_qualification_test_inputs(
-        mandatory_gate_path, ROOT / "bin" / profile.preset
-    )
-    report = verifier.inspect_junit(report_path)
-    require(report["skipped"] == 0,
-            "native runtime evidence requires a non-skipping test estate")
+    report = verifier.stage_qualification_ctest(mandatory_gate_path, ROOT / "bin" / profile.preset,
+                                                ctest_inventory_path, report_path, revision)
 
     render_environment = dict(environment)
     if provider is not None:

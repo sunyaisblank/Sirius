@@ -1128,7 +1128,8 @@ def native_runtime_preflight_errors(source: str) -> list[str]:
     expected = (
         "run(configure_command, live=True)",
         'run(["cmake", "--build", "--preset", profile.preset, "--target", *NATIVE_COMPILE_TARGETS], live=True)',
-        'run(["cmake", "--build", "--preset", profile.preset], environment=environment, live=True)',
+        'run(["cmake", "--build", "--preset", profile.preset, "--target", "RunMandatoryTests"], '
+        'environment=environment, live=True)',
     )
     direct_calls = [node.value for node in function.body if isinstance(node, ast.Expr)]
     if (len(run_calls) < 3 or any(not same(node, expression) or node not in direct_calls
@@ -1169,6 +1170,11 @@ def native_runtime_preflight_errors(source: str) -> list[str]:
 
     authority = checks('{"path": str(binary.resolve()), **inspect_candidate_authority(binary, revision)} == preflight["candidate"]')
     copies = [node for node in direct_calls if same(node, "shutil.copy2(binary, qualification_executable_path)")]
+    reports = [node for node in assigned("report") if same(node.value,
+        'verifier.stage_qualification_ctest(mandatory_gate_path, ROOT / "bin" / profile.preset, '
+        'ctest_inventory_path, report_path, revision)')]
+    ctest_commands = [node for node in ast.walk(function) if isinstance(node, ast.List)
+                      and node.elts and same(node.elts[0], '"ctest"')]
     final_selection = [node for node in assigned("selected") if same(node.value,
         "select_physical_device(inventory, profile, args.device_pattern)")]
     recordings = [node for node in direct_calls if isinstance(node, ast.Call)
@@ -1177,6 +1183,10 @@ def native_runtime_preflight_errors(source: str) -> list[str]:
     if (len(authority) != 1 or len(copies) != 1 or len(run_calls) < 3
             or not run_calls[2].lineno < authority[0].lineno < copies[0].lineno):
         errors.append("native runtime must recheck the full existing candidate authority after Mandatory before copying it")
+    if (len(reports) != 1 or len(run_calls) < 3 or not run_calls[2].lineno < reports[0].lineno
+            or len(ctest_commands) != 1 or not same(ctest_commands[0],
+                '["ctest", "--test-dir", str(ROOT / "bin" / profile.preset), "--show-only=json-v1"]')):
+        errors.append("native runtime must stage the complete Mandatory estate once and only inventory CTest separately")
     if (len(final_selection) != 1 or len(recordings) != 1 or len(devices) != 2
             or not any(final_selection[0].lineno < node.lineno < recordings[0].lineno
                        for node in devices)):
@@ -1239,6 +1249,10 @@ def verify_native_runtime_preflight_policy(source: str) -> None:
         "unbound post-Mandatory authority": source.replace(
             "inspect_candidate_authority(binary, revision)", "inspect_candidate_authority(binary, None)", 1),
         "missing final device continuity": source.replace(final_device_block, "", 1),
+        "second CTest execution": source.replace(mandatory_block, mandatory_block
+            + '    run(["ctest", "--output-junit", str(report_path)], environment=environment, live=True)\n', 1),
+        "substituted native test gate": source.replace('verifier.stage_qualification_ctest(mandatory_gate_path,',
+            'verifier.stage_qualification_ctest(other_gate_path,', 1),
     }
     for label, invalid in mutations.items():
         if invalid == source or not native_runtime_preflight_errors(invalid):

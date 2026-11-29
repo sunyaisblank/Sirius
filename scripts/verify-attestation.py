@@ -167,6 +167,38 @@ def copy_qualification_test_inputs(gate_path, build_root, output=None):
     return list(copied.values())
 
 
+def stage_qualification_ctest(gate_path, build_root, inventory_path, report_path, revision):
+    """Use the exact Mandatory result for the complete runtime test estate."""
+    verifier = load_build_gate_verifier()
+    gate = verifier.validate_document(json.loads(gate_path.read_text(encoding="utf-8")))
+    require(gate["alignment_mode"] == "qualification"
+            and gate["source"] == {"revision": revision, "clean": True},
+            "runtime estate requires the exact clean qualification gate")
+    ctest = gate["ctest"]
+    names, digest = verifier.inspect_inventory(json.loads(inventory_path.read_text(encoding="utf-8")))
+    require(ctest["inventory_sha256"] == digest and ctest["registered"] == len(names),
+            "current CTest inventory differs from the qualification gate")
+    for artifact in ("junit", "log"):
+        require(ctest[artifact]["root"] == "build",
+                f"qualification gate {artifact} must be anchored to the build root")
+    junit = verifier.resolve_record(ctest["junit"], build_root, build_root)
+    log = verifier.resolve_record(ctest["log"], build_root, build_root)
+    executed, summary = verifier.inspect_junit(junit)
+    require(executed == names and all(ctest[key] == count for key, count in summary.items()),
+            "qualification JUnit differs from the complete registered estate")
+
+    output = report_path.parent
+    gate_junit = output / "qualification-gate-junit"
+    gate_log = output / "qualification-gate-log"
+    require(not any(path.exists() or path.is_symlink() for path in (report_path, gate_junit, gate_log)),
+            "qualification CTest artifacts already exist in the output directory")
+    shutil.copy2(junit, report_path)
+    gate_junit.hardlink_to(report_path)
+    shutil.copy2(log, gate_log)
+    return {"cases": summary["executed"], "failures": summary["failures"],
+            "errors": summary["errors"], "skipped": summary["skipped"]}
+
+
 def text_contains(device, *needles):
     text = " ".join(
         str(device.get(field, ""))
@@ -1562,7 +1594,8 @@ def self_test(render_test_executable=None):
                 "kind": "ctestInfo",
                 "version": {"major": 1, "minor": 0},
                 "tests": [
-                    {"name": name, "properties": []} for name in test_case_names
+                    {"name": name, "properties": [{"name": "LABELS", "value": ["Mandatory"]}]}
+                    for name in test_case_names
                 ],
             }),
             encoding="utf-8",
@@ -1655,6 +1688,44 @@ def self_test(render_test_executable=None):
         write_qualification_gate(
             mandatory_gate, test_report, ctest_inventory_path, qualification_executable
         )
+        single_build = root / "single-estate-build"
+        gate_records = json.loads(mandatory_gate.read_text(encoding="utf-8"))["ctest"]
+        gate_inputs = {}
+        for kind in ("junit", "log"):
+            canonical = single_build / gate_records[kind]["path"]
+            canonical.parent.mkdir(parents=True, exist_ok=True)
+            canonical.hardlink_to(root / f"qualification-gate-{kind}")
+            gate_inputs[kind] = canonical
+        single_output = root / "single-estate"
+        single_output.mkdir()
+        staged_report = single_output / "runtime-tests.xml"
+        report = stage_qualification_ctest(mandatory_gate, single_build,
+                                            ctest_inventory_path, staged_report, source_revision)
+        require(report == inspect_junit(test_report)
+                and staged_report.samefile(single_output / "qualification-gate-junit")
+                and (single_output / "qualification-gate-log").read_bytes()
+                == gate_inputs["log"].read_bytes(),
+                "one-estate producer did not preserve the original sealed test results")
+
+        def reject_staged_estate(inventory, revision):
+            failed_output = single_output / "rejected.xml"
+            try:
+                stage_qualification_ctest(mandatory_gate, single_build, inventory,
+                                          failed_output, revision)
+            except ValueError:
+                require(not failed_output.exists(), "failed estate wrote a runtime report")
+            else:
+                raise ValueError("one-estate producer accepted mismatched gate inputs")
+
+        reject_staged_estate(ctest_inventory_path, "f" * 40)
+        alternate_inventory = single_output / "mismatched-inventory.json"
+        value = json.loads(ctest_inventory_path.read_text(encoding="utf-8"))
+        value["tests"][0]["properties"].append({"name": "TIMEOUT", "value": 1.0})
+        alternate_inventory.write_text(json.dumps(value), encoding="utf-8")
+        reject_staged_estate(alternate_inventory, source_revision)
+        gate_inputs["junit"].unlink()
+        gate_inputs["junit"].write_text("<testsuite/>", encoding="utf-8")
+        reject_staged_estate(ctest_inventory_path, source_revision)
         qualification_claim = {
             "artifact": qualification_executable.name,
             "bytes": qualification_executable.stat().st_size,
