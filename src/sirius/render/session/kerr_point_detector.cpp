@@ -970,10 +970,9 @@ bool ExcludesConditionedSource(core::LensType lens, const core::CameraConfig& ca
                                const backend::DetectorLaunchFrame& launch,
                                const DetectorCoordinate& origin, std::array<PupilAffine, 2>& film,
                                const AffineLaunch& initial, unsigned quarter,
-                               const AngularCatalogue::Entry& entry,
+                               const AngularCatalogue::Direction& direction,
                                const std::function<bool()>& cancelled) {
-    const auto latitude = quarter % 4 < 2 ? entry.latitude : Range{} - entry.latitude;
-    const FilmVector source{latitude, Range{}};
+    const FilmVector source{direction.signed_latitude, Range{}};
     const auto enclose = [&](const AffineLaunch& state) {
         return EncloseAffineFilmMap(metric.M, metric.a, state, cancelled,
                                     FilmMapMode::TightSourceSupport, &source, quarter);
@@ -992,15 +991,15 @@ bool ExcludesConditionedSource(core::LensType lens, const core::CameraConfig& ca
         const auto& time = bound->coordinates[0];
         if (const auto span = time.Bounds(); span.lo > 0.0 || span.hi < 0.0) return true;
         const auto longitude = bound->latitude_conditioned_longitude->Bounds();
-        if (!AzimuthMayMatch(longitude, entry.azimuth)) return true;
+        if (!AzimuthMayMatch(longitude, direction.azimuth)) return true;
         if (i == refinements || (cancelled && cancelled())) return false;
 
         FilmVector local{unit, unit};
         {
             const Range period = Range(2.0) * kPiBounds;
-            const auto wraps = (longitude - entry.azimuth) / period;
+            const auto wraps = (longitude - direction.azimuth) / period;
             if (wraps.Finite() && std::ceil(wraps.lo) == std::floor(wraps.hi)) {
-                const auto lift = entry.azimuth + Range(std::ceil(wraps.lo)) * period;
+                const auto lift = direction.azimuth + Range(std::ceil(wraps.lo)) * period;
                 bound->coordinates[1] = *bound->latitude_conditioned_longitude;
                 const std::array projection{SourceProjection::PerpendicularTo(*bound, 0),
                                             SourceProjection::PerpendicularTo(*bound, 1)};
@@ -1247,14 +1246,13 @@ FilmImageProof ProveConditionedImage(core::LensType lens, const core::CameraConf
                                      const DetectorCoordinate& origin, const AffineLaunch& initial,
                                      const FilmVector& outer,
                                      const std::array<PupilAffine, 2>& film, unsigned quarter,
-                                     const AngularCatalogue::Entry& entry,
+                                     const AngularCatalogue::Direction& direction,
                                      const std::function<bool()>& cancelled) {
     const FilmVector hull{film[0].Bounds(), film[1].Bounds()};
     if (!std::ranges::all_of(hull, &Range::Finite) || hull[0].hi - hull[0].lo > 0x1p-12 ||
         hull[1].hi - hull[1].lo > 0x1p-12 || (cancelled && cancelled()))
         return {};
-    const auto latitude = quarter % 4 < 2 ? entry.latitude : Range{} - entry.latitude;
-    FilmVector target{latitude, entry.azimuth};
+    FilmVector target{direction.signed_latitude, direction.azimuth};
     const auto enclose = [&](const AffineLaunch& state,
                              RadialTurnCoordinate turn_coordinate = RadialTurnCoordinate::Film) {
         return EncloseAffineFilmMap(metric.M, metric.a, state, cancelled,
@@ -1635,9 +1633,11 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidatesOnce(
         std::array<Image, kPointDetectorRegularImageCapacity> images{};
         std::size_t count = 0;
         const auto resolved = [&](unsigned quarter, const AngularCatalogue::Entry& entry) {
+            const AngularCatalogue::Direction direction{
+                quarter % 4 < 2 ? entry.latitude : Range{} - entry.latitude, entry.azimuth};
             std::array film{x, y};
             if (ExcludesConditionedSource(lens, camera, metric, launch, origin, film, *state,
-                                          quarter, entry, cancelled))
+                                          quarter, direction, cancelled))
                 return true;
             const auto known = std::span(images).first(count);
             if (count == images.size() || std::ranges::any_of(known, [&](const Image& image) {
@@ -1645,7 +1645,7 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidatesOnce(
                 }))
                 return false;
             const auto proof = ProveConditionedImage(lens, camera, metric, launch, origin, *state,
-                                                     bounds, film, quarter, entry, cancelled);
+                                                     bounds, film, quarter, direction, cancelled);
             if (proof.empty) return true;
             const auto& root = proof.root;
             if (!root) return false;
@@ -1846,6 +1846,13 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidatesOnce(
             std::optional<FilmVector> enclosed_support;
             auto retained = candidates.indices;
             std::size_t retained_count = 0;
+            // The single-quarter search already charged these catalogue entries. Allow the
+            // source residual to narrow a terminal cell before applying the image proof's
+            // width limit. Bound the additional work on dense windows and wide cells.
+            const bool refine_conditioned =
+                terminal && sources.size() <= roots.size() &&
+                bounds[0].hi - bounds[0].lo <= 4.0 * maximum_conditioned_width &&
+                bounds[1].hi - bounds[1].lo <= 4.0 * maximum_conditioned_width;
             for (std::size_t i = 0; i < sources.size(); ++i) {
                 const auto& source = sources[i];
                 if (terminal && cancelled && cancelled()) return {};
@@ -1857,6 +1864,16 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidatesOnce(
                         ProveRegularImage(lens, camera, metric, launch, origin, bounds,
                                           clip(source.film), *sky, source.direction.signed_latitude,
                                           source.direction.azimuth, cancelled, true);
+                if (!image.empty && !image.root && refine_conditioned) {
+                    std::array film{x, y};
+                    if (ExcludesConditionedSource(lens, camera, metric, launch, origin, film,
+                                                  *state, sky->quarter, source.direction,
+                                                  cancelled))
+                        continue;
+                    image =
+                        ProveConditionedImage(lens, camera, metric, launch, origin, *state, bounds,
+                                              film, sky->quarter, source.direction, cancelled);
+                }
                 if (image.empty) continue;
                 retained[retained_count++] = source.index;
                 if (!image.root) {
