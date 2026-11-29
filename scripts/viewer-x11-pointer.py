@@ -2,6 +2,9 @@
 """Deliver the native X11 drag and scroll for the Sirius viewer check."""
 
 import ctypes as c
+import os
+from pathlib import Path
+import re
 import sys
 import time
 
@@ -21,6 +24,35 @@ class XWindowAttributes(c.Structure):
 
 
 X11_VIEWABLE = 2
+
+
+def open_wslg_log():
+    display = re.fullmatch(r"(?:unix)?:([0-9]+)(?:\.[0-9]+)?", os.environ.get("DISPLAY", ""))
+    if not display:
+        return None
+    socket = f"X{display[1]}"
+    try:
+        if not Path("/tmp/.X11-unix", socket).samefile(Path("/mnt/wslg/.X11-unix", socket)):
+            return None
+        log = Path("/mnt/wslg/weston.log").open("rb")
+    except OSError:
+        return None
+    try:
+        log.seek(0, os.SEEK_END)
+    except OSError:
+        log.close()
+        return None
+    return log
+
+
+def wslg_peer_error(log):
+    if log is None:
+        return False
+    try:
+        # Ignore messages from previous runs and keep the read bounded.
+        return re.search(rb"rdp_peer is not (?:initalized|initialized)\b", log.read(8192)) is not None
+    except OSError:
+        return False
 
 
 def deliver(window=None, *, locate_only=False):
@@ -60,6 +92,7 @@ def deliver(window=None, *, locate_only=False):
     display = x11.XOpenDisplay(None)
     if not display:
         raise RuntimeError("could not open the viewer's X11 display")
+    wslg_log = None
     try:
         if not xtest.XTestQueryExtension(display, *(c.byref(integer()) for _ in range(4))):
             raise RuntimeError("the viewer's X11 display lacks XTEST")
@@ -68,6 +101,7 @@ def deliver(window=None, *, locate_only=False):
         width, height = (x11.XDisplayWidth(display, screen), x11.XDisplayHeight(display, screen))
         probe_only = window is None
         if probe_only:
+            wslg_log = open_wslg_log()
             window = x11.XCreateSimpleWindow(display, root, 40, 40, 160, 100, 0, 0, 0)
             if not window:
                 raise RuntimeError("could not create the X11 desktop probe")
@@ -107,14 +141,21 @@ def deliver(window=None, *, locate_only=False):
                 visible_since = None
             if now >= deadline:
                 if attributes.map_state != X11_VIEWABLE:
-                    raise RuntimeError(f"the {subject} was not mapped on the X11 desktop")
-                if visible:
-                    raise RuntimeError(f"the {subject} did not settle in a visible X11 position")
-                raise RuntimeError(
-                    f"{subject} {attributes.width}x{attributes.height} at "
-                    f"({origin_x.value}, {origin_y.value}) has no usable drag area "
-                    f"on the {width}x{height} X11 screen"
-                )
+                    reason = f"the {subject} was not mapped on the X11 desktop"
+                elif visible:
+                    reason = f"the {subject} did not settle in a visible X11 position"
+                else:
+                    reason = (
+                        f"{subject} {attributes.width}x{attributes.height} at "
+                        f"({origin_x.value}, {origin_y.value}) has no usable drag area "
+                        f"on the {width}x{height} X11 screen"
+                    )
+                if wslg_peer_error(wslg_log):
+                    reason += (
+                        ". During the probe, WSLg Weston also reported that its RDP peer "
+                        "was uninitialized. Check the Windows desktop session"
+                    )
+                raise RuntimeError(reason)
             time.sleep(0.1)
         if probe_only:
             print(f"Native viewer XTEST and mapped client are ready on a {width}x{height} X11 screen",
@@ -163,6 +204,8 @@ def deliver(window=None, *, locate_only=False):
         button(4, False)
     finally:
         x11.XCloseDisplay(display)
+        if wslg_log is not None:
+            wslg_log.close()
 
 
 if __name__ == "__main__":
