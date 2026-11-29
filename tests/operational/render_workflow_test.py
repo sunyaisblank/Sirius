@@ -187,6 +187,36 @@ class RenderWorkflowTest(unittest.TestCase):
 
 
 class RelocatedRenderTest(unittest.TestCase):
+    def test_provisioning_keeps_the_journal_and_preserves_unowned_release(self):
+        class ClosedReader(io.StringIO):
+            def write(self, _):
+                raise BrokenPipeError("stdout reader closed")
+
+        (ROOT / "out").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="provision-journal-", dir=ROOT / "out") as base:
+            root = Path(base)
+            output = root / "run"
+            release = output / "release"
+            marker = release / "external.txt"
+
+            def fail_configure(*args, **kwargs):
+                release.mkdir()
+                marker.write_text("external output", encoding="utf-8")
+                raise ValueError("fixture configuration refusal")
+
+            with patch.object(provision, "source_revision", return_value="fixture"), \
+                    patch.object(provision, "run_command", side_effect=fail_configure), \
+                    contextlib.redirect_stdout(ClosedReader()):
+                with self.assertRaisesRegex(ValueError, "fixture configuration refusal"):
+                    provision.provision("linux-ci", root, output, None, json_logs=True)
+            events = [json.loads(line) for line in (output / "events.jsonl").read_text().splitlines()]
+            self.assertEqual([row["event"] for row in events],
+                             ["provision.started", "step.started", "step.finished",
+                              "provision.finished"])
+            self.assertEqual((events[-1]["phase"], events[-1]["status"]), ("configure", "failed"))
+            self.assertEqual(marker.read_text(encoding="utf-8"), "external output")
+            self.assertFalse((output / ".staging").exists())
+
     def test_provisioning_rejects_an_inherited_git_checkout_and_reports_the_failure(self):
         (ROOT / "out").mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="provision-source-", dir=ROOT / "out") as base:

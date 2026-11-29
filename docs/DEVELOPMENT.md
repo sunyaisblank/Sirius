@@ -42,6 +42,7 @@ and the render check's image digest.
 Add `--json` to stream provisioning events to stdout and child diagnostics
 to stderr. The run also writes the same events to `events.jsonl`, with a run
 ID, source revision, phase, UTC timestamp, result, exit status and duration.
+The journal continues recording through completion if the stdout reader exits.
 A phase reports success after its command and output checks finish. The
 terminal `provision.finished` failure names the failed phase. Use that terminal
 event and the process exit status to determine completion. A failed phase can

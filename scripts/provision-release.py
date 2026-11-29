@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -170,25 +170,39 @@ def provision(preset: str, attestations: Path, output: Path,
                "run_id": run_id, "revision": revision, "preset": preset, **fields}
         return json.dumps(row, ensure_ascii=True)
 
+    stream_events = json_logs
+
+    def forward(line: str) -> None:
+        nonlocal stream_events
+        if not stream_events:
+            return
+        try:
+            print(line, flush=True)
+        except BrokenPipeError:
+            # The on-disk journal remains authoritative after a reader exits.
+            stream_events = False
+            # Discard any bytes Python would otherwise flush at shutdown.
+            with suppress(OSError, ValueError), open(os.devnull, "w") as sink:
+                os.dup2(sink.fileno(), sys.stdout.fileno())
+
     try:
         output.mkdir(parents=True, exist_ok=False)
         event_log = (output / "events.jsonl").open("x", encoding="utf-8", newline="\n")
     except (OSError, KeyboardInterrupt) as error:
         if json_logs:
             stopped = isinstance(error, KeyboardInterrupt)
-            print(event_line("provision.started"), flush=True)
-            print(event_line("provision.finished", phase="prepare-output",
-                             status="interrupted" if stopped else "failed",
-                             exit_code=getattr(error, "returncode", 130) if stopped else 1,
-                             detail=failure_detail(error)), flush=True)
+            forward(event_line("provision.started"))
+            forward(event_line("provision.finished", phase="prepare-output",
+                               status="interrupted" if stopped else "failed",
+                               exit_code=getattr(error, "returncode", 130) if stopped else 1,
+                               detail=failure_detail(error)))
         raise
 
     with event_log:
         def record(event: str, **fields) -> None:
             line = event_line(event, **fields)
             print(line, file=event_log, flush=True)
-            if json_logs:
-                print(line, flush=True)
+            forward(line)
 
         phase: str | None = "prepare-source"
 
@@ -218,11 +232,13 @@ def provision(preset: str, attestations: Path, output: Path,
             return run_command(command, cwd=cwd, stdout=stdout)
 
         record("provision.started")
+        owns_staging = False
         try:
             if source_error is not None:
                 raise source_error
             phase = "prepare-output"
             staging.mkdir()
+            owns_staging = True
             configure = ["cmake", "--preset", preset, "-DSIRIUS_ALIGNMENT_MODE=release",
                          "-DSIRIUS_REQUIRE_VULKAN_RUNTIME=ON",
                          f"-DSIRIUS_ATTESTATION_ROOT={attestations}",
@@ -278,12 +294,14 @@ def provision(preset: str, attestations: Path, output: Path,
                             "installed_files": installed_files, "relocated_render": render}
                 (stage_release / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n",
                                                              encoding="utf-8")
+                if os.path.lexists(release):
+                    raise FileExistsError(f"release publication destination exists: {release}")
                 stage_release.rename(release)
                 staging.rmdir()
             record("provision.finished", status="passed", exit_code=0)
         except (OSError, ValueError, subprocess.CalledProcessError, KeyboardInterrupt) as error:
-            shutil.rmtree(release, ignore_errors=True)
-            shutil.rmtree(staging, ignore_errors=True)
+            if owns_staging:
+                shutil.rmtree(staging, ignore_errors=True)
             stopped = isinstance(error, KeyboardInterrupt)
             record("provision.finished", status="interrupted" if stopped else "failed",
                    phase=phase, detail=failure_detail(error),
