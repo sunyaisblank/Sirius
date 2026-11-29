@@ -600,29 +600,16 @@ std::optional<PointDetectorCandidates> QueryTransformedSources(
     }
     if (!sources->source_hull) return sources;
     const auto& hull = *sources->source_hull;
-    std::span<const PointDetectorCell> support;
-    const auto& cover = sources->source_cover;
-    if (cover && sources->count <= cover->count && cover->count <= cover->cells.size()) {
-        const auto rectangles = std::span(cover->cells).first(cover->count);
-        if (std::ranges::all_of(rectangles, [](const PointDetectorCell& rectangle) {
-                return finite_tail::Range(rectangle.lower[0], rectangle.upper[0]).Finite() &&
-                       finite_tail::Range(rectangle.lower[1], rectangle.upper[1]).Finite();
-            }))
-            support = rectangles;
-    }
     const auto children = Cell{cell.lower, cell.upper, 0}.Children();
     // The shared chart is scaled, and an original Gaussian can be tilted.
     // Compare film rectangles after the transform to keep both cases closed.
     for (unsigned i = 0; i < children.size(); ++i) {
         const auto child = EncloseFilmCell(footprint, {children[i].lower, children[i].upper});
         if (!child) continue;
-        if (FilmDisjoint(hull, *child) ||
-            (!support.empty() && std::ranges::all_of(support, [&](const auto& rectangle) {
-                return FilmDisjoint(rectangle, *child);
-            })))
-            sources->occupied_children &= ~(1U << i);
+        for (unsigned axis = 0; axis < 2; ++axis)
+            if (hull.upper[axis] < child->lower[axis] || child->upper[axis] < hull.lower[axis])
+                sources->occupied_children &= ~(1U << i);
     }
-    sources->source_cover.reset();
     sources->source_hull = EncloseDetectorRoot(footprint, hull);
     return sources;
 }

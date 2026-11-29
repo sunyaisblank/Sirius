@@ -1827,18 +1827,6 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidatesOnce(
         const auto film = clip(*support);
         if (std::ranges::all_of(film, &Range::Finite)) {
             candidates.source_hull = FilmCell(film);
-            auto sources = std::span(proofs).first(candidates.count);
-            if (sources.size() > 1) {
-                auto& cover = candidates.source_cover.emplace();
-                for (const auto& source : sources) {
-                    const auto rectangle = clip(source.film);
-                    if (!std::ranges::all_of(rectangle, &Range::Finite)) {
-                        candidates.source_cover.reset();
-                        break;
-                    }
-                    cover.cells[cover.count++] = FilmCell(rectangle);
-                }
-            }
             // A continuous sky bound excludes sources across the boundary.
             // The derivative and ownership proof below uses one quarter.
             if (sky->crosses_quarter) {
@@ -1847,6 +1835,7 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidatesOnce(
             }
             if (!terminal && candidates.count > kPointDetectorRegularImageCapacity)
                 return candidates;
+            auto sources = std::span(proofs).first(candidates.count);
             std::ranges::sort(sources, {}, &SourceSupport::index);
             PointDetectorCandidates certified;
             auto& roots = certified.regular_roots.emplace();
