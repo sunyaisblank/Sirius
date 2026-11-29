@@ -165,6 +165,7 @@ class AngularCatalogue {
                                                  const std::function<bool()>& cancelled) {
         if (stars.size() > std::numeric_limits<std::uint32_t>::max()) return {};
         AngularCatalogue index;
+        index.latitude_support_.reserve(stars.size());
         for (std::size_t i = 0; i < stars.size(); ++i) {
             if (i % 256 == 0 && cancelled && cancelled()) return {};
             const auto& star = stars[i];
@@ -179,6 +180,7 @@ class AngularCatalogue {
             const auto direction = EncloseDirection(star);
             if (!direction) return {};
             const Range latitude = Abs(direction->signed_latitude), azimuth = direction->azimuth;
+            index.latitude_support_.push_back(latitude);
             const unsigned hemisphere = direction->signed_latitude.lo > 0.0 ? 1 : 0;
             const unsigned band =
                 std::min(kLatitudeRows - 1,
@@ -205,6 +207,18 @@ class AngularCatalogue {
                     row.temperature_prefix.push_back(row.temperature_prefix.back() +
                                                      entry.weighted_temperature);
             }
+        // Keep the exact union of the outward latitude intervals. Individual
+        // directions and their canonical longitude ordering remain in the rows.
+        auto& support = index.latitude_support_;
+        std::ranges::sort(support, {}, &Range::lo);
+        std::size_t merged = 0;
+        for (const auto interval : support) {
+            if (merged != 0 && interval.lo <= support[merged - 1].hi)
+                support[merged - 1].hi = std::max(support[merged - 1].hi, interval.hi);
+            else
+                support[merged++] = interval;
+        }
+        support.resize(merged);
         return index;
     }
 
@@ -212,8 +226,16 @@ class AngularCatalogue {
 
     float MaximumTemperature() const { return maximum_temperature_; }
 
+    bool HasPolarContact(Range amplitude) const {
+        if (!amplitude.Finite()) return true;
+        const auto contact =
+            std::ranges::lower_bound(latitude_support_, amplitude.lo, {}, &Range::hi);
+        return contact != latitude_support_.end() && contact->lo <= amplitude.hi;
+    }
+
   private:
     std::array<std::array<Row, kLatitudeRows>, 2> rows_;
+    std::vector<Range> latitude_support_;
     float maximum_temperature_ = 0.0f;
 };
 

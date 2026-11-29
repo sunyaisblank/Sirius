@@ -1967,11 +1967,23 @@ std::optional<std::array<double, 3>> BoundKerrDetectorCells(
         return {};
     const Range determinant(minimum_determinant);
 
+    const auto shape = MakeFinitePolarShape(mass, spin, radius, scale);
+    if (!shape) return {};
+    const Range amplitude = sqrt(shape->amplitude2);
+    if (!amplitude.Finite() || (cancelled && cancelled())) return {};
+    const auto* angular = catalogue.Get(cancelled);
+    if (!angular) return {};
+    const auto unbounded_polar_contact = [&] {
+        if (!angular->HasPolarContact(amplitude)) return false;
+        // A contact still needs a finite flight bound. Charge the indexed
+        // refusal before spending radial quadrature or walking catalogue rows.
+        if (remaining != 0) --remaining;
+        return true;
+    };
+    if (maximum_potential >= 0.0 && unbounded_polar_contact()) return {};
     const auto phase =
         EncloseRegularizedRadialPhase(mass, spin, radius, scale, whole->inverse_start, 128);
-    const auto shape = MakeFinitePolarShape(mass, spin, radius, scale);
-    if (!phase || !shape) return {};
-    const Range amplitude = sqrt(shape->amplitude2);
+    if (!phase) return {};
 
     constexpr unsigned first_tail_winding = 8;
     Range finite_scale;
@@ -1979,9 +1991,8 @@ std::optional<std::array<double, 3>> BoundKerrDetectorCells(
     if (maximum_potential < 0.0) {
         finite_scale = Range(sqrt(Range(-maximum_potential)).lo, scale.hi);
         finite_cutoff = FiniteWindingCutoff(finite_scale, *phase, *shape);
+        if (!finite_cutoff && unbounded_polar_contact()) return {};
     }
-    const auto* angular = catalogue.Get(cancelled);
-    if (!angular) return {};
     std::optional<FiniteTurnScreen> turn_screen;
     const Range camera_frequency = Range(1.0) / (Range(0.0) - whole->energy);
     Range turn_response;

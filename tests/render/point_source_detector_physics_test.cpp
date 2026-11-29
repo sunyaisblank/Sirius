@@ -50,6 +50,14 @@ TEST(PointSourceDetector, LongitudeWindowWeightPreservesWrappedSourceOwnership) 
         rows, [](const auto& candidate) { return !candidate.entries.empty(); });
     ASSERT_NE(row, rows.end());
     ASSERT_EQ(row->entries.size(), stars.size());
+    for (const auto& entry : row->entries) {
+        EXPECT_TRUE(catalogue->HasPolarContact(Range(entry.latitude.lo)));
+        EXPECT_TRUE(catalogue->HasPolarContact(Range(entry.latitude.hi)));
+    }
+    EXPECT_FALSE(catalogue->HasPolarContact(
+        Range(std::nextafter(row->latitude.lo, -std::numeric_limits<double>::infinity()))));
+    EXPECT_FALSE(catalogue->HasPolarContact(
+        Range(std::nextafter(row->latitude.hi, std::numeric_limits<double>::infinity()))));
 
     struct Window {
         Range sky;
