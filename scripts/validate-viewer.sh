@@ -59,6 +59,10 @@ trap stop_viewer EXIT
 
 say "Sirius native viewer-input validation ($(date -u +%FT%TZ))"
 say "host: $(uname -a)"
+if ! timeout 10s python3 scripts/viewer-x11-pointer.py --check 2>&1 | tee -a "$LOG"; then
+    say "X11 input preflight failed. Check DISPLAY and XTEST on the viewer desktop."
+    exit 1
+fi
 if [[ -z "$REUSE_QUALIFICATION_ATTESTATION" ]]; then
     say "source revision: $SOURCE_REVISION"
 else
@@ -228,6 +232,11 @@ WINDOW_IDS="$(timeout 30s xdotool search --sync --onlyvisible --all --pid "$VIEW
 }
 read -r WINDOW_ID _ <<<"$WINDOW_IDS"
 [[ "$WINDOW_ID" =~ ^[0-9]+$ ]] || { say "xdotool returned no numeric window id"; exit 1; }
+
+if ! timeout 10s python3 scripts/viewer-x11-pointer.py --locate "$WINDOW_ID" 2>&1 | tee -a "$LOG"; then
+    say "The Sirius window has no usable client area. Run validation from an active X11 desktop."
+    exit 1
+fi
 
 # Match the cold-pipeline allowance used by the progressive Vulkan gate.
 FRAME_READY=0

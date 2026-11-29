@@ -6,7 +6,7 @@ import sys
 import time
 
 
-def deliver(window):
+def deliver(window=None, *, locate_only=False):
     x11 = c.CDLL("libX11.so.6")
     xtest = c.CDLL("libXtst.so.6")
     display_type, window_type = c.c_void_p, c.c_ulong
@@ -46,31 +46,42 @@ def deliver(window):
         root = x11.XDefaultRootWindow(display)
         screen = x11.XDefaultScreen(display)
         width, height = (x11.XDisplayWidth(display, screen), x11.XDisplayHeight(display, screen))
+        if window is None:
+            print(f"Native viewer XTEST available on a {width}x{height} X11 screen", flush=True)
+            return
 
         actual_root, child = window_type(), window_type()
         origin_x, origin_y = integer(), integer()
         local_x, local_y = integer(), integer()
         window_width, window_height, border, depth = (c.c_uint() for _ in range(4))
-        if not x11.XGetGeometry(
-            display, window, c.byref(actual_root), c.byref(local_x), c.byref(local_y),
-            c.byref(window_width), c.byref(window_height), c.byref(border), c.byref(depth),
-        ) or not x11.XTranslateCoordinates(
-            display, window, root, 0, 0, c.byref(origin_x), c.byref(origin_y), c.byref(child),
-        ):
-            raise RuntimeError("could not locate the viewer's client area")
-        left, top = max(0, origin_x.value), max(0, origin_y.value)
-        right = min(width, origin_x.value + window_width.value)
-        bottom = min(height, origin_y.value + window_height.value)
-        visible_width, visible_height = right - left, bottom - top
-        if visible_width < 3 or visible_height < 3:
-            raise RuntimeError(
-                f"viewer client {window_width.value}x{window_height.value} at "
-                f"({origin_x.value}, {origin_y.value}) has no usable drag area "
-                f"on the {width}x{height} X11 screen"
-            )
+        # After mapping, give the window manager time to place the client.
+        deadline = time.monotonic() + (2 if locate_only else 0)
+        while True:
+            if not x11.XGetGeometry(
+                display, window, c.byref(actual_root), c.byref(local_x), c.byref(local_y),
+                c.byref(window_width), c.byref(window_height), c.byref(border), c.byref(depth),
+            ) or not x11.XTranslateCoordinates(
+                display, window, root, 0, 0, c.byref(origin_x), c.byref(origin_y), c.byref(child),
+            ):
+                raise RuntimeError("could not locate the viewer's client area")
+            left, top = max(0, origin_x.value), max(0, origin_y.value)
+            right = min(width, origin_x.value + window_width.value)
+            bottom = min(height, origin_y.value + window_height.value)
+            visible_width, visible_height = right - left, bottom - top
+            if visible_width >= 3 and visible_height >= 3:
+                break
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    f"viewer client {window_width.value}x{window_height.value} at "
+                    f"({origin_x.value}, {origin_y.value}) has no usable drag area "
+                    f"on the {width}x{height} X11 screen"
+                )
+            time.sleep(0.1)
+        print(f"Native viewer input area [{left},{right}) x [{top},{bottom})", flush=True)
+        if locate_only:
+            return
         start = left + visible_width // 3, top + visible_height // 3
         end = left + 2 * visible_width // 3, top + 2 * visible_height // 3
-        print(f"Native viewer input area [{left},{right}) x [{top},{bottom})", flush=True)
 
         def move(target):
             if not xtest.XTestFakeMotionEvent(display, screen, *target, 0):
@@ -113,6 +124,11 @@ def deliver(window):
 
 if __name__ == "__main__":
     try:
-        deliver(int(sys.argv[1]))
+        if sys.argv[1:] == ["--check"]:
+            deliver()
+        elif len(sys.argv) == 3 and sys.argv[1] == "--locate":
+            deliver(int(sys.argv[2]), locate_only=True)
+        else:
+            deliver(int(sys.argv[1]))
     except (IndexError, ValueError, OSError, RuntimeError) as error:
         raise SystemExit(f"Native viewer pointer input failed: {error}") from None

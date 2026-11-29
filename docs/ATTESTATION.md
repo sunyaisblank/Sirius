@@ -238,13 +238,13 @@ viewer still must publish a new Vulkan frame and receive new native
 keyboard, cursor and scroll callbacks. Thus one physical qualification estate can
 support both records without reusing either domain's physical observation.
 
-The runbook refuses a dirty source tree, selects and verifies the named physical
-Vulkan device, builds and runs the complete test estate or reuses the exact
-verified WSL2 hardware authority described above, opens the real viewer,
-waits for a published Vulkan refinement frame, delivers keyboard, pointer-drag,
-and scroll events through the host window system, then exits through an Escape
-event. The viewer writes the transcript only when
-`SIRIUS_VIEWER_INPUT_TRANSCRIPT` is explicitly set by the runbook.
+The runbook requires a clean source tree and an X11 display with XTEST.
+It verifies the named physical Vulkan device and runs the complete test estate
+or reuses exact verified WSL2 hardware authority. It opens the real viewer
+and checks for a usable on-screen client area before waiting for a published
+Vulkan frame. It then delivers keyboard, pointer-drag, and scroll events
+through the host window system and exits through an Escape event. The viewer
+writes the transcript only when the runbook sets `SIRIUS_VIEWER_INPUT_TRANSCRIPT`.
 
 ## Record disposition
 
