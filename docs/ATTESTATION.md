@@ -226,8 +226,8 @@ scripts/validate-viewer.sh
 ```
 
 The script checks XTEST and maps a temporary X11 client before starting the
-build. The run requires visible placement on that desktop and repeats the
-geometry check on the actual Sirius viewer before delivering input.
+build. The Sirius window must be visible and own X11 keyboard focus before the
+script waits for a frame. Keyboard, drag and scroll events use XTEST.
 
 When the same clean WSL2 checkout has just completed the consolidated Radeon,
 Dozen, and IMAX hardware run, avoid rebuilding and rerunning the full estate:

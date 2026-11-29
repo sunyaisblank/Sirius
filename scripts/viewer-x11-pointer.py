@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Deliver the native X11 drag and scroll for the Sirius viewer check."""
+"""Deliver native X11 keyboard, drag and scroll events for the viewer check."""
 
 import ctypes as c
 import os
@@ -55,7 +55,7 @@ def wslg_peer_error(log):
         return False
 
 
-def deliver(window=None, *, locate_only=False):
+def deliver(window=None, *, locate_only=False, focus_only=False, key=None):
     x11 = c.CDLL("libX11.so.6")
     xtest = c.CDLL("libXtst.so.6")
     display_type, window_type = c.c_void_p, c.c_ulong
@@ -74,6 +74,13 @@ def deliver(window=None, *, locate_only=False):
     x11.XCreateSimpleWindow.restype = window_type
     x11.XStoreName.argtypes = (display_type, window_type, c.c_char_p)
     x11.XMapWindow.argtypes = (display_type, window_type)
+    x11.XGetInputFocus.argtypes = (display_type, window_pointer, pointer)
+    x11.XStringToKeysym.argtypes = (c.c_char_p,)
+    x11.XStringToKeysym.restype = c.c_ulong
+    x11.XKeysymToKeycode.argtypes = (display_type, c.c_ulong)
+    x11.XKeysymToKeycode.restype = c.c_ubyte
+    x11.XGrabServer.argtypes = (display_type,)
+    x11.XUngrabServer.argtypes = (display_type,)
     for dimension in (x11.XDisplayWidth, x11.XDisplayHeight):
         dimension.argtypes = (display_type, integer)
     x11.XTranslateCoordinates.argtypes = (
@@ -86,6 +93,7 @@ def deliver(window=None, *, locate_only=False):
     x11.XSync.argtypes = (display_type, integer)
     x11.XCloseDisplay.argtypes = (display_type,)
     xtest.XTestQueryExtension.argtypes = (display_type, pointer, pointer, pointer, pointer)
+    xtest.XTestFakeKeyEvent.argtypes = (display_type, c.c_uint, integer, c.c_ulong)
     xtest.XTestFakeMotionEvent.argtypes = (display_type, integer, integer, integer, c.c_ulong)
     xtest.XTestFakeButtonEvent.argtypes = (display_type, c.c_uint, integer, c.c_ulong)
 
@@ -164,6 +172,34 @@ def deliver(window=None, *, locate_only=False):
         print(f"Native viewer input area [{left},{right}) x [{top},{bottom})", flush=True)
         if locate_only:
             return
+
+        def require_focus():
+            focus, revert = window_type(), integer()
+            if not x11.XGetInputFocus(display, c.byref(focus), c.byref(revert)) or focus.value != window:
+                raise RuntimeError("the Sirius viewer does not own X11 keyboard focus")
+
+        if focus_only:
+            require_focus()
+            print(f"Native viewer window {window} owns X11 keyboard focus", flush=True)
+            return
+        if key is not None:
+            keycode = x11.XKeysymToKeycode(display, x11.XStringToKeysym(key.encode("ascii")))
+            if not keycode:
+                raise RuntimeError(f"the X11 keymap has no keycode for {key}")
+            # Prevent another X11 client from changing focus between the check
+            # and the press and release. Never direct keyboard input elsewhere.
+            x11.XGrabServer(display)
+            try:
+                require_focus()
+                pressed = xtest.XTestFakeKeyEvent(display, keycode, True, 0)
+                released = xtest.XTestFakeKeyEvent(display, keycode, False, 0) if pressed else False
+                if not (pressed and released):
+                    raise RuntimeError(f"XTEST could not deliver the {key} key")
+            finally:
+                x11.XUngrabServer(display)
+                x11.XSync(display, 0)
+            print(f"Native viewer key {key} sent through XTEST to window {window}", flush=True)
+            return
         start = left + visible_width // 3, top + visible_height // 3
         end = left + 2 * visible_width // 3, top + 2 * visible_height // 3
 
@@ -214,7 +250,15 @@ if __name__ == "__main__":
             deliver()
         elif len(sys.argv) == 3 and sys.argv[1] == "--locate":
             deliver(int(sys.argv[2]), locate_only=True)
-        else:
+        elif len(sys.argv) == 3 and sys.argv[1] == "--focus":
+            deliver(int(sys.argv[2]), focus_only=True)
+        elif len(sys.argv) == 4 and sys.argv[1] == "--key" and sys.argv[3] in {"w", "Escape"}:
+            deliver(int(sys.argv[2]), key=sys.argv[3])
+        elif len(sys.argv) == 2:
             deliver(int(sys.argv[1]))
+        else:
+            raise ValueError(
+                "expected --check, --locate WINDOW, --focus WINDOW, --key WINDOW {w,Escape}, or WINDOW"
+            )
     except (IndexError, ValueError, OSError, RuntimeError) as error:
-        raise SystemExit(f"Native viewer pointer input failed: {error}") from None
+        raise SystemExit(f"Native viewer input failed: {error}") from None

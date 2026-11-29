@@ -235,6 +235,10 @@ if ! timeout 10s python3 scripts/viewer-x11-pointer.py --locate "$WINDOW_ID" 2>&
     say "The Sirius window has no usable client area. Run validation from an active X11 desktop."
     exit 1
 fi
+if ! timeout 10s xdotool windowactivate --sync "$WINDOW_ID" 2>>"$LOG"; then
+    say "window-manager activation could not be confirmed. Checking actual X11 keyboard focus."
+fi
+timeout 10s python3 scripts/viewer-x11-pointer.py --focus "$WINDOW_ID" 2>&1 | tee -a "$LOG"
 
 # Match the cold-pipeline allowance used by the progressive Vulkan gate.
 FRAME_READY=0
@@ -252,20 +256,14 @@ done
     exit 1
 }
 
-if ! timeout 10s xdotool windowactivate --sync "$WINDOW_ID" 2>>"$LOG"; then
-    say "window activation could not be confirmed. Sending input to the selected X11 window."
-fi
 INPUT_START_LINE="$(wc -l <"$TRANSCRIPT")"
 INITIAL_GENERATION="$(awk -F '[ =]' '/^tile-preview-published generation=/ {generation=$3} END {print generation}' "$TRANSCRIPT")"
 [[ "$INITIAL_GENERATION" =~ ^[0-9]+$ ]] || {
     say "the native Vulkan viewer recorded no initial tile generation"
     exit 1
 }
-xdotool keydown --window "$WINDOW_ID" w
-xdotool keyup --window "$WINDOW_ID" w
-# Older xdotool builds call XWarpPointer even for absolute motion. Send
-# motion and buttons explicitly through XTEST on the visible window.
-python3 scripts/viewer-x11-pointer.py "$WINDOW_ID" 2>&1 | tee -a "$LOG"
+timeout 10s python3 scripts/viewer-x11-pointer.py --key "$WINDOW_ID" w 2>&1 | tee -a "$LOG"
+timeout 10s python3 scripts/viewer-x11-pointer.py "$WINDOW_ID" 2>&1 | tee -a "$LOG"
 
 REPLACEMENT_READY=0
 REPLACEMENT_DEADLINE=$((SECONDS + 600))
@@ -285,7 +283,7 @@ done
     say "the native Vulkan viewer published no replacement tile after input within 600 seconds"
     exit 1
 }
-xdotool key --window "$WINDOW_ID" Escape
+timeout 10s python3 scripts/viewer-x11-pointer.py --key "$WINDOW_ID" Escape 2>&1 | tee -a "$LOG"
 
 if ! wait "$VIEWER_PID"; then
     VIEWER_PID=""
