@@ -225,11 +225,27 @@ env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 SIRIUS_VIEWER_INPUT_TRANSCRIPT="$TRA
     "$SIRIUS" view --backend vulkan --width 1024 --height 768 >>"$LOG" 2>&1 &
 VIEWER_PID="$!"
 
-WINDOW_IDS="$(timeout 30s xdotool search --sync --onlyvisible --all --pid "$VIEWER_PID" \
-    --name '^Sirius -')" || {
-    say "no visible Sirius viewer window appeared within 30 seconds"
+WINDOW_IDS=""
+WINDOW_DEADLINE=$((SECONDS + 30))
+while ((SECONDS < WINDOW_DEADLINE)) && kill -0 "$VIEWER_PID" 2>/dev/null; do
+    if WINDOW_IDS="$(timeout 2s xdotool search --onlyvisible --all --pid "$VIEWER_PID" \
+        --name '^Sirius -')" && [[ -n "$WINDOW_IDS" ]]; then
+        break
+    fi
+    WINDOW_IDS=""
+    sleep 0.1
+done
+if [[ -z "$WINDOW_IDS" ]]; then
+    if kill -0 "$VIEWER_PID" 2>/dev/null; then
+        say "no visible Sirius viewer window appeared within 30 seconds"
+    else
+        VIEWER_STATUS=0
+        wait "$VIEWER_PID" || VIEWER_STATUS=$?
+        VIEWER_PID=""
+        say "Sirius viewer exited with status $VIEWER_STATUS before a visible window appeared"
+    fi
     exit 1
-}
+fi
 read -r WINDOW_ID _ <<<"$WINDOW_IDS"
 [[ "$WINDOW_ID" =~ ^[0-9]+$ ]] || { say "xdotool returned no numeric window id"; exit 1; }
 
