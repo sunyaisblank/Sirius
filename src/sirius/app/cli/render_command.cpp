@@ -598,6 +598,12 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
         if (result != render::SessionState::Complete) {
             j["phase"] = "session";
             j["error"] = error_message.empty() ? "Render session did not start" : error_message;
+            if (const auto& failure = session.GetFailure();
+                result == render::SessionState::Failed && failure) {
+                j["failure"] = {{"domain", base::ToString(failure->domain())},
+                                {"operation", failure->operation()},
+                                {"detail", failure->detail()}};
+            }
         }
         cli::PrintJson(j.dump(2, ' ', false, nlohmann::json::error_handler_t::replace));
     } else {

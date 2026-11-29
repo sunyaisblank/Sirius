@@ -69,9 +69,11 @@ the interrupted phase and process exit code, 130 for Ctrl+C or 143 for
 
 Use `sirius --json info readiness` for machine-readable health checks and
 `sirius --json render …` for the render result. A failed render reports its
-phase and error in the JSON result and exits nonzero. Runtime diagnostics use
-standard error. Provisioning includes the reported failure reason in its phase
-events. The render session reports its terminal state once. Retained
+phase and error in the JSON result and exits nonzero. Failures reported by
+the render session also include a `failure` object with `domain`, `operation`,
+and `detail` when available. Provisioning carries the reason and any `failure`
+object into its failed phase and terminal events. Runtime diagnostics use
+standard error. The render session reports its terminal state once. Retained
 Vulkan reports changing progress at 30-second intervals and reports once
 while its counters stay unchanged. `--verbose` adds session setup details,
 state transitions, and per-stage numerical and dispatch counters. The

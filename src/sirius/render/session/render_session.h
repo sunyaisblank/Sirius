@@ -278,6 +278,8 @@ class RenderSession {
     }
     DisplayBuffer& GetDisplayBuffer() { return display_; }
     const std::string& GetErrorMessage() const { return error_message_; }
+    // Read after Execute or WaitForCompletion, once the owning thread has joined.
+    const std::optional<base::Error>& GetFailure() const { return failure_; }
     bool IsStopping() const {
         return stop_workers_.load() || progress_.GetCancellationToken().IsCancelled();
     }
@@ -314,6 +316,7 @@ class RenderSession {
     void RenderVulkanPath();
     [[nodiscard]] base::Expected<void> WriteOutput();
     void OnSessionEnd(SessionState state);
+    void RecordFailure(const base::Error& error);
 
     // Shaded result of a single ray sample.
     struct PixelResult {
@@ -347,6 +350,7 @@ class RenderSession {
     DisplayBuffer display_;
     std::thread render_thread_;
     std::string error_message_;
+    std::optional<base::Error> failure_;
     CompletionCallback completion_callback_;
     CompletedTileCallback completed_tile_callback_;
     mutable std::mutex callback_mutex_;
@@ -388,7 +392,7 @@ class RenderSession {
 
     std::vector<std::thread> worker_threads_;
     // Each worker owns one slot; the render thread reads them only after join.
-    // error_message_ and FSM transitions remain owned by the render thread.
+    // Session failure and FSM transitions remain owned by the render thread.
     std::vector<std::optional<base::Error>> worker_errors_;
     std::vector<std::unique_ptr<backend::GeodesicTracer>> thread_tracers_;  // Per-thread tracers.
     std::vector<PixelBlock> thread_pixel_blocks_;

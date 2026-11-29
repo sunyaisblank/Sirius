@@ -27,7 +27,8 @@ ROOT = Path(__file__).resolve().parents[1]
 DIAGNOSTIC_TAIL_BYTES = 4096
 
 
-def failure_detail(error: BaseException) -> str:
+def failure_fields(error: BaseException) -> dict:
+    fields = {"detail": str(error) or type(error).__name__}
     if isinstance(error, subprocess.CalledProcessError) and error.output:
         try:
             report = json.loads(error.output)
@@ -36,8 +37,12 @@ def failure_detail(error: BaseException) -> str:
         if isinstance(report, dict) and report.get("success") is False:
             reason = report.get("error")
             if isinstance(reason, str) and reason:
-                return reason
-    return str(error) or type(error).__name__
+                fields["detail"] = reason
+            failure = report.get("failure")
+            keys = ("domain", "operation", "detail")
+            if isinstance(failure, dict) and all(isinstance(failure.get(key), str) for key in keys):
+                fields["failure"] = {key: failure[key] for key in keys}
+    return fields
 
 
 def source_revision() -> str:
@@ -217,7 +222,7 @@ def provision(preset: str, attestations: Path, output: Path,
             forward(event_line("provision.finished", phase="prepare-output",
                                status="interrupted" if stopped else "failed",
                                exit_code=getattr(error, "returncode", 130) if stopped else 1,
-                               detail=failure_detail(error)))
+                               **failure_fields(error)))
         raise
 
     with event_log:
@@ -243,7 +248,7 @@ def provision(preset: str, attestations: Path, output: Path,
                 status = "interrupted" if isinstance(error, KeyboardInterrupt) else "failed"
                 record("step.finished", phase=name, status=status,
                        duration_ms=(time.monotonic_ns() - start) // 1_000_000,
-                       exit_code=getattr(error, "returncode", None), detail=failure_detail(error))
+                       exit_code=getattr(error, "returncode", None), **failure_fields(error))
                 raise
             record("step.finished", phase=name, status="passed", exit_code=0,
                    duration_ms=(time.monotonic_ns() - start) // 1_000_000)
@@ -331,8 +336,8 @@ def provision(preset: str, attestations: Path, output: Path,
             diagnostics = ({"diagnostic_tail": diagnostic_tail.decode("utf-8", errors="replace")}
                            if diagnostic_tail else {})
             record("provision.finished", status="interrupted" if stopped else "failed",
-                   phase=phase, detail=failure_detail(error),
-                   exit_code=getattr(error, "returncode", 130) if stopped else 1, **diagnostics)
+                   phase=phase, exit_code=getattr(error, "returncode", 130) if stopped else 1,
+                   **failure_fields(error), **diagnostics)
             raise
 
 
@@ -355,7 +360,7 @@ def main() -> int:
     except KeyboardInterrupt as error:
         return getattr(error, "returncode", 130)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
-        print(f"Sirius release failed: {failure_detail(error)}", file=sys.stderr)
+        print(f"Sirius release failed: {failure_fields(error)['detail']}", file=sys.stderr)
         return 1
     return 0
 

@@ -481,7 +481,7 @@ void RenderSession::OnEnterState(SessionState state) {
         case SessionState::Initialising: {
             auto initialised = Initialise();
             if (!initialised) {
-                error_message_ = initialised.error().Description();
+                RecordFailure(initialised.error());
                 fsm_.Process(progress_.GetCancellationToken().IsCancelled() ? SessionEvent::Cancel
                                                                             : SessionEvent::Error);
             }
@@ -496,7 +496,7 @@ void RenderSession::OnEnterState(SessionState state) {
         case SessionState::Completing: {
             auto written = WriteOutput();
             if (!written) {
-                error_message_ = written.error().Description();
+                RecordFailure(written.error());
                 fsm_.Process(SessionEvent::Error);
             }
             break;
@@ -928,7 +928,7 @@ void RenderSession::RenderTile(Tile* tile) {
         if (progress_.GetCancellationToken().IsCancelled()) {
             fsm_.Process(SessionEvent::Cancel);
         } else {
-            error_message_ = pixels.error().Description();
+            RecordFailure(pixels.error());
             fsm_.Process(SessionEvent::Error);
         }
         return;
@@ -980,7 +980,7 @@ void RenderSession::RenderVulkanPath() {
             fsm_.Process(SessionEvent::Cancel);
             return;
         }
-        error_message_ = stats.error().Description();
+        RecordFailure(stats.error());
         fsm_.Process(SessionEvent::Error);
         return;
     }
@@ -1125,6 +1125,11 @@ base::Expected<void> RenderSession::WriteOutput() {
 // =============================================================================
 // Session end.
 // =============================================================================
+void RenderSession::RecordFailure(const base::Error& error) {
+    error_message_ = error.Description();
+    failure_ = error;
+}
+
 void RenderSession::OnSessionEnd(SessionState state) {
     if (!external_step_executor_) {
         std::clog << "\n[Session] Finished with state: " << StateName(state) << std::endl;
@@ -1203,7 +1208,7 @@ void RenderSession::RenderTilesParallel() {
         const auto failed = std::find_if(worker_errors_.begin(), worker_errors_.end(),
                                          [](const auto& error) { return error.has_value(); });
         if (failed != worker_errors_.end()) {
-            error_message_ = (*failed)->Description();
+            RecordFailure(**failed);
             fsm_.Process(SessionEvent::Error);
         } else {
             fsm_.Process(SessionEvent::AllTilesComplete);

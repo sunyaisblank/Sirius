@@ -332,13 +332,14 @@ class RelocatedRenderTest(unittest.TestCase):
         failure = subprocess.CalledProcessError(19, ["sirius"], output=json.dumps({
             "success": False, "state": "Failed", "phase": "session", "error": reason
         }).encode())
-        self.assertEqual(provision.failure_detail(failure), reason)
+        self.assertEqual(provision.failure_fields(failure), {"detail": reason})
         unrelated = subprocess.CalledProcessError(19, ["sirius"], output=b"not JSON")
-        self.assertEqual(provision.failure_detail(unrelated), str(unrelated))
+        self.assertEqual(provision.failure_fields(unrelated), {"detail": str(unrelated)})
 
     def test_provisioning_journals_relocated_cli_diagnostics(self):
         (ROOT / "out").mkdir(exist_ok=True)
         reason = "missing relocated runtime resource"
+        failure = {"domain": "io", "operation": "load starfield", "detail": reason}
         actual_run = provision.run_command
         for phase in ("relocated-readiness", "relocated-render"):
             with self.subTest(phase=phase), tempfile.TemporaryDirectory(
@@ -358,8 +359,11 @@ class RelocatedRenderTest(unittest.TestCase):
                             "source_revision": "fixture"}}
                         return actual_run([sys.executable, "-c",
                                            f"print({json.dumps(result)!r})"], **kwargs)
+                    report = {"success": False, "error": reason}
+                    if phase == "relocated-render":
+                        report["failure"] = failure
                     program = ("import json, sys\n"
-                               f"print(json.dumps(dict(success=False, error={reason!r}, "
+                               f"print(json.dumps(dict(**{report!r}, "
                                "padding='p' * 131072)), flush=True)\n"
                                "sys.stderr.write('first diagnostic\\n' + 'x' * 8192 + "
                                "'\\nlast diagnostic\\n')\n"
@@ -379,6 +383,11 @@ class RelocatedRenderTest(unittest.TestCase):
                 self.assertEqual((terminal["phase"], terminal["status"], terminal["exit_code"]),
                                  (phase, "failed", 1))
                 self.assertEqual(terminal["detail"], reason)
+                for event in records[-2:]:
+                    if phase == "relocated-render":
+                        self.assertEqual(event["failure"], failure)
+                    else:
+                        self.assertNotIn("failure", event)
                 self.assertEqual(len(terminal["diagnostic_tail"]), provision.DIAGNOSTIC_TAIL_BYTES)
                 self.assertTrue(terminal["diagnostic_tail"].endswith("last diagnostic\n"))
                 self.assertTrue(diagnostics.getvalue().startswith("first diagnostic\n"))
