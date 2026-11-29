@@ -833,6 +833,64 @@ TEST(PointSourceDetector, GroupSplitsAnUnrepresentedGapAndKeepsOriginalOutputOrd
             EXPECT_NEAR(result->samples[i].rgb[channel], expected[channel],
                         2e-6 * expected[channel]);
     }
+
+    // Two separated film supports leave one child empty even though their
+    // combined hull intersects it. One image touches a closed child edge.
+    const core::StarfieldSpatialIndex separated(
+        {Star(-.65 * kScale, -.71 * kScale), Star(.81 * kScale, 0)});
+    const std::array single{PointDetectorFootprint{}};
+    const PointDetectorSampler separated_sample = [](DetectorCoordinate q) {
+        return Gnomonic(kScale * q[0], kScale * q[1], kScale, kScale);
+    };
+    std::array<PointDetectorCell, 2> roots;
+    for (std::size_t i = 0; i < roots.size(); ++i) {
+        const auto& star = separated.Stars()[i];
+        const double x = double(star.direction_y) / star.direction_x / kScale;
+        const double y = double(star.direction_z) / star.direction_x / kScale;
+        roots[i] = {{x - 1e-10, y - 1e-10}, {x + 1e-10, y + 1e-10}};
+    }
+    const auto evaluate = [&](bool use_cover, bool malformed = false) {
+        const PointDetectorCandidateQuery query =
+            [&](const PointDetectorCell& cell, std::size_t& remaining, PointDetectorQueryMode,
+                std::span<const std::uint32_t>) -> std::optional<PointDetectorCandidates> {
+            PointDetectorCandidates candidates;
+            if (use_cover) candidates.source_cover.emplace();
+            for (std::uint32_t i = 0; i < roots.size(); ++i) {
+                if (remaining == 0) return {};
+                --remaining;
+                const auto& root = roots[i];
+                const bool disjoint =
+                    cell.upper[0] < root.lower[0] || root.upper[0] < cell.lower[0] ||
+                    cell.upper[1] < root.lower[1] || root.upper[1] < cell.lower[1];
+                if (disjoint) continue;
+                candidates.indices[candidates.count++] = i;
+                if (!candidates.source_hull) candidates.source_hull = root;
+                for (unsigned axis = 0; axis < 2; ++axis) {
+                    auto& hull = *candidates.source_hull;
+                    hull.lower[axis] = std::min(hull.lower[axis], root.lower[axis]);
+                    hull.upper[axis] = std::max(hull.upper[axis], root.upper[axis]);
+                }
+                if (auto& cover = candidates.source_cover) cover->cells[cover->count++] = root;
+            }
+            if (malformed && candidates.count > 1)
+                candidates.source_cover->cells[1].lower[0] =
+                    std::numeric_limits<double>::quiet_NaN();
+            return candidates;
+        };
+        return EvaluatePointDetectorGroup(separated, 1, single, separated_sample, {}, {}, {}, {},
+                                          {}, {}, query);
+    };
+    const auto hull_only = evaluate(false);
+    const auto covered = evaluate(true);
+    const auto malformed = evaluate(true, true);
+    ASSERT_TRUE(hull_only) << static_cast<int>(hull_only.error().reason);
+    ASSERT_TRUE(covered) << static_cast<int>(covered.error().reason);
+    ASSERT_TRUE(malformed) << static_cast<int>(malformed.error().reason);
+    EXPECT_EQ(covered->samples.front().rgb, hull_only->samples.front().rgb);
+    EXPECT_EQ(malformed->samples.front().rgb, hull_only->samples.front().rgb);
+    EXPECT_LT(covered->statistics.cells, hull_only->statistics.cells);
+    EXPECT_LT(covered->statistics.candidate_visits, hull_only->statistics.candidate_visits);
+    EXPECT_EQ(malformed->statistics.cells, hull_only->statistics.cells);
 }
 
 TEST(PointSourceDetector, AdjacentFourByFourBeamsShareOneImageDiscovery) {

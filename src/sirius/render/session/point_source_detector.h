@@ -141,11 +141,19 @@ using PointDetectorSharedCellBound =
 inline constexpr std::size_t kPointDetectorRegularImageCapacity = 3;
 
 struct PointDetectorCandidates {
+    struct FilmCover {
+        std::array<PointDetectorCell, kPointDetectorProbeBatchSize> cells{};
+        std::size_t count = 0;
+    };
+
     std::array<std::uint32_t, kPointDetectorProbeBatchSize> indices{};
     std::size_t count = 0;
     // Optional complete root support in the queried chart. The detector
     // wrappers test it against outward transforms of their actual children.
     std::optional<PointDetectorCell> source_hull;
+    // The union encloses every possible image in the queried chart. It can
+    // retain rectangles for sources excluded by a later, stronger proof.
+    std::optional<FilmCover> source_cover;
     unsigned occupied_children = 0b1111;
     // Present when every listed source has one enclosed regular image and
     // the listed images account for the complete rectangle.
