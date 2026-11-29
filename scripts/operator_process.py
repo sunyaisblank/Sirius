@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, contextmanager
 import os
 from pathlib import Path
 import signal
@@ -33,19 +34,34 @@ def stop_process_group(child: subprocess.Popen) -> None:
 
 def run_command(command: list[str], *, cwd: Path, stdout=None, stderr=None, check: bool = True,
                 env: dict[str, str] | None = None,
-                output_callback: Callable[[bytes], None] | None = None
+                output_callback: Callable[[bytes], None] | None = None,
+                stderr_callback: Callable[[bytes], None] | None = None
                 ) -> subprocess.CompletedProcess[bytes]:
-    if os.name != "posix" and output_callback is None:
+    if output_callback is not None and stderr_callback is not None:
+        raise ValueError("choose one child diagnostic stream")
+    if os.name != "posix" and output_callback is None and stderr_callback is None:
         return subprocess.run(command, cwd=cwd, env=env, stdout=stdout, stderr=stderr,
                               check=check)
     if output_callback is not None:
         stdout, stderr = subprocess.PIPE, subprocess.STDOUT
+    if stderr_callback is not None:
+        stdout, stderr = subprocess.PIPE, subprocess.PIPE
     # An operator interruption retires the command and its workers before
     # the caller removes their staged files.
     with subprocess.Popen(command, cwd=cwd, env=env, stdout=stdout, stderr=stderr,
-                          start_new_session=os.name == "posix") as child:
+                          start_new_session=os.name == "posix") as child, ExitStack() as readers:
         try:
-            if output_callback is None:
+            if stderr_callback is not None:
+                assert child.stdout is not None and child.stderr is not None
+                # Keep machine output separate. Drain its pipe concurrently
+                # so a child's JSON write cannot hold up diagnostic delivery.
+                reader = readers.enter_context(ThreadPoolExecutor(max_workers=1))
+                captured = reader.submit(child.stdout.read)
+                while data := child.stderr.read1(4096):
+                    stderr_callback(data)
+                output, errors = captured.result(), None
+                child.wait()
+            elif output_callback is None:
                 output, errors = child.communicate()
             else:
                 output, errors = None, None

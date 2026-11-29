@@ -336,6 +336,54 @@ class RelocatedRenderTest(unittest.TestCase):
         unrelated = subprocess.CalledProcessError(19, ["sirius"], output=b"not JSON")
         self.assertEqual(provision.failure_detail(unrelated), str(unrelated))
 
+    def test_provisioning_journals_relocated_cli_diagnostics(self):
+        (ROOT / "out").mkdir(exist_ok=True)
+        reason = "missing relocated runtime resource"
+        actual_run = provision.run_command
+        for phase in ("relocated-readiness", "relocated-render"):
+            with self.subTest(phase=phase), tempfile.TemporaryDirectory(
+                    prefix="provision-relocated-diagnostics-", dir=ROOT / "out") as base:
+                root = Path(base)
+                output, diagnostics = io.StringIO(), io.StringIO()
+                destination = root / "release-run"
+
+                def execute(command, **kwargs):
+                    if command[0] == "cmake":
+                        if command[1] == "--install":
+                            (Path(command[-1]) / "bin").mkdir(parents=True)
+                        return subprocess.CompletedProcess(command, 0)
+                    readiness = "info" in command
+                    if phase == "relocated-render" and readiness:
+                        result = {"release_ready": True, "ultimate_ideal": {
+                            "source_revision": "fixture"}}
+                        return actual_run([sys.executable, "-c",
+                                           f"print({json.dumps(result)!r})"], **kwargs)
+                    program = ("import json, sys\n"
+                               f"print(json.dumps(dict(success=False, error={reason!r}, "
+                               "padding='p' * 131072)), flush=True)\n"
+                               "sys.stderr.write('first diagnostic\\n' + 'x' * 8192 + "
+                               "'\\nlast diagnostic\\n')\n"
+                               "raise SystemExit(19)\n")
+                    return actual_run([sys.executable, "-c", program], **kwargs)
+
+                with patch.object(provision, "source_revision", return_value="fixture"), \
+                        patch.object(provision, "run_command", side_effect=execute), \
+                        contextlib.redirect_stdout(output), contextlib.redirect_stderr(diagnostics):
+                    with self.assertRaises(subprocess.CalledProcessError):
+                        provision.provision("linux-ci", root, destination, None, json_logs=True)
+                journal = (destination / "events.jsonl").read_text()
+                self.assertEqual(output.getvalue(), journal)
+                records = [json.loads(line) for line in journal.splitlines()]
+                self.assertEqual(records[-2]["exit_code"], 19)
+                terminal = records[-1]
+                self.assertEqual((terminal["phase"], terminal["status"], terminal["exit_code"]),
+                                 (phase, "failed", 1))
+                self.assertEqual(terminal["detail"], reason)
+                self.assertEqual(len(terminal["diagnostic_tail"]), provision.DIAGNOSTIC_TAIL_BYTES)
+                self.assertTrue(terminal["diagnostic_tail"].endswith("last diagnostic\n"))
+                self.assertTrue(diagnostics.getvalue().startswith("first diagnostic\n"))
+                self.assertFalse((destination / ".staging").exists())
+
     def test_requires_matching_status_and_complete_structured_ppm(self):
         (ROOT / "out").mkdir(exist_ok=True)
         header = b"P6\n128 128\n255\n"
@@ -358,10 +406,11 @@ class RelocatedRenderTest(unittest.TestCase):
                 with self.subTest(name=name):
                     scratch = Path(base) / f"probe-{index}"
 
-                    def render(command, *, cwd, env, stdout):
+                    def render(command, *, cwd, env, stderr_callback):
                         self.assertEqual(command[0], str(executable))
                         self.assertEqual(cwd, scratch)
                         self.assertNotIn("SIRIUS_RESOURCE_DIR", env)
+                        self.assertTrue(callable(stderr_callback))
                         self.assertEqual(command[command.index("--backend") + 1], "cpu")
                         output = Path(command[command.index("--output") + 1])
                         if contents is not None:
@@ -375,12 +424,13 @@ class RelocatedRenderTest(unittest.TestCase):
                     with patch.dict(os.environ, {"SIRIUS_RESOURCE_DIR": "unrelated-tree"}), \
                             patch.object(provision, "run_command", side_effect=render):
                         if error is None:
-                            report = provision.verify_relocated_render(executable, scratch)
+                            report = provision.verify_relocated_render(executable, scratch,
+                                                                        lambda _: None)
                             self.assertEqual(report["image_bytes"], len(valid))
                             self.assertEqual(report["state"], "Complete")
                         else:
                             with self.assertRaisesRegex(ValueError, error):
-                                provision.verify_relocated_render(executable, scratch)
+                                provision.verify_relocated_render(executable, scratch, lambda _: None)
 
 
 if __name__ == "__main__":

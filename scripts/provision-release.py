@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import argparse
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from datetime import datetime, timezone
 import hashlib
@@ -56,7 +56,8 @@ def file_record(path: Path, root: Path) -> dict:
             "size_bytes": path.stat().st_size, "sha256": digest}
 
 
-def verify_relocated_render(executable: Path, scratch: Path) -> dict:
+def verify_relocated_render(executable: Path, scratch: Path,
+                            stderr_callback: Callable[[bytes], None]) -> dict:
     scratch.mkdir()
     config = scratch / "config.json"
     config.write_text("{}\n", encoding="utf-8")
@@ -71,7 +72,7 @@ def verify_relocated_render(executable: Path, scratch: Path) -> dict:
                  "--width", str(width), "--height", str(height), "--samples", "1",
                  "--output", str(image)]
     result = run_command([str(executable), *arguments], cwd=scratch,
-                         env=environment, stdout=subprocess.PIPE)
+                         env=environment, stderr_callback=stderr_callback)
     status = json.loads(result.stdout)
     if (not isinstance(status, dict) or status.get("success") is not True
             or status.get("state") != "Complete" or status.get("output") != str(image)):
@@ -251,7 +252,7 @@ def provision(preset: str, attestations: Path, output: Path,
         def run(command: list[str], *, cwd: Path = ROOT,
                 capture: bool = False) -> subprocess.CompletedProcess[bytes]:
             if capture:
-                return run_command(command, cwd=cwd, stdout=subprocess.PIPE)
+                return run_command(command, cwd=cwd, stderr_callback=forward_diagnostics)
             return run_command(command, cwd=cwd, output_callback=forward_diagnostics)
 
         record("provision.started")
@@ -294,7 +295,8 @@ def provision(preset: str, attestations: Path, output: Path,
                 readiness.write_bytes(result.stdout)
             with step("relocated-render"):
                 render_scratch = staging / "render-check"
-                render = verify_relocated_render(installed_binary, render_scratch)
+                render = verify_relocated_render(installed_binary, render_scratch,
+                                                 forward_diagnostics)
                 shutil.rmtree(render_scratch)
             package_stage = staging / "package"
             with step("package"):

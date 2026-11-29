@@ -54,10 +54,12 @@ terminal `provision.finished` failure names the failed phase. Use that terminal
 event and the process exit status to determine completion. A failed phase can
 report its subprocess exit code. The terminal event reports the provisioning
 command's own exit code and retains the final 4096 bytes of streamed child
-diagnostics when available. If the source checkout cannot be identified, the
-terminal phase is `prepare-source` and the revision is `null`. The `publish` phase
-exposes the verified `release/` directory after relocated readiness, the
-installed render, and package verification pass.
+diagnostics when available, including stderr from the relocated readiness
+and render commands. Their stdout is reserved for the JSON result. If the
+source checkout cannot be identified, the terminal phase is `prepare-source`
+and the revision is `null`. The `publish` phase exposes the verified `release/`
+directory after relocated readiness, the installed render, and package
+verification pass.
 CTest writes a transcript and a JUnit result for the build gate.
 
 On Linux and macOS, Ctrl+C or a service manager's `SIGTERM` stops the active
