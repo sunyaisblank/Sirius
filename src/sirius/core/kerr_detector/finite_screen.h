@@ -775,50 +775,75 @@ struct AzimuthDerivative {
     Range mu_speed;
 };
 
+struct AzimuthPolarCommon {
+    std::array<FilmJet, 2> period, initial;
+};
+
 struct AzimuthPolarTerms {
     std::array<FilmJet, 2> period, initial, endpoint;
 };
 
-// Late finite windings often share the exact same outward separation.
-// Only the quadratures are reused. The derivative still uses each winding
-// and its own log separation, even below the binary64 underflow boundary.
+// Reuse interval quadratures from a cell with fixed radius and separation
+// domains. Each winding keeps its own log separation and derivative factors.
 class AzimuthDerivativeCache {
   public:
     // A latitude endpoint and a turn angle can have the same numeric range.
     // Each quadrature keeps its own result for that key.
     enum class Quadrature { LatitudePanels, LatitudeGauss, TurnGauss };
 
-    AzimuthDerivativeCache(double mass, double spin, const StationaryChart& chart)
-        : mass_(mass), spin_(spin), chart_(chart) {}
+    AzimuthDerivativeCache(double mass, double spin, const StationaryChart& chart,
+                           std::optional<Range> finite_separation = {})
+        : mass_(mass), spin_(spin), chart_(chart) {
+        // Share quadrature enclosures in the small-separation regime.
+        // Each winding still supplies its own separation to the derivative.
+        if (finite_separation && finite_separation->Finite() && finite_separation->lo > 0.0 &&
+            finite_separation->hi <= std::numeric_limits<double>::epsilon())
+            shared_separation_ = Range(0.0, finite_separation->hi);
+    }
 
-    bool Applies(double mass, double spin, const StationaryChart& chart, Range separation) const {
-        return mass == mass_ && spin == spin_ && &chart == &chart_ && separation.lo == 0.0 &&
-               separation.hi == std::numeric_limits<double>::denorm_min() && RoundingEnvironment();
+    std::optional<Range> SeparationDomain(double mass, double spin, const StationaryChart& chart,
+                                          Range separation) const {
+        if (mass != mass_ || spin != spin_ || &chart != &chart_ || !RoundingEnvironment() ||
+            !separation.Finite() || separation.lo < 0.0)
+            return {};
+        if (separation.lo == 0.0 && separation.hi == std::numeric_limits<double>::denorm_min())
+            return separation;
+        if (shared_separation_ && separation.hi <= shared_separation_->hi)
+            return shared_separation_;
+        return {};
     }
 
     const std::optional<RegularizedRadialPhase>& Radial(Range centre, Range separation) {
-        if (!radial_ || !SameRange(centre, radial_centre_)) {
+        if (!radial_ || !SameRange(centre, radial_centre_) ||
+            !SameRange(separation, radial_separation_)) {
             radial_ = EncloseRegularizedRadialPhase(mass_, spin_, centre, separation,
                                                     chart_.inverse_start, 128);
             radial_centre_ = centre;
+            radial_separation_ = separation;
+            polar_common_ = {};
         }
         return radial_;
     }
 
-    template <typename Calculate>
-    AzimuthPolarTerms Polar(Range centre, Range endpoint, Quadrature quadrature,
-                            Calculate calculate) {
+    template <typename CalculateCommon, typename CalculateEndpoint>
+    AzimuthPolarTerms Polar(Range centre, Range separation, Range endpoint, Quadrature quadrature,
+                            CalculateCommon calculate_common,
+                            CalculateEndpoint calculate_endpoint) {
         const auto index = static_cast<std::size_t>(quadrature);
+        auto& common = polar_common_[index];
+        if (!common) common.emplace(calculate_common());
         for (auto& entry : polar_) {
-            if (!SameRange(centre, entry.centre) || !SameRange(endpoint, entry.endpoint)) continue;
+            if (!SameRange(centre, entry.centre) || !SameRange(separation, entry.separation) ||
+                !SameRange(endpoint, entry.endpoint))
+                continue;
             auto& terms = entry.terms[index];
-            if (!terms) terms.emplace(calculate());
-            return *terms;
+            if (!terms) terms.emplace(calculate_endpoint());
+            return {common->period, common->initial, *terms};
         }
         auto& slot = polar_[next_];
         next_ = (next_ + 1) % polar_.size();
-        slot = {centre, endpoint, {}};
-        return slot.terms[index].emplace(calculate());
+        slot = {centre, separation, endpoint, {}};
+        return {common->period, common->initial, slot.terms[index].emplace(calculate_endpoint())};
     }
 
   private:
@@ -827,14 +852,16 @@ class AzimuthDerivativeCache {
     }
 
     struct Entry {
-        Range centre, endpoint;
-        std::array<std::optional<AzimuthPolarTerms>, 3> terms;
+        Range centre, separation, endpoint;
+        std::array<std::optional<std::array<FilmJet, 2>>, 3> terms;
     };
 
     double mass_, spin_;
     const StationaryChart& chart_;
-    Range radial_centre_;
+    std::optional<Range> shared_separation_;
+    Range radial_centre_, radial_separation_;
     std::optional<RegularizedRadialPhase> radial_;
+    std::array<std::optional<AzimuthPolarCommon>, 3> polar_common_{};
     std::array<Entry, 8> polar_{};
     std::size_t next_ = 0;
 };
@@ -894,14 +921,14 @@ inline std::array<FilmJet, 2> IntegratePolarDerivatives(const FilmJet& phase, co
 // polar coordinate at a turn. The auxiliary map is (|mu|, T_polar -
 // T_radial, total azimuth) in (u, log(s), angle). The angle runs from an
 // equator to the turn on each leg, reflected on the approaching leg.
-inline std::optional<Range> EnclosePolarTurnDeterminant(
-    double mass, double spin, Range centre, Range s, Range log_s, const StationaryChart& chart,
-    unsigned winding, bool approach, Range angle, AzimuthDerivativeCache* cache = nullptr) {
-    if (cache && !cache->Applies(mass, spin, chart, s)) cache = nullptr;
+inline std::optional<Range> EnclosePolarTurnDeterminantOnDomain(
+    double mass, double spin, Range centre, Range s, Range log_s, Range domain,
+    const StationaryChart& chart, unsigned winding, bool approach, Range angle,
+    AzimuthDerivativeCache* cache) {
     const auto radial =
-        cache ? cache->Radial(centre, s)
-              : EncloseRegularizedRadialPhase(mass, spin, centre, s, chart.inverse_start, 128);
-    const FilmJet u(centre, {Range(1.0), Range(0.0)}), scale(s, {Range(0.0), Range(1.0)});
+        cache ? cache->Radial(centre, domain)
+              : EncloseRegularizedRadialPhase(mass, spin, centre, domain, chart.inverse_start, 128);
+    const FilmJet u(centre, {Range(1.0), Range(0.0)}), scale(domain, {Range(0.0), Range(1.0)});
     const auto constants =
         InvertStationaryScalars(mass, spin, std::array{u, FilmJet(0.0) - Square(scale)});
     if (!radial || !constants || !angle.Finite() || angle.lo <= 0.0 || angle.hi > kPiBounds.hi * .5)
@@ -926,12 +953,16 @@ inline std::optional<Range> EnclosePolarTurnDeterminant(
         const auto quarter = integral(FilmJet(Range(kPiBounds.lo * .5, kPiBounds.hi * .5)));
         const std::array period{quarter[0] * FilmJet(2.0), quarter[1] * FilmJet(2.0)};
         const auto initial = FirstEquatorTravel(period, integral(initial_angle), chart.mu_rate);
-        return AzimuthPolarTerms{period, initial, integral(FilmJet(angle))};
+        return AzimuthPolarCommon{period, initial};
     };
-    const auto [period, initial, endpoint] =
-        cache
-            ? cache->Polar(centre, angle, AzimuthDerivativeCache::Quadrature::TurnGauss, calculate)
-            : calculate();
+    const auto final = [&] { return integral(FilmJet(angle)); };
+    const auto [period, initial, endpoint] = [&] {
+        if (cache)
+            return cache->Polar(centre, domain, angle,
+                                AzimuthDerivativeCache::Quadrature::TurnGauss, calculate, final);
+        const auto common = calculate();
+        return AzimuthPolarTerms{common.period, common.initial, final()};
+    }();
     std::array<FilmJet, 2> target;
     for (unsigned i = 0; i < target.size(); ++i)
         target[i] = period[i] * FilmJet(winding) + initial[i] +
@@ -973,14 +1004,28 @@ inline std::optional<Range> EnclosePolarTurnDeterminant(
     return determinant;
 }
 
-inline std::optional<AzimuthDerivative> DifferentiateFiniteAzimuth(
+inline std::optional<Range> EnclosePolarTurnDeterminant(
     double mass, double spin, Range centre, Range s, Range log_s, const StationaryChart& chart,
-    unsigned winding, bool approach, Range source_mu, AzimuthDerivativeCache* cache = nullptr) {
-    if (cache && !cache->Applies(mass, spin, chart, s)) cache = nullptr;
+    unsigned winding, bool approach, Range angle, AzimuthDerivativeCache* cache = nullptr) {
+    if (cache) {
+        if (const auto domain = cache->SeparationDomain(mass, spin, chart, s)) {
+            const auto proof = EnclosePolarTurnDeterminantOnDomain(
+                mass, spin, centre, s, log_s, *domain, chart, winding, approach, angle, cache);
+            if (proof || (domain->lo == s.lo && domain->hi == s.hi)) return proof;
+        }
+    }
+    return EnclosePolarTurnDeterminantOnDomain(mass, spin, centre, s, log_s, s, chart, winding,
+                                               approach, angle, nullptr);
+}
+
+inline std::optional<AzimuthDerivative> DifferentiateFiniteAzimuthOnDomain(
+    double mass, double spin, Range centre, Range s, Range log_s, Range domain,
+    const StationaryChart& chart, unsigned winding, bool approach, Range source_mu,
+    AzimuthDerivativeCache* cache) {
     const auto radial =
-        cache ? cache->Radial(centre, s)
-              : EncloseRegularizedRadialPhase(mass, spin, centre, s, chart.inverse_start, 128);
-    const FilmJet u(centre, {Range(1.0), Range(0.0)}), scale(s, {Range(0.0), Range(1.0)});
+        cache ? cache->Radial(centre, domain)
+              : EncloseRegularizedRadialPhase(mass, spin, centre, domain, chart.inverse_start, 128);
+    const FilmJet u(centre, {Range(1.0), Range(0.0)}), scale(domain, {Range(0.0), Range(1.0)});
     const auto constants =
         InvertStationaryScalars(mass, spin, std::array{u, FilmJet(0.0) - Square(scale)});
     if (!radial || !constants) return {};
@@ -1021,12 +1066,16 @@ inline std::optional<AzimuthDerivative> DifferentiateFiniteAzimuth(
             const std::array period{half[0] * FilmJet(2.0), half[1] * FilmJet(2.0)};
             const auto initial =
                 FirstEquatorTravel(period, quadrature(asin_mu(chart.initial_mu)), chart.mu_rate);
-            return AzimuthPolarTerms{period, initial, quadrature(asin_mu(source_mu))};
+            return AzimuthPolarCommon{period, initial};
         };
+        const auto endpoint = [&] { return quadrature(asin_mu(source_mu)); };
         using Quadrature = AzimuthDerivativeCache::Quadrature;
         const auto rule = enclosed ? Quadrature::LatitudeGauss : Quadrature::LatitudePanels;
-        const auto [period, initial, final] =
-            cache ? cache->Polar(centre, source_mu, rule, calculate) : calculate();
+        const auto [period, initial, final] = [&] {
+            if (cache) return cache->Polar(centre, domain, source_mu, rule, calculate, endpoint);
+            const auto common = calculate();
+            return AzimuthPolarTerms{common.period, common.initial, endpoint()};
+        }();
         std::array<FilmJet, 2> target;
         for (unsigned i = 0; i < 2; ++i)
             target[i] = period[i] * FilmJet(winding) + initial[i] +
@@ -1055,6 +1104,22 @@ inline std::optional<AzimuthDerivative> DifferentiateFiniteAzimuth(
     };
     const auto sharp = derivative(enclosed, true);
     return sharp ? sharp : coarse;
+}
+
+inline std::optional<AzimuthDerivative> DifferentiateFiniteAzimuth(
+    double mass, double spin, Range centre, Range s, Range log_s, const StationaryChart& chart,
+    unsigned winding, bool approach, Range source_mu, AzimuthDerivativeCache* cache = nullptr) {
+    if (cache) {
+        if (const auto domain = cache->SeparationDomain(mass, spin, chart, s)) {
+            const auto proof = DifferentiateFiniteAzimuthOnDomain(
+                mass, spin, centre, s, log_s, *domain, chart, winding, approach, source_mu, cache);
+            if ((proof && Abs(proof->conditioned_radial_slope).lo > 0.0) ||
+                (domain->lo == s.lo && domain->hi == s.hi))
+                return proof;
+        }
+    }
+    return DifferentiateFiniteAzimuthOnDomain(mass, spin, centre, s, log_s, s, chart, winding,
+                                              approach, source_mu, nullptr);
 }
 
 }  // namespace sirius::core::relativity::finite_tail_detail

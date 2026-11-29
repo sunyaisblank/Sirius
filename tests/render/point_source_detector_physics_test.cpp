@@ -161,6 +161,41 @@ TEST(PointSourceDetector, HighWindingKerrLongitudeSlopeStaysNegative) {
         }
     }
 
+    const Range finite_band(0x1p-290, 0x1p-256);
+    detector::AzimuthDerivativeCache finite_cache(1.0, .9, northbound, finite_band);
+    for (const unsigned winding : {180U, 182U}) {
+        const Range log_depth(-double(winding) - 5.0, -double(winding) - 4.0);
+        const Range separation = detector::ExpBounds(log_depth);
+        const auto domain = finite_cache.SeparationDomain(1.0, .9, northbound, separation);
+        ASSERT_TRUE(domain);
+        EXPECT_EQ(domain->lo, 0.0);
+        EXPECT_EQ(domain->hi, finite_band.hi);
+        for (const auto radius : {branch_radius, turning_radius}) {
+            for (const auto latitude : {branch_latitude, Range(.71)}) {
+                for (const bool approach : {false, true}) {
+                    const auto individual = detector::DifferentiateFiniteAzimuth(
+                        1.0, .9, radius, separation, log_depth, northbound, winding, approach,
+                        latitude);
+                    const auto shared = detector::DifferentiateFiniteAzimuth(
+                        1.0, .9, radius, separation, log_depth, northbound, winding, approach,
+                        latitude, &finite_cache);
+                    ASSERT_TRUE(individual);
+                    ASSERT_TRUE(shared);
+                    for (const auto field :
+                         {&detector::AzimuthDerivative::conditioned_radial_slope,
+                          &detector::AzimuthDerivative::latitude_log_slope_magnitude,
+                          &detector::AzimuthDerivative::mu_speed}) {
+                        const auto expected = (*individual).*field;
+                        const auto actual = (*shared).*field;
+                        EXPECT_LE(actual.lo, expected.hi);
+                        EXPECT_GE(actual.hi, expected.lo);
+                    }
+                }
+            }
+        }
+    }
+    EXPECT_FALSE(finite_cache.SeparationDomain(1.0, .9, northbound, Range(0x1p-250)));
+
     // At the 63562 polar contact the latitude speed vanishes, but the
     // absolute sky Jacobian can be bounded using the angle chart.
     const Range contact_radius(0.28663957045020111, 0.28663957065020113);

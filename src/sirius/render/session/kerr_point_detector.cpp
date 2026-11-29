@@ -2078,7 +2078,8 @@ std::optional<std::array<double, 3>> BoundKerrDetectorCellsInPotential(
     std::optional<FiniteTurnScreen> turn_screen;
     const Range camera_frequency = Range(1.0) / (Range(0.0) - whole->energy);
     Range turn_response;
-    AzimuthDerivativeCache derivative_cache(mass, spin, *whole);
+    AzimuthDerivativeCache derivative_cache(
+        mass, spin, *whole, finite_cutoff ? std::optional(finite_scale) : std::nullopt);
     const auto cover_turn = [&](const AngularCatalogue::Entry& source, bool north) {
         if (!finite_cutoff) return false;
         if (!turn_screen)
