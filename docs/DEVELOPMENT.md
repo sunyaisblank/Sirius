@@ -39,6 +39,12 @@ CPack and compares the ZIP contents with the verified installation. The output
 contains an installable ZIP, the verified installed tree, their file hashes,
 and the render check's image digest.
 
+The macOS Vulkan CLI uses the installed SDK loader in `/usr/local/lib` or the
+Homebrew loader in `/opt/homebrew/lib`. For an SDK in a private directory,
+activate its environment before running the CLI or qualification. The build
+and installed CLI use the same loader search paths so installation preserves
+the executable bytes verified by the gate.
+
 Add `--json` to stream provisioning events to stdout and child diagnostics
 to stderr. The run also writes the same events to `events.jsonl`, with a run
 ID, source revision, phase, UTC timestamp, result, exit status and duration.

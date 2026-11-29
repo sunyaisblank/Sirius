@@ -1,5 +1,12 @@
 # === Install and packaging ===
 if(TARGET sirius)
+    if(APPLE AND TARGET sirius_backend)
+        # A strict install verifies the exact bytes tested in the build tree.
+        # Resolve the system-installed Vulkan loader without rewriting the CLI.
+        set_property(TARGET sirius PROPERTY BUILD_WITH_INSTALL_RPATH TRUE)
+        set_property(TARGET sirius APPEND PROPERTY INSTALL_RPATH
+            "/usr/local/lib" "/opt/homebrew/lib")
+    endif()
     install(TARGETS sirius RUNTIME DESTINATION bin)
     install(FILES assets/Starfield.png assets/Starfield.CREDIT.md
         DESTINATION share/sirius/assets)
