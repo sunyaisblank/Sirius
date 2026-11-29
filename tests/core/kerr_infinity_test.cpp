@@ -4,6 +4,7 @@
 #include "sirius/core/kerr_infinity.h"
 
 #include "sirius/core/metrics/kerr_schild_family.h"
+#include "sirius/core/spherical_continuation/turn_quadrature.h"
 
 #include <gtest/gtest.h>
 
@@ -13,6 +14,7 @@
 #include <cstdint>
 #include <limits>
 #include <numbers>
+#include <thread>
 
 namespace {
 using namespace sirius::core;
@@ -685,6 +687,26 @@ TEST(KerrInfinity, NearCriticalSchwarzschildDerivativeMatchesIndependentRadialIn
     for (unsigned row = 0; row < 2; ++row)
         EXPECT_NEAR(result->map.jacobian[row][0], Dot(screen[row], derivative), 2e-6);
     EXPECT_DOUBLE_EQ(result->map.determinant, 0);
+}
+
+TEST(KerrInfinity, ExteriorTurnReachesWorkLimitOnAWorkerStack) {
+    using finite_tail_detail::Range;
+    using finite_tail_detail::TurnQuadrature;
+
+    SphericalTailControl control;
+    // Force a deep left descent at an ordinary exterior turn. The
+    // panel limit must be reported even on a native worker stack.
+    control.absolute_tolerance = std::numeric_limits<double>::denorm_min();
+    control.relative_tolerance = 0.0;
+    control.maximum_panels = 1024;
+    TurnQuadrature quadrature(1.0, 1.0, Range(32.0), Range(20.0), 40.0, Range(4.0), control);
+    TurnQuadrature::Result result;
+    std::jthread worker([&] { result = quadrature.Run(); });
+    worker.join();
+
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error(), FiniteTailFailure::WorkLimit);
+    EXPECT_EQ(quadrature.panels, control.maximum_panels);
 }
 
 TEST(KerrInfinity, RejectsUnrepresentedInputsAndWorkExhaustion) {

@@ -586,6 +586,7 @@ set_tests_properties(
     KerrInfinity.RejectsHiddenRadialTurningPoint
     KerrInfinity.MassSpinAndRadiusScalingPreserveDirectionAndJacobian
     KerrInfinity.NearCriticalSchwarzschildDerivativeMatchesIndependentRadialIntegral
+    KerrInfinity.ExteriorTurnReachesWorkLimitOnAWorkerStack
     KerrInfinity.RejectsUnrepresentedInputsAndWorkExhaustion
     PROPERTIES LABELS "Mandatory;Correctness"
 )
