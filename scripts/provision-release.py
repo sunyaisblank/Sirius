@@ -144,23 +144,35 @@ def provision(preset: str, attestations: Path, output: Path,
               software_vulkan_bundle: Path | None, *, json_logs: bool = False) -> None:
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     run_id = uuid.uuid4().hex
-    output.mkdir(parents=True, exist_ok=False)
     staging = output / ".staging"
-    staging.mkdir()
     release = output / "release"
     build = ROOT / "bin" / preset
 
-    with (output / "events.jsonl").open("x", encoding="utf-8", newline="\n") as events:
+    def event_line(event: str, **fields) -> str:
+        row = {"schema": "sirius-provision-v1", "event": event,
+               "timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
+               "run_id": run_id, "revision": revision, "preset": preset, **fields}
+        return json.dumps(row, ensure_ascii=True)
+
+    try:
+        output.mkdir(parents=True, exist_ok=False)
+        event_log = (output / "events.jsonl").open("x", encoding="utf-8", newline="\n")
+    except (OSError, KeyboardInterrupt) as error:
+        if json_logs:
+            print(event_line("provision.started"), flush=True)
+            print(event_line("provision.finished", phase="prepare-output",
+                             status="interrupted" if isinstance(error, KeyboardInterrupt)
+                             else "failed", detail=failure_detail(error)), flush=True)
+        raise
+
+    with event_log:
         def record(event: str, **fields) -> None:
-            row = {"schema": "sirius-provision-v1", "event": event,
-                   "timestamp": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
-                   "run_id": run_id, "revision": revision, "preset": preset, **fields}
-            line = json.dumps(row, ensure_ascii=True)
-            print(line, file=events, flush=True)
+            line = event_line(event, **fields)
+            print(line, file=event_log, flush=True)
             if json_logs:
                 print(line, flush=True)
 
-        phase: str | None = None
+        phase: str | None = "prepare-output"
 
         @contextmanager
         def step(name: str) -> Iterator[None]:
@@ -188,7 +200,11 @@ def provision(preset: str, attestations: Path, output: Path,
             return subprocess.run(command, cwd=cwd, check=True, stdout=stdout)
 
         record("provision.started")
+        staging_created = False
+        published = False
         try:
+            staging.mkdir()
+            staging_created = True
             configure = ["cmake", "--preset", preset, "-DSIRIUS_ALIGNMENT_MODE=release",
                          "-DSIRIUS_REQUIRE_VULKAN_RUNTIME=ON",
                          f"-DSIRIUS_ATTESTATION_ROOT={attestations}",
@@ -245,11 +261,14 @@ def provision(preset: str, attestations: Path, output: Path,
                 (stage_release / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n",
                                                              encoding="utf-8")
                 stage_release.rename(release)
+                published = True
                 staging.rmdir()
             record("provision.finished", status="passed")
         except (OSError, ValueError, subprocess.CalledProcessError, KeyboardInterrupt) as error:
-            shutil.rmtree(release, ignore_errors=True)
-            shutil.rmtree(staging, ignore_errors=True)
+            if published:
+                shutil.rmtree(release, ignore_errors=True)
+            if staging_created:
+                shutil.rmtree(staging, ignore_errors=True)
             record("provision.finished", status="interrupted" if isinstance(error, KeyboardInterrupt)
                    else "failed", phase=phase, detail=failure_detail(error))
             raise
