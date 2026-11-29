@@ -14,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+import zipfile
 from unittest.mock import patch
 
 
@@ -392,6 +393,78 @@ class RelocatedRenderTest(unittest.TestCase):
                 self.assertTrue(terminal["diagnostic_tail"].endswith("last diagnostic\n"))
                 self.assertTrue(diagnostics.getvalue().startswith("first diagnostic\n"))
                 self.assertFalse((destination / ".staging").exists())
+
+    def test_provisioning_checks_staging_before_publishing_the_release(self):
+        (ROOT / "out").mkdir(exist_ok=True)
+        binary = "sirius.exe" if os.name == "nt" else "sirius"
+        raster = b"P6\n128 128\n255\n" + bytes(128 * 128 * 3 - 1) + b"\xff"
+        actual_verify = provision.verify_package
+        for leftover in (False, True):
+            with self.subTest(leftover=leftover), tempfile.TemporaryDirectory(
+                    prefix="provision-publication-", dir=ROOT / "out") as base:
+                root = Path(base)
+                destination = root / "run"
+                install_executable = None
+
+                def execute(command, **kwargs):
+                    nonlocal install_executable, relocated_executable
+                    result = b""
+                    if command[0] == "cmake" and command[1] == "--install":
+                        install_executable = Path(command[-1]) / "bin" / binary
+                        install_executable.parent.mkdir(parents=True)
+                        install_executable.write_bytes(b"executable fixture")
+                        install_executable.chmod(0o700)
+                    elif command[0] == "cpack":
+                        package_stage = Path(command[-1])
+                        package_stage.mkdir()
+                        with zipfile.ZipFile(package_stage / "Sirius.zip", "w") as archive:
+                            archive.write(relocated_executable, f"bin/{binary}")
+                    elif "info" in command:
+                        self.assertFalse(install_executable.exists())
+                        self.assertTrue(Path(command[0]).is_file())
+                        result = json.dumps({"release_ready": True, "ultimate_ideal": {
+                            "source_revision": "fixture"}}).encode()
+                    elif "render" in command:
+                        relocated_executable = Path(command[0])
+                        output = Path(command[command.index("--output") + 1])
+                        output.write_bytes(raster)
+                        result = json.dumps({"success": True, "state": "Complete",
+                                             "output": str(output)}).encode()
+                    return subprocess.CompletedProcess(command, 0, stdout=result)
+
+                def verify(*args):
+                    files = actual_verify(*args)
+                    if leftover:
+                        (destination / ".staging" / "unexpected.txt").write_text("fixture")
+                    return files
+
+                relocated_executable = None
+                with patch.object(provision, "source_revision", return_value="fixture"), \
+                        patch.object(provision, "run_command", side_effect=execute), \
+                        patch.object(provision, "verify_package", side_effect=verify), \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    if leftover:
+                        with self.assertRaises((OSError, ValueError)):
+                            provision.provision("linux-ci", root, destination, None, json_logs=True)
+                    else:
+                        provision.provision("linux-ci", root, destination, None, json_logs=True)
+
+                events = [json.loads(line) for line in (destination / "events.jsonl").read_text().splitlines()]
+                self.assertEqual((events[-2]["phase"], events[-2]["event"]), ("publish", "step.finished"))
+                self.assertFalse((destination / ".staging").exists())
+                release = destination / "release"
+                if leftover:
+                    self.assertFalse(release.exists())
+                    self.assertEqual((events[-1]["phase"], events[-1]["status"]), ("publish", "failed"))
+                    self.assertIn("unexpected", events[-1]["detail"])
+                else:
+                    self.assertEqual(events[-1]["status"], "passed")
+                    manifest = json.loads((release / "manifest.json").read_text())
+                    self.assertEqual(manifest["run_id"], events[-1]["run_id"])
+                    self.assertEqual({item["path"] for item in manifest["artifacts"]},
+                                     {"release/Sirius.zip", "release/readiness.json", f"release/installed/bin/{binary}"})
+                    self.assertEqual([item["path"] for item in manifest["installed_files"]],
+                                     [f"release/installed/bin/{binary}"])
 
     def test_requires_matching_status_and_complete_structured_ppm(self):
         (ROOT / "out").mkdir(exist_ok=True)

@@ -54,10 +54,11 @@ def source_revision() -> str:
     return revision
 
 
-def file_record(path: Path, root: Path) -> dict:
+def file_record(path: Path, staging: Path) -> dict:
     with path.open("rb") as source:
         digest = hashlib.file_digest(source, "sha256").hexdigest()
-    return {"path": path.relative_to(root).as_posix(),
+    published_path = Path("release") / path.relative_to(staging)
+    return {"path": published_path.as_posix(),
             "size_bytes": path.stat().st_size, "sha256": digest}
 
 
@@ -279,16 +280,14 @@ def provision(preset: str, attestations: Path, output: Path,
             with step("mandatory"):
                 run(["cmake", "--build", "--preset", preset, "--config", "Release",
                      "--target", "RunMandatoryTests"])
-            stage_release = staging / "release"
+            installed = staging / "installed"
             with step("install"):
-                stage_release.mkdir()
-                install = staging / "installed"
+                install = staging / "install-work"
                 run(["cmake", "--install", str(build), "--config", "Release",
                      "--prefix", str(install)])
-                install.rename(stage_release / "installed")
-            installed_binary = stage_release / "installed" / "bin" / (
-                "sirius.exe" if os.name == "nt" else "sirius")
-            readiness = stage_release / "readiness.json"
+                install.rename(installed)
+            installed_binary = installed / "bin" / ("sirius.exe" if os.name == "nt" else "sirius")
+            readiness = staging / "readiness.json"
             with step("relocated-readiness"):
                 result = run([str(installed_binary), "--json", "info", "readiness"],
                              cwd=output, capture=True)
@@ -310,24 +309,28 @@ def provision(preset: str, attestations: Path, output: Path,
                 packages = sorted(package_stage.glob("*.zip"))
                 if len(packages) != 1 or packages[0].stat().st_size == 0:
                     raise ValueError("CPack did not produce one nonempty release ZIP")
-                package = stage_release / packages[0].name
+                package = staging / packages[0].name
                 packages[0].rename(package)
                 shutil.rmtree(package_stage)
             with step("verify-package"):
-                installed_files = verify_package(
-                    package, stage_release / "installed", installed_binary, staging)
+                installed_files = verify_package(package, installed, installed_binary, staging)
             with step("publish"):
                 manifest = {"schema": "sirius-provisioned-release-v1", "run_id": run_id,
                             "revision": revision, "preset": preset,
                             "artifacts": [file_record(path, staging) for path in
                                           (package, installed_binary, readiness)],
                             "installed_files": installed_files, "relocated_render": render}
-                (stage_release / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n",
-                                                             encoding="utf-8")
+                manifest_path = staging / "manifest.json"
+                manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+                expected = {package, readiness, installed, manifest_path}
+                differences = set(staging.iterdir()) ^ expected
+                if differences:
+                    names = ", ".join(sorted(path.name for path in differences))
+                    raise ValueError(f"release staging has missing or unexpected entries ({names})")
                 if os.path.lexists(release):
                     raise FileExistsError(f"release publication destination exists: {release}")
-                stage_release.rename(release)
-                staging.rmdir()
+                staging.rename(release)
+                owns_staging = False
             record("provision.finished", status="passed", exit_code=0)
         except (OSError, ValueError, subprocess.CalledProcessError, KeyboardInterrupt) as error:
             if owns_staging:
