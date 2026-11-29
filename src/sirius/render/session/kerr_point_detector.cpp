@@ -1925,7 +1925,7 @@ std::optional<std::array<double, 3>> BoundKerrDetectorCellsInPotential(
     const DetectorCoordinate& film_origin, const PointDetectorFootprint& footprint,
     std::span<const PointDetectorCell> cells, const std::function<bool()>& cancelled,
     std::size_t& remaining, std::optional<Range> potential_slab,
-    std::optional<double> common_weight = std::nullopt) {
+    std::optional<double> common_weight = std::nullopt, bool* late_polar_contact = nullptr) {
     using core::KerrSchildParams;
     const auto& [mass, spin, charge, lambda] = launch.metric;
     if (!(mass > spin && spin > 0.0) || charge != 0.0 || lambda != 0.0 || !RoundingEnvironment() ||
@@ -2022,17 +2022,32 @@ std::optional<std::array<double, 3>> BoundKerrDetectorCellsInPotential(
         return true;
     };
     if (maximum_potential >= 0.0 && unbounded_polar_contact()) {
-        if (potential_slab || remaining == 0) return {};
+        if (potential_slab) {
+            if (late_polar_contact) *late_polar_contact = true;
+            return {};
+        }
+        if (remaining == 0) return {};
         // Near capture a correlated film enclosure may separate the
         // contact. The rest has a strictly finite flight time.
-        const double cut = minimum_potential * .25;
+        double cut = minimum_potential * .25;
         if (!(minimum_potential < cut && cut < 0.0)) return {};
-        const auto bound = [&](Range slab) {
+        const auto bound = [&](Range slab, bool* polar_contact = nullptr) {
             return BoundKerrDetectorCellsInPotential(catalogue, brightness, lens, camera, launch,
                                                      film_origin, footprint, cells, cancelled,
-                                                     remaining, slab, common_weight);
+                                                     remaining, slab, common_weight, polar_contact);
         };
-        const auto late = bound(Range(cut, 0.0));
+        bool polar_contact = false;
+        auto late = bound(Range(cut, 0.0), &polar_contact);
+        // Retry only when the rejected slab still enclosed a polar contact.
+        // Both lookups use the original ledger. The second cut still covers
+        // the entire escaping domain in the two closed slabs.
+        if (!late && polar_contact && remaining != 0) {
+            const double tighter_cut = cut * .25;
+            if (cut < tighter_cut && tighter_cut < 0.0) {
+                cut = tighter_cut;
+                late = bound(Range(cut, 0.0));
+            }
+        }
         if (!late) return {};
         const auto finite = bound(Range(minimum_potential, cut));
         if (!finite) return {};
