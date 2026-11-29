@@ -65,7 +65,9 @@ events. The render session reports its terminal state once. Retained
 Vulkan reports changing progress at 30-second intervals and reports once
 while its counters stay unchanged. `--verbose` adds state transitions and
 per-stage numerical and dispatch counters. The interactive progress bar is
-drawn only on a terminal.
+drawn only on a terminal. The native viewer input transcript records the
+first provisional tile for each generation and resolution, alongside
+completed frames and input callbacks.
 
 Pull requests run the three platform compile and authority checks. An explicit
 CI dispatch can produce native build records and can opt into runtime and

@@ -28,6 +28,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 namespace sirius::app {
@@ -52,6 +53,7 @@ struct ViewerCallbackState {
     InteractiveViewer* viewer = nullptr;
     std::ostream* transcript = nullptr;
     std::mutex transcript_mutex;
+    std::tuple<std::uint64_t, int, int> last_transcript_preview{};
     bool mouse_dragging = false;
 };
 
@@ -474,6 +476,9 @@ int ViewCommand::Execute(const std::vector<std::string>& args, const GlobalOptio
         }
         if (callback_state.transcript != nullptr) {
             std::lock_guard<std::mutex> lock(callback_state.transcript_mutex);
+            const auto preview = std::tuple{generation, width, height};
+            if (callback_state.last_transcript_preview == preview) return;
+            callback_state.last_transcript_preview = preview;
             *callback_state.transcript << "tile-preview-published generation=" << generation
                                        << " width=" << width << " height=" << height << '\n'
                                        << std::flush;
