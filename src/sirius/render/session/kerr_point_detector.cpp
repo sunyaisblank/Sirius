@@ -1865,14 +1865,14 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidatesOnce(
                                           clip(source.film), *sky, source.direction.signed_latitude,
                                           source.direction.azimuth, cancelled, true);
                 if (!image.empty && !image.root && refine_conditioned) {
-                    std::array film{x, y};
-                    if (ExcludesConditionedSource(lens, camera, metric, launch, origin, film,
+                    std::array source_film{x, y};
+                    if (ExcludesConditionedSource(lens, camera, metric, launch, origin, source_film,
                                                   *state, sky->quarter, source.direction,
                                                   cancelled))
                         continue;
-                    image =
-                        ProveConditionedImage(lens, camera, metric, launch, origin, *state, bounds,
-                                              film, sky->quarter, source.direction, cancelled);
+                    image = ProveConditionedImage(lens, camera, metric, launch, origin, *state,
+                                                  bounds, source_film, sky->quarter,
+                                                  source.direction, cancelled);
                 }
                 if (image.empty) continue;
                 retained[retained_count++] = source.index;
