@@ -233,14 +233,13 @@ else
 fi
 
 say "[4/6] create a native Vulkan window, publish a frame, and inject host input events"
-# GLFW otherwise prefers native Wayland under WSLg. This evidence producer
-# deliberately selects XWayland so xdotool can discover the window and deliver
-# events through the X server's native event queue.
-WAYLAND_DISPLAY= SIRIUS_VIEWER_INPUT_TRANSCRIPT="$TRANSCRIPT" \
+# GLFW can connect to the default Wayland socket even without WAYLAND_DISPLAY.
+# Select X11 explicitly so discovery and native input use the same window system.
+env -u WAYLAND_DISPLAY XDG_SESSION_TYPE=x11 SIRIUS_VIEWER_INPUT_TRANSCRIPT="$TRANSCRIPT" \
     "$SIRIUS" view --backend vulkan --width 1024 --height 768 >>"$LOG" 2>&1 &
 VIEWER_PID="$!"
 
-WINDOW_IDS="$(timeout 30s xdotool search --sync --onlyvisible --pid "$VIEWER_PID" \
+WINDOW_IDS="$(timeout 30s xdotool search --sync --onlyvisible --all --pid "$VIEWER_PID" \
     --name '^Sirius -')" || {
     say "no visible Sirius viewer window appeared within 30 seconds"
     exit 1
