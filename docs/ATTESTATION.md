@@ -228,10 +228,11 @@ SIRIUS_REUSE_QUALIFICATION_ATTESTATION=/absolute/path/to/hardware-attestation.js
 that hardware record, then requires its exact source revision, WSL2 platform,
 complete Radeon 780M/Dozen device object, qualification candidate bytes,
 alignment/Mandatory receipts, CTest registration/JUnit, and all governed product
-hashes to equal the live viewer volume. Only those authority artifacts and the
-verified upstream transcript are copied; stale, circular viewer, native-Linux,
-wrong-driver, cross-device, or altered-resource reuse fails before a window is
-created. The viewer still must publish a new Vulkan frame and receive new native
+hashes to equal the live viewer volume. It hardlinks the sealed authority and
+upstream transcript read-only. Place the viewer output and hardware record on
+the same filesystem. Stale, circular viewer, native-Linux, wrong-driver,
+cross-device, or altered-resource reuse fails before a window is created. The
+viewer still must publish a new Vulkan frame and receive new native
 keyboard, cursor and scroll callbacks. Thus one physical qualification estate can
 support both records without reusing either domain's physical observation.
 

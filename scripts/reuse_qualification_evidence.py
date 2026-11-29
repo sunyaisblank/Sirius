@@ -3,8 +3,8 @@
 
 The helper never creates an attestation and never runs tests, rendering, or a
 viewer.  It verifies an already complete hardware record, proves that its exact
-candidate/device/platform equal the live WSL2 viewer environment, and copies
-only the qualification authority artifacts consumed by validate-viewer.sh.
+candidate/device/platform equal the live WSL2 viewer environment, and hardlinks
+only the sealed qualification authority consumed by validate-viewer.sh.
 """
 
 from __future__ import annotations
@@ -108,11 +108,15 @@ def classify_reusable_record(document: dict) -> dict[str, dict]:
     return {name: artifacts[name] for name in required}
 
 
-def resolved_artifact(record_path: Path, record: dict) -> Path:
+def artifact_relative_path(record: dict) -> Path:
     relative = record.get("path")
     require(isinstance(relative, str) and relative,
             "upstream artifact has no relative path")
-    path = (record_path.parent / relative).resolve()
+    return Path(relative)
+
+
+def resolved_artifact(record_path: Path, record: dict) -> Path:
+    path = (record_path.parent / artifact_relative_path(record)).resolve()
     require(path.is_relative_to(record_path.parent.resolve()) and path.is_file(),
             "upstream artifact escapes or is missing from its record bundle")
     require(type(record.get("bytes")) is int and path.stat().st_size == record["bytes"],
@@ -125,9 +129,9 @@ def resolved_artifact(record_path: Path, record: dict) -> Path:
 def find_device_inventory(document: dict, record_path: Path) -> Path:
     matches = []
     for record in document["artifacts"].values():
-        path = resolved_artifact(record_path, record)
-        if path.suffix.casefold() != ".json":
+        if artifact_relative_path(record).suffix.casefold() != ".json":
             continue
+        path = resolved_artifact(record_path, record)
         try:
             value = json.loads(path.read_text(encoding="utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
@@ -172,16 +176,19 @@ def find_execution_transcript(document: dict, record_path: Path) -> Path:
     }
     matches = []
     for record in document["artifacts"].values():
-        path = resolved_artifact(record_path, record)
-        if path.suffix.casefold() not in {".log", ".txt"}:
+        if artifact_relative_path(record).suffix.casefold() not in {".log", ".txt"}:
             continue
-        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-        has_test_summary = any(
-            line.startswith("100% tests passed, 0 tests failed out of ")
-            for line in lines
-        )
-        if expected_lines <= set(lines) and has_test_summary:
-            matches.append(path)
+        path = resolved_artifact(record_path, record)
+        missing = expected_lines.copy()
+        has_test_summary = False
+        with path.open(encoding="utf-8", errors="replace") as log:
+            for line in log:
+                missing.discard(line.rstrip("\n"))
+                if line.startswith("100% tests passed, 0 tests failed out of "):
+                    has_test_summary = True
+                if not missing and has_test_summary:
+                    matches.append(path)
+                    break
     require(len(matches) == 1,
             "upstream hardware record must contain one complete execution transcript")
     return matches[0]
@@ -209,9 +216,10 @@ def verify_current_volume(
     }
     for artifact_name, relative in comparisons.items():
         current = resource_root / relative
-        source = resolved_artifact(record_path, reusable[artifact_name])
-        require(current.is_file() and current.stat().st_size == source.stat().st_size
-                and sha256(current) == sha256(source),
+        source = reusable[artifact_name]
+        resolved_artifact(record_path, source)
+        require(current.is_file() and current.stat().st_size == source["bytes"]
+                and sha256(current) == source["sha256"],
                 f"live viewer resource differs from upstream authority: {relative}")
 
 
@@ -266,30 +274,36 @@ def prepare_reuse(
         "live viewer candidate did not preserve the selected device")
     verify_live_identity(document, expected_revision, inventory, selected)
 
+    sources = {
+        destination: resolved_artifact(record_path, reusable[name])
+        for name, destination in FIXED_ARTIFACTS.items()
+    }
+    for name in PRODUCT_ARTIFACTS:
+        sources[name] = resolved_artifact(record_path, reusable[name])
+    sources["reused-device-inventory.json"] = find_device_inventory(document, record_path)
+    sources["reused-qualification-transcript.log"] = find_execution_transcript(document, record_path)
+
+    # The upstream verifier has sealed these inputs. Both bundles consume
+    # them read-only, and the viewer's own transcript is written separately.
     output_dir.mkdir(parents=True, exist_ok=True)
-    for source_name, destination_name in FIXED_ARTIFACTS.items():
-        destination = output_dir / destination_name
-        require(not destination.exists(),
-                f"viewer reuse destination already exists: {destination.name}")
-        shutil.copy2(resolved_artifact(record_path, reusable[source_name]), destination)
-    for artifact_name in PRODUCT_ARTIFACTS:
-        destination = output_dir / artifact_name
-        require(not destination.exists(),
-                f"viewer reuse destination already exists: {destination.name}")
-        shutil.copy2(resolved_artifact(record_path, reusable[artifact_name]), destination)
-    inventory_source = find_device_inventory(document, record_path)
-    shutil.copy2(inventory_source, output_dir / "reused-device-inventory.json")
-    transcript_source = find_execution_transcript(document, record_path)
-    shutil.copy2(
-        transcript_source, output_dir / "reused-qualification-transcript.log"
-    )
+    linked = []
+    try:
+        for name, source in sources.items():
+            destination = output_dir / name
+            destination.hardlink_to(source)
+            linked.append(destination)
+    except OSError:
+        for destination in linked:
+            destination.unlink()
+        raise
     return {
         "schema_version": 1,
         "kind": "sirius-qualification-evidence-reuse",
         "source_revision": expected_revision,
         "upstream_domains": document["domains"],
         "selected_device_index": selected["index"],
-        "copied_authority_artifacts": len(FIXED_ARTIFACTS) + len(PRODUCT_ARTIFACTS) + 2,
+        "copied_authority_artifacts": len(linked),
+        "materialization": "hardlink",
         "promotable": False,
     }
 
