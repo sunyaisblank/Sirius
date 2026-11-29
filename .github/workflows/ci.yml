@@ -624,6 +624,32 @@ jobs:
         run: |
           command -v slangc
           command -v spirv-val
+      - name: Configure strict native-build candidate
+        run: >-
+          cmake --preset macos
+          -DSIRIUS_ALIGNMENT_MODE=qualification
+          -DSIRIUS_REQUIRE_VULKAN_RUNTIME=ON
+      - name: Exact native-build evidence gate
+        run: cmake --build --preset macos --target RunNativeBuildEvidence -j3
+      - name: Native build attestation
+        run: >-
+          python3 scripts/verify-attestation.py --record-build
+          --domain macos-native-build --platform macos
+          --source-revision ${{ github.sha }}
+          --source-root .
+          --artifact bin/macos/generated/sirius/native_build_gate_junit.xml
+          --alignment-receipt bin/macos/generated/sirius/alignment_receipt.json
+          --native-build-gate bin/macos/generated/sirius/native_build_gate.json
+          --native-build-gate-log bin/macos/generated/sirius/native_build_gate_ctest.log
+          --qualification-executable bin/macos/src/sirius/app/sirius
+          --test-dir bin/macos
+          --output attestations/native-build/macos/macos-build.json
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: sirius-macos-full-native-attestation
+          path: attestations/native-build/macos
+      - name: Prove the SDK MoltenVK runtime
+        run: |
           test -f "$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json"
           echo "VK_DRIVER_FILES=$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json" >> "$GITHUB_ENV"
           export VK_DRIVER_FILES="$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json"
@@ -659,25 +685,6 @@ jobs:
           name: sirius-macos-moltenvk-attestation
           path: ${{ runner.temp }}/sirius-macos-runtime
           if-no-files-found: error
-      - name: Exact native-build evidence gate
-        run: cmake --build --preset macos --target RunNativeBuildEvidence -j3
-      - name: Native build attestation
-        run: >-
-          python3 scripts/verify-attestation.py --record-build
-          --domain macos-native-build --platform macos
-          --source-revision ${{ github.sha }}
-          --source-root .
-          --artifact bin/macos/generated/sirius/native_build_gate_junit.xml
-          --alignment-receipt bin/macos/generated/sirius/alignment_receipt.json
-          --native-build-gate bin/macos/generated/sirius/native_build_gate.json
-          --native-build-gate-log bin/macos/generated/sirius/native_build_gate_ctest.log
-          --qualification-executable bin/macos/src/sirius/app/sirius
-          --test-dir bin/macos
-          --output attestations/native-build/macos/macos-build.json
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: sirius-macos-full-native-attestation
-          path: attestations/native-build/macos
       - name: Preserve gate diagnostics
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

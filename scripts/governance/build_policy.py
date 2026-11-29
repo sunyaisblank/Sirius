@@ -694,6 +694,9 @@ def integration_boundary_errors(workflow: str) -> list[str]:
             if (len(producers) == 1 and len(runtime_uploads) == 1
                     and steps.index(runtime_uploads[0]) <= steps.index(producers[0])):
                 errors.append("macOS runtime upload precedes its verified producer")
+            if (len(provision) == 1 and len(native_uploads) == 1
+                    and steps.index(native_uploads[0]) >= steps.index(provision[0])):
+                errors.append("macOS native-build evidence must publish before runtime provisioning")
     return errors
 
 
@@ -802,8 +805,6 @@ def verify_integration_boundary_policy() -> None:
             f"  {name}:\n    if: "
             f"{MACOS_QUALIFICATION_CONDITION if name == 'macos-build' else FULL_QUALIFICATION_CONDITION}\n"
             "    steps:\n"
-            + (MACOS_PROVIDER_PROVISION_STEP + MACOS_RUNTIME_PROVENANCE_STEP + MACOS_RUNTIME_PRODUCER_STEP
-               + macos_runtime_upload if name == "macos-build" else "")
             + (
                 "      - uses: actions/upload-artifact@0123456789012345678901234567890123456789\n"
                 "        with:\n"
@@ -811,6 +812,8 @@ def verify_integration_boundary_policy() -> None:
                 f"          path: attestations/native-build/{name.removesuffix('-build')}\n"
                 if name in {"windows-build", "macos-build"} else ""
             )
+            + (MACOS_PROVIDER_PROVISION_STEP + MACOS_RUNTIME_PROVENANCE_STEP + MACOS_RUNTIME_PRODUCER_STEP
+               + macos_runtime_upload if name == "macos-build" else "")
             + (macos_diagnostics if name == "macos-build" else
                windows_diagnostics if name == "windows-build" else diagnostics)
             for name in FULL_QUALIFICATION_JOBS
@@ -1002,6 +1005,11 @@ def verify_integration_boundary_policy() -> None:
         "            bin/windows-msvc/generated/sirius/**\n", 1)
     mutations["preflight diagnostics in integration job"] = valid.replace(
         diagnostics, windows_diagnostics, 1)
+    mutations["macOS provider can block native build evidence"] = valid.replace(
+        MACOS_PROVIDER_PROVISION_STEP, "", 1).replace(
+        f"  macos-build:\n    if: {MACOS_QUALIFICATION_CONDITION}\n    steps:\n",
+        f"  macos-build:\n    if: {MACOS_QUALIFICATION_CONDITION}\n    steps:\n"
+        + MACOS_PROVIDER_PROVISION_STEP, 1)
     mutations["macOS provision after current-source runtime"] = valid.replace(
         MACOS_PROVIDER_PROVISION_STEP, "", 1).replace(
         MACOS_RUNTIME_PRODUCER_STEP, MACOS_RUNTIME_PRODUCER_STEP + MACOS_PROVIDER_PROVISION_STEP, 1)
