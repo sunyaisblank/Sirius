@@ -359,8 +359,11 @@ inline std::optional<AffineFilmMap> EncloseAffineFilmMap(
         quarter = *source_quarter;
     }
     const bool crosses_quarter = !source_quarter && quarter != last;
-    if (crosses_quarter &&
-        (mode != FilmMapMode::CoverAdjacentQuarter || source || last - quarter != 1))
+    // Discovery can use a continuous two-quarter enclosure after the same
+    // polar refinement. Root proofs still require one regular quarter.
+    const bool covers_adjacent = mode == FilmMapMode::Fast ||
+                                 mode == FilmMapMode::CoverAdjacentQuarter;
+    if (crosses_quarter && (!covers_adjacent || source || last - quarter != 1))
         return {};
     // The integrands depend on sin²(angle). At a latitude turn, the
     // primitive remains continuous beyond pi/2 and reflects the latitude.
