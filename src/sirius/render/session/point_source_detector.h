@@ -91,11 +91,17 @@ struct PointDetectorResult {
     PointDetectorStatistics statistics;
 };
 
+struct PointDetectorFailureCause {
+    PointDetectorFailure reason;
+    std::optional<PointDetectorWorkLimit> work_limit = {};
+};
+
 struct PointDetectorError {
     PointDetectorFailure reason;
     PointDetectorStatistics statistics;
     std::optional<PointDetectorWorkLimit> work_limit = {};
-    std::optional<PointDetectorWorkLimit> shared_work_limit = {};
+    // The closest failed shared attempt on the path to the failed retry.
+    std::optional<PointDetectorFailureCause> shared_failure = {};
 };
 
 using PointDetectorSampler = std::function<std::expected<PointDetectorProbe, PointDetectorFailure>(

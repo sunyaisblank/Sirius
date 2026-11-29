@@ -1268,6 +1268,7 @@ TEST(PointSourceDetector, GroupNeverPublishesEarlierLeavesAfterFailureOrCancella
         EvaluatePointDetectorGroup(catalogue, 1, footprints, sample, [&] { return calls > 500; });
     ASSERT_FALSE(cancelled);
     EXPECT_EQ(cancelled.error().reason, PointDetectorFailure::Cancelled);
+    EXPECT_FALSE(cancelled.error().shared_failure);
     auto invalid_policy = PointDetectorPolicy{};
     invalid_policy.maximum_probes = 65537;
     calls = 0;
@@ -1299,7 +1300,29 @@ TEST(PointSourceDetector, GroupNeverPublishesEarlierLeavesAfterFailureOrCancella
     ASSERT_FALSE(exhausted);
     EXPECT_EQ(exhausted.error().reason, PointDetectorFailure::WorkLimit);
     EXPECT_EQ(exhausted.error().work_limit, PointDetectorWorkLimit::RetryAllowance);
-    EXPECT_EQ(exhausted.error().shared_work_limit, PointDetectorWorkLimit::CandidateVisits);
+    ASSERT_TRUE(exhausted.error().shared_failure);
+    EXPECT_EQ(exhausted.error().shared_failure->reason, PointDetectorFailure::WorkLimit);
+    EXPECT_EQ(exhausted.error().shared_failure->work_limit,
+              PointDetectorWorkLimit::CandidateVisits);
+
+    auto terminal_policy = PointDetectorPolicy{};
+    terminal_policy.minimum_depth = terminal_policy.maximum_depth = 1;
+    terminal_policy.maximum_cells = 1;
+    const auto partial_visibility = [&](DetectorCoordinate q) {
+        return q[0] < 0 ? visible(q) : PointDetectorProbe{};
+    };
+    const PointDetectorCandidateQuery decline_query =
+        [](const PointDetectorCell&, std::size_t&, PointDetectorQueryMode,
+           std::span<const std::uint32_t>) -> std::optional<PointDetectorCandidates> { return {}; };
+    const auto unresolved =
+        EvaluatePointDetectorGroup(local_stars, 1, adjacent, partial_visibility, {},
+                                   terminal_policy, {}, {}, {}, {}, decline_query);
+    ASSERT_FALSE(unresolved);
+    EXPECT_EQ(unresolved.error().reason, PointDetectorFailure::WorkLimit);
+    EXPECT_EQ(unresolved.error().work_limit, PointDetectorWorkLimit::RetryAllowance);
+    ASSERT_TRUE(unresolved.error().shared_failure);
+    EXPECT_EQ(unresolved.error().shared_failure->reason, PointDetectorFailure::Unresolved);
+    EXPECT_FALSE(unresolved.error().shared_failure->work_limit);
 }
 
 TEST(PointSourceDetector, SharedDiscoveryDeclinesMalformedExhaustedAndCancelledBatches) {

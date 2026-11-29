@@ -2398,11 +2398,11 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
         struct Failure {
             PointDetectorFailure reason;
             std::optional<PointDetectorWorkLimit> work_limit = {};
-            std::optional<PointDetectorWorkLimit> shared_work_limit = {};
+            std::optional<PointDetectorFailureCause> shared_failure = {};
         };
         const auto evaluate =
             [&](auto&& self, std::span<std::size_t> subset,
-                std::optional<PointDetectorWorkLimit> shared_work_limit) -> std::optional<Failure> {
+                std::optional<PointDetectorFailureCause> shared_failure) -> std::optional<Failure> {
             if (cancelled && cancelled()) return Failure{PointDetectorFailure::Cancelled};
             const bool partitioned =
                 query &&
@@ -2439,7 +2439,8 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                 }
                 if (batch.error().reason == PointDetectorFailure::Cancelled)
                     return Failure{batch.error().reason, batch.error().work_limit};
-                if (batch.error().work_limit) shared_work_limit = batch.error().work_limit;
+                shared_failure =
+                    PointDetectorFailureCause{batch.error().reason, batch.error().work_limit};
             }
             // The supplemental allowance only controls speculative shared
             // attempts. Spatial sorting can still assemble adjacent beams
@@ -2462,8 +2463,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                             policy.maximum_candidate_visits, sector_work[i].candidate_visits);
                         if (!ValidPolicy(leaf_policy))
                             return Failure{PointDetectorFailure::WorkLimit,
-                                           PointDetectorWorkLimit::RetryAllowance,
-                                           shared_work_limit};
+                                           PointDetectorWorkLimit::RetryAllowance, shared_failure};
                     }
                     const auto& footprint = footprints[index];
                     const auto& m = footprint.chart_from_standard;
@@ -2541,7 +2541,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                         return Failure{leaf.error().reason, leaf.error().work_limit,
                                        leaf.error().reason == PointDetectorFailure::Cancelled
                                            ? std::nullopt
-                                           : shared_work_limit};
+                                           : shared_failure};
                     result.samples[index] = {leaf->rgb, leaf->estimated_error};
                 }
                 return std::nullopt;
@@ -2559,13 +2559,12 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                 return first == second ? a < b : first < second;
             });
             const auto middle = subset.size() / 2;
-            if (const auto error = self(self, subset.first(middle), shared_work_limit))
-                return error;
-            return self(self, subset.subspan(middle), shared_work_limit);
+            if (const auto error = self(self, subset.first(middle), shared_failure)) return error;
+            return self(self, subset.subspan(middle), shared_failure);
         };
         if (const auto error = evaluate(evaluate, std::span(indices), std::nullopt))
             return std::unexpected(PointDetectorError{error->reason, statistics, error->work_limit,
-                                                      error->shared_work_limit});
+                                                      error->shared_failure});
         result.statistics = statistics;
         return result;
     } catch (const std::bad_alloc&) {

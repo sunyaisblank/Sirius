@@ -416,17 +416,22 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                     const auto& work = error.statistics;
                     const auto resource = error.work_limit ? DetectorResourceName(*error.work_limit)
                                                            : std::string_view{};
+                    const auto shared_reason =
+                        error.shared_failure ? DetectorFailureName(error.shared_failure->reason)
+                                             : std::string_view{};
                     const auto shared_resource =
-                        error.shared_work_limit ? DetectorResourceName(*error.shared_work_limit)
-                                                : std::string_view{};
+                        error.shared_failure && error.shared_failure->work_limit
+                            ? DetectorResourceName(*error.shared_failure->work_limit)
+                            : std::string_view{};
                     sample_error.emplace(
                         base::ErrorDomain::kPhysics, "shade block",
                         std::format(
                             "block ({}, {}), sample {}: point detector failure reason={}{}{}, "
-                            "probes={}, cells={}, candidate_visits={}{}{}",
+                            "probes={}, cells={}, candidate_visits={}{}{}{}{}",
                             x, y, current_sample, DetectorFailureName(error.reason),
                             resource.empty() ? "" : " resource=", resource, work.probes, work.cells,
                             work.candidate_visits,
+                            shared_reason.empty() ? "" : ", shared_reason=", shared_reason,
                             shared_resource.empty() ? "" : ", shared_resource=", shared_resource));
                     return;
                 }
