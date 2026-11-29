@@ -58,3 +58,7 @@ event-root localization tests. Regenerate them explicitly with the same mpmath
 interpreter used above; normal builds consume the checked-in headers.
 Pass `--json-output <path>` to the dense or Dopri generator to inspect the
 full-precision reference report.
+
+`schwarzschild_endpoint_reference.py --generate --output-dir <directory>`
+regenerates the additional Schwarzschild Endpoint header. Add
+`--json-output <path>` to write the full-precision report.

@@ -79,10 +79,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--generate', action='store_true', required=True)
     parser.add_argument('--output-dir', type=Path, default=W)
+    parser.add_argument('--json-output', type=Path, help='Write the optional full-precision report')
     args = parser.parse_args()
-    args.output_dir.mkdir(parents=True, exist_ok=True)
-    paths = [args.output_dir / ('schwarzschild_endpoint_reference.' + suffix) for suffix in ('json', 'h')]
-    assert not any(path.exists() for path in paths), 'Refusing to overwrite frozen references'
+    header = args.output_dir / 'schwarzschild_endpoint_reference.h'
+    paths = [header]
+    if args.json_output is not None:
+        if args.json_output.resolve() == header.resolve():
+            parser.error('the JSON report and the header must have different paths')
+        paths.append(args.json_output)
+    if any(path.exists() or path.is_symlink() for path in paths):
+        parser.error('refusing to overwrite frozen references')
+    for path in paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
     authorities = [Path(__file__).resolve(), F / 'endpoint_factor_reference.py',
                    F / 'endpoint_factor_reference.json', F / 'endpoint_factor_reference.h',
                    F / 'endpoint_reference.py', F / 'endpoint_reference.json', F / 'endpoint_reference.h',
@@ -144,8 +152,12 @@ def main():
     assert len(ends) == len(cases)
     for index, line in enumerate(ends):
         lines[line] = '}},' + ('true' if cases[index]['admission_required'] else 'false') + '},'
-    paths[0].write_text(json.dumps(document, indent=2, sort_keys=True) + '\n')
-    paths[1].write_text('\n'.join(lines) + '\n')
+    with header.open('x', encoding='utf-8', newline='\n') as stream:
+        stream.write('\n'.join(lines) + '\n')
+    if args.json_output is not None:
+        with args.json_output.open('x', encoding='utf-8', newline='\n') as stream:
+            json.dump(document, stream, indent=2, sort_keys=True)
+            stream.write('\n')
     print(json.dumps({'cases': len(cases), 'required_admission_cases': 23, 'admission_boundary_probes': 4,
                       'root_alternatives': sum(len(c['alternatives']) for c in cases), 'device_calls': 0,
                       'outputs': {str(path): identity(path) for path in paths}}), flush=True)
