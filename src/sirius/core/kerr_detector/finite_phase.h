@@ -6,31 +6,50 @@ namespace sirius::core::relativity::finite_tail_detail {
 
 using PhasePair = std::array<Range, 2>;
 
+struct PhaseGaussRule {
+    Range width, far_weight, near_weight, error_factor;
+    std::array<Range, 4> nodes;
+
+    static PhaseGaussRule ForPanel(Range left, Range right) {
+        const Range width = right - left;
+        const Range middle = (left + right) * Range(.5), half = width * Range(.5);
+        const Range split = Range(2.0) * sqrt(Range(6.0) / Range(5.0));
+        const Range far = half * sqrt((Range(3.0) + split) / Range(7.0));
+        const Range near = half * sqrt((Range(3.0) - split) / Range(7.0));
+        return {width,
+                (Range(18.0) - sqrt(Range(30.0))) / Range(72.0),
+                (Range(18.0) + sqrt(Range(30.0))) / Range(72.0),
+                Square(Square(Square(width))) * width / Range(44100.0),
+                {middle - far, middle + far, middle - near, middle + near}};
+    }
+
+    template <typename Scalar>
+    std::array<Scalar, 2> Integrate(const std::array<std::array<Scalar, 2>, 4>& values,
+                                    const std::array<TaylorSeries<8>, 2>& expansion) const {
+        const auto& [a, b, c, d] = values;
+        std::array<Scalar, 2> result;
+        for (unsigned i = 0; i < result.size(); ++i) {
+            const double error = (error_factor * Abs(expansion[i].coefficient[8])).hi;
+            result[i] = Scalar(width) *
+                        ((a[i] + b[i]) * Scalar(far_weight) + (c[i] + d[i]) * Scalar(near_weight));
+            const Range remainder(-error, error);
+            if constexpr (std::is_same_v<Scalar, PupilAffine>)
+                result[i].remainder = result[i].remainder + remainder;
+            else
+                result[i] = result[i] + remainder;
+        }
+        return result;
+    }
+};
+
 template <typename Scalar = Range, typename Function>
 std::array<Scalar, 2> PhaseGaussPanel(Range left, Range right, const Function& integrand) {
-    const Range width = right - left, middle = (left + right) * Range(.5), half = width * Range(.5);
-    const Range split = Range(2.0) * sqrt(Range(6.0) / Range(5.0));
-    const Range far = half * sqrt((Range(3.0) + split) / Range(7.0));
-    const Range near = half * sqrt((Range(3.0) - split) / Range(7.0));
-    const Range w0 = (Range(18.0) - sqrt(Range(30.0))) / Range(72.0);
-    const Range w1 = (Range(18.0) + sqrt(Range(30.0))) / Range(72.0);
-
-    const auto a = integrand(Scalar(middle - far)), b = integrand(Scalar(middle + far));
-    const auto c = integrand(Scalar(middle - near)), d = integrand(Scalar(middle + near));
-    using Series = TaylorSeries<8>;
-    const auto all = integrand(Series::Variable(left.lo, right.hi));
-    const Range factor = Square(Square(Square(width))) * width / Range(44100.0);
-    std::array<Scalar, 2> result;
-    for (unsigned i = 0; i < 2; ++i) {
-        const double error = (factor * Abs(all[i].coefficient[8])).hi;
-        result[i] = Scalar(width) * ((a[i] + b[i]) * Scalar(w0) + (c[i] + d[i]) * Scalar(w1));
-        const Range remainder(-error, error);
-        if constexpr (std::is_same_v<Scalar, PupilAffine>)
-            result[i].remainder = result[i].remainder + remainder;
-        else
-            result[i] = result[i] + remainder;
-    }
-    return result;
+    const auto rule = PhaseGaussRule::ForPanel(left, right);
+    const auto& [a, b, c, d] = rule.nodes;
+    const std::array values{integrand(Scalar(a)), integrand(Scalar(b)), integrand(Scalar(c)),
+                            integrand(Scalar(d))};
+    const auto expansion = integrand(TaylorSeries<8>::Variable(left.lo, right.hi));
+    return rule.Integrate(values, expansion);
 }
 
 struct FiniteRadialPhase {

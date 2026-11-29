@@ -126,7 +126,35 @@ struct PolarIntegralTable {
     }
 };
 
+struct PolarIntegralMesh {
+    struct Panel {
+        PhaseGaussRule rule;
+        std::array<Range, 4> sine_squared;
+        TaylorSeries<8> sine_squared_expansion;
+    };
+
+    std::array<Panel, PolarIntegralTable::count> panels;
+    double widest = 0.0;
+
+    PolarIntegralMesh() {
+        for (unsigned i = 0; i < panels.size(); ++i) {
+            const Range lo(PolarIntegralTable::node(i)), hi(PolarIntegralTable::node(i + 1));
+            auto& panel = panels[i];
+            panel.rule = PhaseGaussRule::ForPanel(lo, hi);
+            std::ranges::transform(panel.rule.nodes, panel.sine_squared.begin(),
+                                   [](Range angle) { return PolarSineSquared(angle); });
+            panel.sine_squared_expansion =
+                PolarSineSquared(TaylorSeries<8>::Variable(lo.lo, hi.hi));
+            widest = std::max(widest, panel.rule.width.hi);
+        }
+    }
+};
+
 inline std::optional<PolarIntegralTable> MakePolarIntegralTable(FinitePolarShape shape) {
+    // Every shape integrates over the same angle panels. Build their sine
+    // enclosures once, and use them only under the rounding rules of Range.
+    if (!RoundingEnvironment()) return {};
+    static const PolarIntegralMesh mesh;
     PolarIntegralTable table{};
     table.shape = shape;
     const auto in_sine2 = [&](auto s2) {
@@ -134,13 +162,13 @@ inline std::optional<PolarIntegralTable> MakePolarIntegralTable(FinitePolarShape
         const N time = N(1.0) / sqrt(N(shape.omega2) + N(shape.modulation) * s2);
         return std::array{time, time * N(shape.angular) / (N(1.0) - N(shape.amplitude2) * s2)};
     };
-    const auto integrand = [&](auto angle) { return in_sine2(PolarSineSquared(angle)); };
     for (unsigned i = 0; i <= table.count; ++i) table.nodes[i] = table.node(i);
-    double widest = 0.0;
     for (unsigned i = 0; i < table.count; ++i) {
-        const Range lo(table.node(i)), hi(table.node(i + 1));
-        widest = std::max(widest, (hi - lo).hi);
-        const auto sample = PhaseGaussPanel(lo, hi, integrand);
+        const auto& panel = mesh.panels[i];
+        const auto& [a, b, c, d] = panel.sine_squared;
+        const auto sample =
+            panel.rule.Integrate(std::array{in_sine2(a), in_sine2(b), in_sine2(c), in_sine2(d)},
+                                 in_sine2(panel.sine_squared_expansion));
         for (unsigned j = 0; j < 2; ++j) {
             table.cumulative[i + 1][j] = table.cumulative[i][j] + sample[j];
             if (!table.cumulative[i + 1][j].Finite()) return {};
@@ -151,7 +179,7 @@ inline std::optional<PolarIntegralTable> MakePolarIntegralTable(FinitePolarShape
         // The second derivative of the antiderivative is the derivative
         // of h(sin² psi). Its absolute chain factor |sin(2psi)| <= 1.
         const double magnitude =
-            (Square(Range(widest)) * Abs(derivative[j].coefficient[1]) / Range(8.0)).hi;
+            (Square(Range(mesh.widest)) * Abs(derivative[j].coefficient[1]) / Range(8.0)).hi;
         table.interpolation_error[j] = Range(-magnitude, magnitude);
     }
     return table;
