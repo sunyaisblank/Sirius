@@ -498,6 +498,36 @@ FilmVector CoverEscapingChart(const FilmVector& cell, const StationaryChart& who
     return target;
 }
 
+template <typename Evaluate>
+FilmVector CoverPotentialSlab(const FilmVector& cell, const StationaryChart& whole,
+                              const Evaluate& evaluate, FilmVector target, Range slab) {
+    const auto intersect = [](Range a, Range b) {
+        return Range(std::max(a.lo, b.lo), std::min(a.hi, b.hi));
+    };
+    target[1] = intersect(target[1], slab);
+    if (target[1].lo > target[1].hi) return target;
+
+    const FilmVector middle{Range(std::midpoint(cell[0].lo, cell[0].hi)),
+                            Range(std::midpoint(cell[1].lo, cell[1].hi))};
+    const auto anchor = evaluate(middle);
+    if (!anchor) return target;
+    const auto& [radial, potential] = whole.jacobian;
+    // Bound u - slope*H from the same film anchor, then add slope*H
+    // using only the requested potential slab. Any finite slope is valid.
+    for (unsigned axis = 0; axis < 2; ++axis) {
+        if (!(Abs(potential[axis]).lo > 0.0)) continue;
+        const Range slope(std::midpoint(radial[axis].lo, radial[axis].hi) /
+                          std::midpoint(potential[axis].lo, potential[axis].hi));
+        if (!slope.Finite()) continue;
+        const Range enclosure = anchor->coordinate[0] +
+                                slope * (target[1] - anchor->coordinate[1]) +
+                                (radial[0] - slope * potential[0]) * (cell[0] - middle[0]) +
+                                (radial[1] - slope * potential[1]) * (cell[1] - middle[1]);
+        if (enclosure.Finite()) target[0] = intersect(target[0], enclosure);
+    }
+    return target;
+}
+
 Range BoundGaussian(const FilmVector& box) {
     const Range radius2 = Square(box[0]) + Square(box[1]);
     const Range weight = ExpPoint((Range(-0.5) * Range(radius2.lo)).hi);
@@ -1887,12 +1917,14 @@ std::optional<PointDetectorCandidates> QueryKerrSkyCandidates(
     return query(PointDetectorQueryMode::Discovery);
 }
 
-std::optional<std::array<double, 3>> BoundKerrDetectorCells(
+namespace {
+
+std::optional<std::array<double, 3>> BoundKerrDetectorCellsInPotential(
     const KerrDetectorCatalogue& catalogue, double brightness, core::LensType lens,
     const core::CameraConfig& camera, const backend::DetectorLaunchFrame& launch,
     const DetectorCoordinate& film_origin, const PointDetectorFootprint& footprint,
     std::span<const PointDetectorCell> cells, const std::function<bool()>& cancelled,
-    std::size_t& remaining) {
+    std::size_t& remaining, std::optional<Range> potential_slab) {
     using core::KerrSchildParams;
     const auto& [mass, spin, charge, lambda] = launch.metric;
     if (!(mass > spin && spin > 0.0) || charge != 0.0 || lambda != 0.0 || !RoundingEnvironment() ||
@@ -1931,8 +1963,12 @@ std::optional<std::array<double, 3>> BoundKerrDetectorCells(
         if (!box[0].Finite() || !box[1].Finite()) continue;
         const auto chart = evaluate(box);
         if (!chart) return {};
-        const auto target = CoverEscapingChart(box, *chart, evaluate);
+        auto target = CoverEscapingChart(box, *chart, evaluate);
         if (!target[0].Finite() || !target[1].Finite()) return {};
+        if (potential_slab) {
+            target = CoverPotentialSlab(box, *chart, evaluate, target, *potential_slab);
+            if (target[0].lo > target[0].hi || target[1].lo > target[1].hi) continue;
+        }
         // A positive sole radial minimum and positive endpoints exclude
         // any turning point on this inward trajectory.
         if (target[1].lo > 0.0 && chart->positive_radial_endpoints) continue;
@@ -1980,7 +2016,29 @@ std::optional<std::array<double, 3>> BoundKerrDetectorCells(
         if (remaining != 0) --remaining;
         return true;
     };
-    if (maximum_potential >= 0.0 && unbounded_polar_contact()) return {};
+    if (maximum_potential >= 0.0 && unbounded_polar_contact()) {
+        if (potential_slab || remaining == 0) return {};
+        // Near capture a correlated film enclosure may separate the
+        // contact. The rest has a strictly finite flight time.
+        const double cut = minimum_potential * .25;
+        if (!(minimum_potential < cut && cut < 0.0)) return {};
+        const auto bound = [&](Range slab) {
+            return BoundKerrDetectorCellsInPotential(catalogue, brightness, lens, camera, launch,
+                                                     film_origin, footprint, cells, cancelled,
+                                                     remaining, slab);
+        };
+        const auto late = bound(Range(cut, 0.0));
+        if (!late) return {};
+        const auto finite = bound(Range(minimum_potential, cut));
+        if (!finite) return {};
+        std::array<double, 3> sum;
+        for (unsigned channel = 0; channel < sum.size(); ++channel) {
+            const Range total = Range((*late)[channel]) + Range((*finite)[channel]);
+            if (!total.Finite()) return {};
+            sum[channel] = total.hi;
+        }
+        return sum;
+    }
     const auto phase =
         EncloseRegularizedRadialPhase(mass, spin, radius, scale, whole->inverse_start, 128);
     if (!phase) return {};
@@ -2091,6 +2149,19 @@ std::optional<std::array<double, 3>> BoundKerrDetectorCells(
     }
     if (!upper_bound.Finite() || (cancelled && cancelled())) return {};
     return std::array{upper_bound.hi, upper_bound.hi, upper_bound.hi};
+}
+
+}  // namespace
+
+std::optional<std::array<double, 3>> BoundKerrDetectorCells(
+    const KerrDetectorCatalogue& catalogue, double brightness, core::LensType lens,
+    const core::CameraConfig& camera, const backend::DetectorLaunchFrame& launch,
+    const DetectorCoordinate& film_origin, const PointDetectorFootprint& footprint,
+    std::span<const PointDetectorCell> cells, const std::function<bool()>& cancelled,
+    std::size_t& remaining) {
+    return BoundKerrDetectorCellsInPotential(catalogue, brightness, lens, camera, launch,
+                                             film_origin, footprint, cells, cancelled, remaining,
+                                             std::nullopt);
 }
 
 }  // namespace sirius::render
