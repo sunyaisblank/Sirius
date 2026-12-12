@@ -65,7 +65,7 @@ class RenderWorkflowTest(unittest.TestCase):
         output = self.root / "render"
         args = argparse.Namespace(binary=binary, output=output, sequence=program, backend="cpu",
                                   chunk_size=3, worker=(1, 2), worker_weights=None, balance=False, frames=(5, 13), options=["--", "-w", "128"],
-                                  format="exr", settings=None, orbit_map_in=None, verify_only=False)
+                                  format="exr", settings=None, orbit_map_in=None, shared_map_mib=None, verify_only=False)
         return job, args
 
     def sequence_renderer(self):
@@ -120,6 +120,124 @@ class RenderWorkflowTest(unittest.TestCase):
                 job.run(args)
             self.assertEqual(len(calls), 4)
             self.assertFalse(list(output.glob(".sirius-*")))
+
+    def test_shared_maps_bounded_selection_and_frame_splits(self):
+        job, _ = self.sequence_fixture()
+        a, b, c = "a" * 64, "b" * 64, "c" * 64
+        plan = dict(first=7, end=19, map_runs=[[2, a, 100], [2, b, 20], [1, c, 10],
+                                             [1, "", 0], [3, a, 100], [3, b, 20]])
+        maps = job.SharedMaps(self.root, plan, 100)
+        self.assertEqual(maps.files, {b: 20})
+        self.assertEqual(list(maps.segments(8, 18)),
+                         [(8, 9, None), (9, 11, b), (11, 16, None), (16, 18, b)])
+        maps = job.SharedMaps(self.root, plan, 130)
+        self.assertEqual(maps.files, {a: 100, b: 20})
+        self.assertEqual(list(maps.segments(9, 13)), [(9, 11, b), (11, 13, None)])
+        for runs in (None, [], [[12, "../bad", 10]], [[12, "", 1]], [[12, a, True]],
+                     [[12, a, 0]], [[11, a, 10]], [[11, a, 10], [1, a, 11]]):
+            with self.assertRaises(ValueError):
+                job.SharedMaps(self.root, dict(plan, map_runs=runs), 100)
+
+    def test_shared_map_export_replay_interruption_and_resume(self):
+        job, args = self.sequence_fixture()
+        args.shared_map_mib = 1
+        key = "c" * 64
+        calls, render = self.sequence_renderer()
+        exports, imports = [], []
+
+        def renderer(command, env):
+            result = render(command, env)
+            if "--plan-sequence" in command:
+                self.assertIn("--map-runs", command)
+                result["map_runs"] = [[8, key, 4]]
+            elif "--orbit-map-out" in command:
+                path = Path(command[command.index("--orbit-map-out") + 1])
+                exports.append(path)
+                path.write_bytes(b"data")
+                if len(exports) == 1:
+                    raise ValueError("interrupted")
+            else:
+                path = Path(command[command.index("--orbit-map-in") + 1])
+                imports.append(path)
+                self.assertEqual(path.read_bytes(), b"data")
+            return result
+
+        target = args.output / "maps" / (key + ".map")
+        with patch.object(job, "invoke", renderer):
+            with self.assertRaisesRegex(ValueError, "interrupted"):
+                job.run(args)
+            self.assertFalse(target.exists())
+            self.assertFalse(list(args.output.glob("*.exr")))
+            first = job.run(args)
+            self.assertEqual(first["shared_maps"], dict(selected=1, bytes=4, built=1, loaded=1))
+            self.assertEqual(calls, [(8, 9), (8, 9), (9, 11)])
+            args.worker = (0, 2)
+            second = job.run(args)
+            self.assertEqual(second["shared_maps"]["loaded"], 2)
+            self.assertEqual(imports, [target] * 3)
+            self.assertEqual(first["job"], second["job"])
+            args.worker = (0, 1)
+            args.verify_only = True
+            self.assertEqual(job.run(args)["verified"], 8)
+            args.verify_only = False
+            job.frame_paths(args.output, 8, args.format)[0].unlink()
+            target.write_bytes(b"x")
+            with self.assertRaisesRegex(ValueError, "invalid shared orbit map size"):
+                job.run(args)
+            target.unlink()
+            self.assertEqual(job.run(args)["rendered"], 1)
+            self.assertEqual(len(exports), 3)
+
+    def test_shared_map_waits_only_after_independent_work(self):
+        job, args = self.sequence_fixture()
+        args.shared_map_mib = 1
+        args.worker = (0, 1)
+        args.chunk_size = 4
+        calls, render = self.sequence_renderer()
+        blocked = "a" * 64
+        ready = "b" * 64
+        waits = []
+
+        def lock(stream, low, high, wait):
+            if Path(stream.name).stem == blocked:
+                waits.append(wait)
+                return wait
+            return True
+
+        def renderer(command, env):
+            result = render(command, env)
+            if "--plan-sequence" in command:
+                result["map_runs"] = [[4, blocked, 4], [4, ready, 4]]
+            else:
+                Path(command[command.index("--orbit-map-out") + 1]).write_bytes(b"data")
+            return result
+
+        with patch.object(job, "invoke", renderer), patch.object(job, "lock_frames", lock):
+            for balance in (False, True):
+                args.balance = balance
+                args.output = self.root / str(balance)
+                calls.clear()
+                waits.clear()
+                result = job.run(args)
+                self.assertEqual(waits, [False, True])
+                self.assertEqual(calls, [(9, 13), (5, 9)])
+                self.assertEqual((result["assigned"], result["rendered"]), (8, 8))
+
+    def test_shared_maps_require_explicit_budget_and_native_plan(self):
+        job, args = self.sequence_fixture()
+        args.shared_map_mib = 0
+        with self.assertRaisesRegex(ValueError, "positive"):
+            job.run(args)
+        args.shared_map_mib = 1
+        args.orbit_map_in = self.root / "external.map"
+        with self.assertRaisesRegex(ValueError, "excludes"):
+            job.run(args)
+        args.orbit_map_in = None
+        _, render = self.sequence_renderer()
+        with patch.object(job, "invoke", render):
+            with self.assertRaisesRegex(ValueError, "missing orbit map runs"):
+                job.run(args)
+        self.assertFalse((args.output / "job.json").exists())
 
     def test_pose_partitions_match_exhaustive_nearest_cuts(self):
         job, _ = self.sequence_fixture()
@@ -245,7 +363,7 @@ with open(sys.argv[3], 'a+b', buffering=0) as stream:
                 self.assertEqual(holder.stdout.readline(), b"ready\n")
                 calls = []
 
-                def process(first, end):
+                def process(first, end, wait):
                     calls.append((first, end))
                     if len(calls) == 1:
                         self.assertEqual((first, end), (8, 11))

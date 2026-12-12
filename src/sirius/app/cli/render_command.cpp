@@ -21,10 +21,11 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
-#include <sstream>
 #include <iostream>
 #include <limits>
+#include <sstream>
 #include <stdexcept>
+#include <tuple>
 
 namespace sirius::app {
 
@@ -74,6 +75,7 @@ Render a black hole visualization using geodesic ray tracing.
 Sequence Options:
   --sequence <file>         Camera tracks or shots in JSON. Use {frame} in the output filename.
   --plan-sequence           Check the selected range and estimate orbit reuse without rendering
+  --map-runs                Include reusable orbit map identities and file sizes in a JSON plan
   --pose-runs               Include pose and spatial sample runs in a JSON sequence plan
   --orbit-map-in <file>     Verify and load a saved backend-specific map for the selected range
   --orbit-map-out <file>    Save the first completed map without overwriting
@@ -193,12 +195,18 @@ int RenderCommand::Execute(const std::vector<std::string>& args, const GlobalOpt
     orbit_budget_ = 0;
     plan_sequence_ = false;
     pose_runs_ = false;
+    map_runs_ = false;
     frame_range_.reset();
     shot_name_.reset();
     gpu_backend_requested_ = IsGpuBackendName(config.backend.preferred);
     if (auto parsed = ParseArgs(args, config); !parsed)
         return cli::CommandFailure(globals.json_output, "arguments", parsed.error());
 
+    if (map_runs_ && (!plan_sequence_ || !globals.json_output || !orbit_budget_ || map_path_ ||
+                      (config.backend.preferred != "cpu" && !gpu_backend_requested_)))
+        return cli::CommandFailure(globals.json_output, "arguments",
+                                   "--map-runs requires --json --plan-sequence, --orbit-cache-mib, "
+                                   "an explicit backend and no map file");
     if (pose_runs_ && (!plan_sequence_ || !globals.json_output))
         return cli::CommandFailure(globals.json_output, "arguments",
                                    "--pose-runs requires --json and --plan-sequence");
@@ -276,6 +284,9 @@ std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std:
             } else if (arg == "--sequence" && i + 1 < args.size()) {
                 if (sequence_path_) return std::unexpected("duplicate --sequence");
                 sequence_path_ = args[++i];
+            } else if (arg == "--map-runs") {
+                if (map_runs_) return std::unexpected("duplicate --map-runs");
+                map_runs_ = true;
             } else if (arg == "--pose-runs") {
                 if (pose_runs_) return std::unexpected("duplicate --pose-runs");
                 pose_runs_ = true;
@@ -672,7 +683,13 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     std::uint64_t map_samples = 0;
     // Scene, dimensions and backend are fixed across this program. Use
     // the renderer's eviction order without allocating any ray records.
-    struct Estimate {};
+    using FileIdentity = std::pair<std::string, std::uint64_t>;
+    struct Estimate {
+        FileIdentity file;
+    };
+    std::optional<render::OrbitCache::Device> map_device;
+    std::optional<render::SessionConfig> map_scene;
+    std::vector<std::tuple<int, std::string, std::uint64_t>> map_runs;
     render::OrbitMapSet<std::pair<render::SessionCamera, int>, Estimate> maps(orbit_budget_);
     std::optional<std::string> cache_issue;
     bool spherical = false;
@@ -713,6 +730,16 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         cache_issue = render::SessionConfigIssue(*session);
         if (cache_issue && orbit_budget_) return fail(*cache_issue);
         if (!orbit_budget_) orbit_cache.reset();
+        if (map_runs_) {
+            map_scene = std::move(*session);
+#ifdef SIRIUS_HAS_VULKAN_BACKEND
+            if (gpu_backend_requested_) {
+                auto device = render::OrbitCache::ResolveVulkanDevice();
+                if (!device) return fail(device.error().Description());
+                map_device = std::move(*device);
+            }
+#endif
+        }
     }
 
     // Check every requested sample, including coupled intermediate lens and speed
@@ -744,6 +771,8 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         if (info.shutter.samples > 1 && shot.color_mode != "TrueColor")
             return fail("camera shutter requires TrueColor radiance");
         const auto before = poses;
+        // A persisted map must cover every shutter pose of its frame.
+        bool single_map = true;
         std::optional<render::SessionCamera> previous;
         std::optional<render::SessionCamera> shutter_reference;
         if (plan_sequence_ && info.shutter.samples > 1) {
@@ -775,6 +804,8 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             // A different spatial pattern invalidates the ray map even at a fixed pose.
             const auto reference = render::OrbitCache::ReferenceCamera(*camera, spherical);
             if (shutter_reference != reference) shutter_reference.reset();
+            if (map_runs_ && poses > before + 1 && maps.CurrentKey().first != reference)
+                single_map = false;
             if (!maps.Select({reference, spp}, bytes)) {
                 ++builds;
                 map_samples += spp;
@@ -786,6 +817,20 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         if (pose_runs_) {
             append_run(pose_runs, static_cast<int>(poses - before));
             append_run(spatial_runs, spp);
+        }
+        if (map_runs_) {
+            auto& file = maps.Current().file;
+            if (single_map && file.first.empty()) {
+                static_cast<render::SessionCamera&>(*map_scene) = maps.CurrentKey().first;
+                map_scene->samples_per_pixel = spp;
+                file = render::OrbitCache::FileIdentity(*map_scene, map_device);
+            }
+            const FileIdentity unavailable{};
+            const auto& [id, size] = single_map ? file : unavailable;
+            if (map_runs.empty() || std::get<1>(map_runs.back()) != id)
+                map_runs.emplace_back(1, id, size);
+            else
+                ++std::get<0>(map_runs.back());
         }
         if (shutter_reference) ++batched_frames;
         std::error_code ec;
@@ -851,6 +896,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
                                    {"shutter_frames", shutter_frames},
                                    {"batched_shutter_frames", batched_frames},
                                    {"shutter_accumulator_bytes", accumulator_bytes}};
+            if (map_runs_) plan["map_runs"] = map_runs;
             if (pose_runs_) {
                 plan["pose_runs"] = pose_runs;
                 plan["spatial_runs"] = spatial_runs;

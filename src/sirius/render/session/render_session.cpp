@@ -683,6 +683,14 @@ std::string OrbitCache::MapHeader(const Key& key) {
     return out.str();
 }
 
+std::pair<std::string, std::uint64_t> OrbitCache::FileIdentity(
+    const SessionConfig& config, const std::optional<Device>& device) {
+    const auto header = MapHeader(MakeKey(config, device));
+    const auto count =
+        static_cast<std::uint64_t>(config.width) * config.height * config.samples_per_pixel;
+    return {base::Sha256Hex(header).value(), header.size() + count * sizeof(Record) + 32};
+}
+
 // Transfer only active fields, with deterministic zero padding. In particular,
 // never write the inactive tail of the sample union or a compiler's struct layout.
 bool OrbitCache::TransferRecord(Sample& sample, Record& record, bool reading, const Key& key) {

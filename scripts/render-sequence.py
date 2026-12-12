@@ -4,10 +4,12 @@
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_right
 import errno
 import hashlib
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -176,21 +178,120 @@ def lock_frames(stream, low, high, wait):
             return False
 
 
+class MapBusy(Exception):
+    """Another worker owns this map and the current chunk has not started."""
+
+
+class SharedMaps:
+    """Plan one bounded set of files, independent of worker order and chunking."""
+
+    def __init__(self, root, plan, budget):
+        runs = plan.get("map_runs")
+        if not isinstance(runs, list) or not runs:
+            raise ValueError("missing orbit map runs")
+        counts, sizes = {}, {}
+        frames = 0
+        for run in runs:
+            if not isinstance(run, list) or len(run) != 3:
+                raise ValueError("invalid orbit map run")
+            length, key, size = run
+            if (type(length) is not int or length < 1 or type(size) is not int
+                    or not isinstance(key, str)
+                    or (key == "" and size != 0)
+                    or (key and (not re.fullmatch("[0-9a-f]{64}", key) or size <= 0
+                                 or sizes.setdefault(key, size) != size))):
+                raise ValueError("invalid orbit map identity or size")
+            frames += length
+            if key:
+                counts[key] = counts.get(key, 0) + length
+        if frames != plan["end"] - plan["first"]:
+            raise ValueError("incomplete orbit map runs")
+
+        # Prefer the most frequently requested views. Never reserve a file
+        # for a one-off view or for a frame spanning multiple geometries.
+        self.files = {}
+        for key in sorted(counts, key=lambda k: (-counts[k], sizes[k], k)):
+            if counts[key] > 1 and sizes[key] <= budget:
+                self.files[key] = sizes[key]
+                budget -= sizes[key]
+        self.directory = root / "maps"
+        self.built = self.loaded = 0
+        self.starts, self.keys = [], []
+        frame = plan["first"]
+        for length, key, _ in runs:
+            selected = key if key in self.files else None
+            if not self.keys or selected != self.keys[-1]:
+                self.starts.append(frame)
+                self.keys.append(selected)
+            frame += length
+        self.starts.append(frame)
+
+    def segments(self, first, end):
+        index = bisect_right(self.starts, first) - 1
+        while first < end:
+            stop = min(end, self.starts[index + 1])
+            yield first, stop, self.keys[index]
+            first = stop
+            index += 1
+
+    def render(self, key, stage, execute, start, stop, workers, wait):
+        target = self.directory / (key + ".map")
+        lock = target.with_suffix(".lock")
+        if self.directory.is_symlink():
+            raise ValueError("unexpected link at maps")
+        self.directory.mkdir(exist_ok=True)
+        if lock.is_symlink():
+            raise ValueError("unexpected link at orbit map lock")
+        with lock.open("a+b", buffering=0) as stream:
+            if not lock_frames(stream, 0, 1, wait or len(self.keys) == 1):
+                raise MapBusy
+            if target.is_symlink():
+                raise ValueError("unexpected link at shared orbit map")
+            if not target.exists():
+                pending = stage / target.name
+                # Release waiting peers as soon as the first frame is ready.
+                # A lone worker can keep its in-memory cache for this segment.
+                end = start + 1 if workers > 1 else stop
+                execute(start, end, ["--orbit-map-out", str(pending)])
+                if (pending.is_symlink() or not pending.is_file()
+                        or pending.stat().st_size != self.files[key]):
+                    raise ValueError("missing or incomplete shared orbit map")
+                # Both directories are on the job filesystem. A single hard
+                # link publishes a complete native map without replacement.
+                os.link(pending, target)
+                pending.unlink()
+                self.built += 1
+                start = end
+                if start == stop:
+                    return
+            if not target.is_file() or target.stat().st_size != self.files[key]:
+                raise ValueError("invalid shared orbit map size")
+        # Readers do not hold the producer lock. The renderer validates the
+        # exact backend, scene header, records and checksum on every import.
+        execute(start, stop, ["--orbit-map-in", str(target)])
+        self.loaded += 1
+
+
 def schedule(root, first, end, args, process, cuts=None):
     """Try independent work before waiting on any busy range."""
     size = args.chunk_size
     index, _ = args.worker
     primary = (ranges(first, end, size, args.worker) if cuts is None else
                ranges(cuts[index][0], cuts[index + 1][0], size, (0, 1)))
+    busy = []
     if not args.balance:
         for low, high in primary:
-            process(low, high)
+            try:
+                process(low, high, False)
+            except MapBusy:
+                busy.append((low, high))
+        for low, high in busy:
+            process(low, high, True)
         return 0
 
     lock = root / "checksums" / "schedule.lock"
     if lock.is_symlink():
         raise ValueError("unexpected link at schedule.lock")
-    busy = []
     assisted = 0
 
     def attempt(low, high, other, wait=False):
@@ -207,7 +308,11 @@ def schedule(root, first, end, args, process, cuts=None):
                 busy.append((low, high, other))
                 return
             # Recheck under the lock. The previous owner may have finished.
-            made = process(low, high)
+            try:
+                made = process(low, high, wait)
+            except MapBusy:
+                busy.append((low, high, other))
+                return
             if other:
                 assisted += made
 
@@ -254,10 +359,12 @@ def run(args):
     weights = args.worker_weights
     if weights is not None and (len(weights) != count or any(w <= 0 for w in weights)):
         raise ValueError("worker weights require one positive integer per worker")
+    if args.shared_map_mib is not None and (args.shared_map_mib <= 0 or args.orbit_map_in):
+        raise ValueError("shared map budget must be positive and excludes --orbit-map-in")
     flags = args.options
     if flags and flags[0] == "--":
         flags = flags[1:]
-    reserved = {"--frames", "--shot", "--plan-sequence", "--pose-runs", "--sequence", "--output", "-o",
+    reserved = {"--frames", "--shot", "--plan-sequence", "--pose-runs", "--map-runs", "--sequence", "--output", "-o",
                 "--config", "--orbit-map-out", "--orbit-map-in", "--cpu", "--gpu", "--backend"}
     if reserved.intersection(flags):
         raise ValueError("specify sequence, backend, map, range and output through the launcher")
@@ -302,6 +409,8 @@ def run(args):
         selection = ["--frames", *map(str, args.frames)] if args.frames else []
         if weights:
             selection.append("--pose-runs")
+        if args.shared_map_mib:
+            selection.append("--map-runs")
         plan = invoke([*command, "--plan-sequence", *selection], env)
         if (plan.get("state") != "Planned" or not isinstance(plan.get("first"), int)
                 or not isinstance(plan.get("end"), int) or not 0 <= plan["first"] < plan["end"]
@@ -311,6 +420,11 @@ def run(args):
         cuts = pose_boundaries(plan, weights) if weights else None
         spec = {"version": 1, "inputs": hashes, "backend": args.backend, "options": flags,
                 "format": args.format, "first": first, "end": end, "fps": plan["fps"]}
+        shared = None
+        if args.shared_map_mib:
+            shared = SharedMaps(root, plan, args.shared_map_mib * 1024 * 1024)
+            spec["shared_maps"] = {"mib": args.shared_map_mib,
+                                   "identity": hashlib.sha256(encode(shared.files)).hexdigest()}
         job = hashlib.sha256(encode(spec)).hexdigest()
         manifest = root / "job.json"
         if snapshot() != before:
@@ -329,32 +443,49 @@ def run(args):
 
         rendered = assigned = 0
 
-        def process(low, high):
-            nonlocal assigned, rendered
-            initial = rendered
-            assigned += high - low
-            for start, stop in missing(low, high, ready):
-                if args.verify_only:
-                    raise ValueError(f"missing frame {start}")
-                response = invoke([*command, "--frames", str(start), str(stop)], env)
+        def render_range(start, stop, key, wait):
+            nonlocal rendered
+
+            def execute(low, high, map_args):
+                response = invoke([*command, "--frames", str(low), str(high), *map_args], env)
                 seq = response.get("sequence", {})
                 if not isinstance(seq, dict) or (seq.get("first"), seq.get("end"),
-                                                 seq.get("completed")) != (start, stop, stop - start):
+                                                 seq.get("completed")) != (low, high, high - low):
                     raise ValueError("incomplete frame range")
                 if snapshot() != before:
                     raise ValueError("inputs changed during rendering")
-                for i in range(start, stop):
-                    image, stamp = frame_paths(root, i, args.format)
-                    pending = stage / image.name
-                    if pending.is_symlink() or not pending.is_file() or not pending.stat().st_size:
-                        raise ValueError(f"missing or empty rendered frame {i}")
-                    checksum = digest(pending)
-                    # Publish the receipt first. After a crash, regeneration must
-                    # match that receipt before exposing the missing image.
-                    record(stage, stamp, {"job": job, "frame": i, "sha256": checksum})
-                    publish(pending, image, checksum)
-                    pending.unlink()
-                    rendered += 1
+
+            if key is None:
+                execute(start, stop, [])
+            else:
+                shared.render(key, stage, execute, start, stop, count, wait)
+            for i in range(start, stop):
+                image, stamp = frame_paths(root, i, args.format)
+                pending = stage / image.name
+                if pending.is_symlink() or not pending.is_file() or not pending.stat().st_size:
+                    raise ValueError(f"missing or empty rendered frame {i}")
+                checksum = digest(pending)
+                # Publish the receipt first. After a crash, regeneration must
+                # match that receipt before exposing the missing image.
+                record(stage, stamp, {"job": job, "frame": i, "sha256": checksum})
+                publish(pending, image, checksum)
+                pending.unlink()
+                rendered += 1
+
+        def process(low, high, wait):
+            nonlocal assigned
+            initial = rendered
+            for start, stop in missing(low, high, ready):
+                if args.verify_only:
+                    raise ValueError(f"missing frame {start}")
+                if shared:
+                    for segment in shared.segments(start, stop):
+                        # Only defer before this chunk publishes any work.
+                        # Replaying a partial chunk would double count it.
+                        render_range(*segment, wait or rendered != initial)
+                else:
+                    render_range(start, stop, None, wait)
+            assigned += high - low
             return rendered - initial
 
         assisted = schedule(root, first, end, args, process, cuts)
@@ -362,6 +493,9 @@ def run(args):
             raise ValueError("inputs changed during the job")
         result = {"job": job, "assigned": assigned, "rendered": rendered,
                   "verified": assigned - rendered, "worker": index, "workers": count}
+        if shared:
+            result["shared_maps"] = {"selected": len(shared.files), "bytes": sum(shared.files.values()),
+                                     "built": shared.built, "loaded": shared.loaded}
         if cuts:
             start, before_poses = cuts[index]
             stop, after_poses = cuts[index + 1]
@@ -384,6 +518,8 @@ def main():
     parser.add_argument("--format", choices=["png", "exr"], default="png")
     parser.add_argument("--frames", type=int, nargs=2, metavar=("FIRST", "END"))
     parser.add_argument("--orbit-map-in", type=Path)
+    parser.add_argument("--shared-map-mib", type=int,
+                        help="disk budget for sharing reusable orbit maps between chunks and workers")
     parser.add_argument("--chunk-size", type=int, default=24, help="frames per invocation (default 24)")
     parser.add_argument("--worker", type=int, nargs=2, default=(0, 1), metavar=("INDEX", "COUNT"))
     parser.add_argument("--worker-weights", type=int, nargs="+", metavar="WEIGHT",

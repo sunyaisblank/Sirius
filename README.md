@@ -361,6 +361,42 @@ build a compatible map once as described below and share it across
 workers. Larger chunks amortize startup and map loading. A stop during
 rendering can cost up to one chunk of work per worker.
 
+**Sharing multiple maps automatically.** Use `--shared-map-mib` before
+the separator to reserve a disk budget for the job. Use
+`--orbit-cache-mib` after it for each renderer's host memory. The
+following example shares three maps across twelve chunks. Run both
+worker commands on a filesystem with shared byte-range locks and hard
+links. Then verify the completed job.
+
+```bash
+render_roll() {
+  python3 scripts/render-sequence.py --sequence scripts/scenes/ellis-sampling.json \
+    -o renders/shared-roll --shared-map-mib 31 --chunk-size 8 "$@" -- \
+    -m Morris-Thorne --no-disk --wormhole-topology TwoSheet --throat-radius 6 \
+    -w 256 -h 144 --tile-size 16 --orbit-cache-mib 23
+}
+render_roll --worker 0 2
+render_roll --worker 1 2
+render_roll --verify-only
+```
+
+The launcher favours maps covering the most frames, then smaller maps.
+It skips one-off views and frames where shutter poses require different
+maps. Those frames use ordinary in-process caching. The first worker to
+need a selected map publishes it under `maps/`. If a map is busy,
+workers can start independent chunks before waiting. The native reader
+checks every import. Keep the same
+disk budget and device identity across workers and retries. The budget
+covers selected map files including headers and checksums. Allow separate
+space for frames and temporary files. The worker reports selected bytes,
+maps built and map loads in `shared_maps`.
+
+Use either automatic sharing or `--orbit-map-in`. Automatic sharing
+requires a trusted job directory. Keep map locks in place while workers
+are active. After workers stop, removing derived maps preserves the frame
+receipts. A later render regenerates missing maps as needed.
+`--verify-only` checks frame hashes. Map contents are verified on import.
+
 The launcher uses explicit settings or built-in defaults and ignores
 ambient Sirius overrides except `SIRIUS_THREADS`, `SIRIUS_MEMORY_BUDGET_MB`
 and `SIRIUS_VULKAN_DEVICE`. Budget each worker separately. Keep hardware,

@@ -416,6 +416,18 @@ Saving requires a successful selection, so it cannot accidentally export
 an older survivor of a failed build. Import replaces the cache with one
 locked map. Verification alone leaves the resident set unchanged.
 
+The optional native `--map-runs` JSON plan describes consecutive frames
+with one common map as [length, SHA-256 of the native header, file bytes].
+A frame spanning several reference cameras uses an empty identifier and
+zero bytes. The digest includes the selected device when applicable.
+Repeated views retain the same identity after eviction. The launcher
+selects a bounded set across the entire job before assigning chunks.
+The manifest binds the selection and disk budget. A per-map byte lock
+serializes producers. With multiple workers the first producer exports
+one frame, publishes the file by hard link, then releases the lock before
+other frames are rendered. Each consumer uses the native import checks.
+Frame receipts remain independent of derived cache availability.
+
 Map persistence uses the same normalized key as in-memory reuse.
 The v1 header encodes the requested key with exact hexadecimal floating
 point values. Each 40-byte little-endian record starts with a binary64

@@ -51,6 +51,7 @@ class RenderCommand : public Command {
     bool load_map_ = false;
     bool plan_sequence_ = false;
     bool pose_runs_ = false;
+    bool map_runs_ = false;
     std::optional<std::string> shot_name_;
     std::optional<std::pair<int, int>> frame_range_;
 

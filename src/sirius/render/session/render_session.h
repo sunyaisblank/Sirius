@@ -226,6 +226,9 @@ class OrbitCache {
         bool unique_identity;
         bool operator==(const Device&) const = default;
     };
+    // Stable identity and exact file length for planning shared map storage.
+    static std::pair<std::string, std::uint64_t> FileIdentity(const SessionConfig& config,
+                                                              const std::optional<Device>& device);
     // Resolve the logical device, including enabled arithmetic features.
 #ifdef SIRIUS_HAS_VULKAN_BACKEND
     static base::Expected<Device> ResolveVulkanDevice();

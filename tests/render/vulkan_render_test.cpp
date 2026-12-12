@@ -34,6 +34,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <functional>
 #include <limits>
@@ -47,6 +48,7 @@
 #ifdef SIRIUS_HAS_VULKAN_BACKEND
 #include "sirius/backend/cpu/geodesic_tracer.h"
 #include "sirius/backend/device.h"
+#include "sirius/base/sha256.h"
 #include "sirius/core/camera.h"
 #include "sirius/core/disk/novikov_thorne_disk.h"
 #include "sirius/core/metrics/kerr_schild_family.h"
@@ -1648,6 +1650,12 @@ TEST(VulkanRenderSession, OrbitCacheSeparatesDeviceTransportFromCpuAndReusesEsca
     } else {
         ASSERT_TRUE(identity) << identity.error().Description();
         ASSERT_FALSE(cache->Save(path));
+        const auto [digest, bytes] = OrbitCache::FileIdentity(config, *identity);
+        EXPECT_EQ(bytes, std::filesystem::file_size(path));
+        std::string header;
+        ASSERT_TRUE(std::getline(std::ifstream(path, std::ios::binary), header));
+        EXPECT_EQ(digest, sirius::base::Sha256Hex(header + "\n").value());
+        EXPECT_NE(digest, OrbitCache::FileIdentity(config, std::nullopt).first);
         config.orbit_cache = std::make_shared<OrbitCache>(cache->Budget());
         auto cpu_config = config;
         cpu_config.backend = RenderBackend::Cpu;

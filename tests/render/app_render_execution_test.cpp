@@ -629,6 +629,17 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     EXPECT_EQ(varying.at("orbit_cache").at("traced_samples_per_pixel_if_enabled"), 6);
     EXPECT_EQ(varying.at("orbit_cache").at("hits_if_enabled"), 5);
     EXPECT_EQ(varying.at("orbit_cache").at("peak_map_bytes_if_enabled"), 331776000);
+    const auto files = plan({"--map-runs", "--orbit-cache-mib", "317"}).at("map_runs");
+    ASSERT_EQ(files.size(), 3u);
+    EXPECT_EQ(files[0], files[2]);
+    EXPECT_EQ(files[0][0], 1);
+    EXPECT_EQ(files[1][0], 2);
+    EXPECT_EQ(files[0][1].get<std::string>().size(), 64u);
+    EXPECT_NE(files[0][1], files[1][1]);
+    EXPECT_GT(files[1][2].get<std::uint64_t>(), 331776000u);
+    EXPECT_FALSE(plan({"--map-runs"}).at("success").get<bool>());
+    EXPECT_FALSE(
+        plan({"--map-runs", "--orbit-cache-mib", "317", "--map-runs"}).at("success").get<bool>());
     const auto roomy = plan({"--orbit-cache-mib", "396"});
     EXPECT_EQ(roomy.at("orbit_cache").at("minimum_mib"), 317);
     EXPECT_EQ(roomy.at("orbit_cache").at("peak_map_bytes_if_enabled"), 414720000);
@@ -651,6 +662,8 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     std::ofstream(program) << R"({"fps":24,"frames":3,"shutter":{"angle":180,"samples":4},
         "tracks":{"fov":[[0,40],[2,65]]}})";
     const auto zoom = plan({"--orbit-cache-mib", "317"});
+    EXPECT_EQ(plan({"--map-runs", "--orbit-cache-mib", "317"}).at("map_runs"),
+              nlohmann::json::parse(R"([[3,"",0]])"));
     EXPECT_EQ(zoom.at("batched_shutter_frames"), 0);
     EXPECT_EQ(zoom.at("shutter_accumulator_bytes"), 49766400);
 
