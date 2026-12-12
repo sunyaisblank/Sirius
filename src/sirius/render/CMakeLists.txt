@@ -17,7 +17,6 @@ add_library(sirius_render STATIC
 
     # Vendored stb implementation translation units.
     stb_impl.cpp
-    stb_write_impl.cpp
 
     # Governors (pure arithmetic; no device dependency). Memory bounds tile
     # residency; dispatch bounds per-submission duration under OS watchdogs.
@@ -31,7 +30,7 @@ add_library(sirius_render STATIC
     session/kerr_point_detector.cpp
     session/ray_work_queue.cpp
 
-    # Vendored deflate codec for tinyexr.
+    # Vendored deflate codec for tinyexr and PNG.
     "${SIRIUS_RENDER_MINIZ}"
 )
 
@@ -61,13 +60,11 @@ sirius_configure_target(sirius_render)
 # the target options, so -Werror has nothing to promote.
 #   - miniz.c       : vendored C; the target's -std=c++2c is not valid for C.
 #   - stb_impl.cpp  : pure vendored STB_IMAGE_IMPLEMENTATION (no first-party code).
-#   - stb_write_impl.cpp: pure vendored STB_IMAGE_WRITE_IMPLEMENTATION.
 #   - exr_writer.cpp: hosts TINYEXR_IMPLEMENTATION, which trips
 #                     -Werror=calloc-transposed-args inside tinyexr's own source.
 set_source_files_properties(
     "${SIRIUS_RENDER_MINIZ}"
     stb_impl.cpp
-    stb_write_impl.cpp
     exr_writer.cpp
     PROPERTIES COMPILE_OPTIONS "-w"
 )

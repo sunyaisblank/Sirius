@@ -1,6 +1,6 @@
 #pragma once
 
-// PNG output via stb_image_write. Ported from OUPN001A.h.
+// Lossless PNG output via miniz. Ported from OUPN001A.h.
 //
 // PNG is a display-target format: this writer owns the sRGB transfer encode and
 // applies it exactly once (linear radiance in, sRGB 8-bit out). Alpha is passed
@@ -10,6 +10,7 @@
 #include "sirius/render/image_buffer.h"
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
 namespace sirius::render {
@@ -24,14 +25,20 @@ class PNGWriter {
     static bool Write(const std::string& path, const ImageBufferRGBA& buffer);
 
     // Write raw interleaved RGBA float data.
-    static bool WriteRgba(const std::string& path, int width, int height, const float* pixels);
+    static bool WriteRgba(const std::string& path, int width, int height, const float* pixels,
+                          int worker_limit = 1);
 
     // Write raw interleaved RGB float data.
-    static bool WriteRgb(const std::string& path, int width, int height, const float* pixels);
+    static bool WriteRgb(const std::string& path, int width, int height, const float* pixels,
+                         int worker_limit = 1);
 
   private:
-    // Linear channel to 8-bit sRGB.
-    static std::uint8_t ToSrgb8(float linear) { return *core::colour::TryEncodeSrgb8(linear); }
+    static std::optional<std::uint8_t> ToSrgb8(float linear) {
+        return core::colour::TryEncodeSrgb8(linear);
+    }
+    template <int Channels>
+    static bool Encode(const std::string& path, int width, int height, const float* pixels,
+                       int worker_limit);
 };
 
 }  // namespace sirius::render

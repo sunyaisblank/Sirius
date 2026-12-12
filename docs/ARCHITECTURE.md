@@ -498,6 +498,20 @@ The filter uses about 3.4 MiB of scratch in serial and 6.6 MiB with 15
 workers. If thread creation fails, the threads already started and the
 caller divide the work using the original allocation.
 
+PNG output uses the same host worker limit. Each worker converts linear
+RGB through the common sRGB quantizer and rounds alpha independently
+in linear space. The PNG Sub predictor resets on each scanline. Whole
+scanlines form strips of at most 256 KiB on supported session dimensions.
+Strip boundaries depend only on image dimensions and channel count.
+
+Each strip uses a fresh raw miniz DEFLATE stream. All but the last end in
+a byte-aligned sync flush. The writer combines strip Adler-32 values in
+scanline order and emits a single zlib stream in one IDAT chunk, keeping
+the sequence assembler compatible. It retains the compressed strips
+and one scanline-strip buffer per worker. The destination opens after
+every strip succeeds, and the writer checks the final close. A failed
+write can leave a partial file.
+
 Screen axes use the same least-aligned celestial tangent basis on host and
 device. Thin and volumetric disk contributions accumulate along accepted
 observer-to-scene segments before terminal horizon classification; captured

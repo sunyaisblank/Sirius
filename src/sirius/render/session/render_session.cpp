@@ -57,6 +57,12 @@ namespace {
 constexpr int kBloomRadius = 12;
 constexpr float kShadowLift = 0.02f;
 
+int DisplayWorkers(const SessionConfig& config) {
+    if (!config.enable_parallel_rendering) return 1;
+    if (config.thread_count > 0) return config.thread_count;
+    return std::max(1, static_cast<int>(std::thread::hardware_concurrency()) - 1);
+}
+
 // A forwarding tile callback can be nested (inner retained session -> outer
 // session). Neither owner can join the thread currently executing its callback.
 struct TileCallbackFrame {
@@ -96,11 +102,7 @@ void ApplySessionDisplayPipeline(std::vector<float>& pixels, int width, int heig
     postprocess_config.contrast = config.contrast;
     postprocess_config.lift = kShadowLift;
     postprocess_config.gain = 1.0f;
-    const int workers =
-        !config.enable_parallel_rendering ? 1
-        : config.thread_count > 0
-            ? config.thread_count
-            : std::max(1, static_cast<int>(std::thread::hardware_concurrency()) - 1);
+    const int workers = DisplayWorkers(config);
     core::PostProcessor::Process(pixels, width, height, postprocess_config, workers);
     if (config.enable_film_finish) {
         FilmPipeline film(config.film_config);
@@ -1573,7 +1575,7 @@ base::Expected<void> RenderSession::WriteOutput() {
             if (ext == "png") {
                 if (!display_.ReadFloatData([&](std::span<const float> pixels) {
                         return PNGWriter::WriteRgba(config_.output_path, width, height,
-                                                    pixels.data());
+                                                    pixels.data(), DisplayWorkers(config_));
                     })) {
                     return base::Fail(base::ErrorDomain::kIo, "write PNG", config_.output_path);
                 }

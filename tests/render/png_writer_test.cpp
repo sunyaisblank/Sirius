@@ -16,11 +16,19 @@
 // implementation macro itself.
 #include <stb_image.h>
 
+#define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
+#include "support/scoped_temporary_directory.h"
+#include <miniz.h>
+
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <limits>
+#include <memory>
 #include <string>
+#include <vector>
 
 using namespace sirius::render;
 
@@ -224,4 +232,61 @@ TEST(PNGWriterTest, DecodeRoundTripMatchesSRGBEncoding) {
 
     stbi_image_free(data);
     std::filesystem::remove(testPath);
+}
+
+TEST(PNGWriterTest, ParallelStripsProduceOneCheckedStreamWithExactRgbAndLinearAlpha) {
+    const sirius::test::ScopedTemporaryDirectory dir("png-strips");
+    constexpr int width = 821, height = 653;
+    for (int channels : {3, 4}) {
+        std::vector<float> pixels(width * height * channels);
+        std::vector<unsigned char> expected(pixels.size());
+        std::uint32_t state = 31;
+        for (std::size_t i = 0; i < pixels.size(); ++i) {
+            state = state * 1664525u + 1013904223u;
+            pixels[i] = static_cast<float>(state >> 16) / 65535.f;
+            expected[i] = i % channels == 3 ? static_cast<unsigned char>(pixels[i] * 255.f + .5f)
+                                            : *sirius::core::colour::TryEncodeSrgb8(pixels[i]);
+        }
+        const auto path = (dir.path() / "sample.png").string();
+        const auto encode = [&](int workers) {
+            return channels == 4 ? PNGWriter::WriteRgba(path, width, height, pixels.data(), workers)
+                                 : PNGWriter::WriteRgb(path, width, height, pixels.data(), workers);
+        };
+        const auto read = [&] {
+            std::ifstream file(path, std::ios::binary);
+            return std::vector<unsigned char>(std::istreambuf_iterator<char>(file), {});
+        };
+        ASSERT_TRUE(encode(1));
+        const auto file = read();
+        ASSERT_TRUE(encode(4));
+        ASSERT_EQ(read(), file);
+        // The APNG assembler accepts precisely IHDR, a single IDAT and IEND.
+        // stb decodes the pixels but does not enforce the zlib checksum.
+        const auto word = [&](std::size_t offset) {
+            std::uint32_t value = 0;
+            for (int k = 0; k < 4; ++k) value = (value << 8) | file.at(offset + k);
+            return value;
+        };
+        ASSERT_GT(file.size(), 57u);
+        const auto length = word(33);
+        ASSERT_EQ(file.size(), static_cast<std::size_t>(length) + 57);
+        ASSERT_EQ(word(37), 0x49444154u);
+        ASSERT_EQ(word(49 + length), 0x49454e44u);
+        EXPECT_EQ(word(41 + length), mz_crc32(MZ_CRC32_INIT, file.data() + 37, length + 4));
+        std::vector<unsigned char> scanlines((width * channels + 1) * height);
+        mz_ulong actual = static_cast<mz_ulong>(scanlines.size());
+        ASSERT_EQ(mz_uncompress(scanlines.data(), &actual, file.data() + 41, length), MZ_OK);
+        EXPECT_EQ(actual, scanlines.size());
+        int w = 0, h = 0, c = 0;
+        const std::unique_ptr<unsigned char, decltype(&stbi_image_free)> decoded(
+            stbi_load(path.c_str(), &w, &h, &c, 0), stbi_image_free);
+        ASSERT_TRUE(decoded) << stbi_failure_reason();
+        ASSERT_EQ(w, width);
+        ASSERT_EQ(h, height);
+        ASSERT_EQ(c, channels);
+        EXPECT_TRUE(std::equal(expected.begin(), expected.end(), decoded.get()));
+        pixels.back() = std::numeric_limits<float>::infinity();
+        EXPECT_FALSE(encode(4));
+        EXPECT_EQ(read(), file);
+    }
 }

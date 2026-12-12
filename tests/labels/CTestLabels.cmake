@@ -1598,6 +1598,7 @@ set_tests_properties(
     PNGWriterTest.MalformedBufferShapesAreRejected
     PNGWriterTest.NonFiniteRadianceIsRejected
     PNGWriterTest.NullPixels
+    PNGWriterTest.ParallelStripsProduceOneCheckedStreamWithExactRgbAndLinearAlpha
     PNGWriterTest.WriteImageBuffer
     PNGWriterTest.WriteImageBufferRGBA
     PNGWriterTest.ZeroSizeBuffer
