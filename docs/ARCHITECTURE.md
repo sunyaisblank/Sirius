@@ -44,6 +44,15 @@ the two signs of zero; close image rays are never quantized into one key.
 Index iteration never determines sampling or radiance-reduction order. The
 cache-work regression counts comparisons rather than timing a particular host.
 
+When a CPU image has fewer tiles than workers, ordinary tiles can share
+their rows across the worker pool. Each worker shades a complete row in the
+original sample order using its own tracer. Rows occupy disjoint ranges in
+a private tile buffer. Only the last successful row can publish the tile,
+advance progress and deliver the original rectangle to a preview callback.
+A missing row withholds that entire tile. Staging uses fewer complete tile
+buffers than workers, plus one scanline per active worker. Device workers
+and the physical point detector retain their existing grouping.
+
 Point-source image discovery is shared across canonical 32×32 screen regions
 at each original pupil sample. A common chart encloses the original Gaussian
 supports; each admitted image is traced and weighted through each original

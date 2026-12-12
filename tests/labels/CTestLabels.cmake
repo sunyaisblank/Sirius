@@ -1617,6 +1617,7 @@ set_tests_properties(
     RenderSessionProbe.PointStarfieldRejectsValuesItsGeneratorWouldClamp
     RenderSessionProbe.PolarisedRequestsDeclineAndTwoSheetIsRepresented
     RenderSessionProbe.SceneEvidenceBindsCanonicalTypedConfiguration
+    RenderSessionProbe.SharedCpuRowsPublishWholeClippedTilesOnce
     RenderSessionProbe.StartIsAsynchronousAndCancellationIsTerminalWithoutOutput
     RenderSessionProbe.TypedNumericBoundariesMatchTheExternalConfigurationBoundary
     RenderSessionProbe.VulkanThinDiskPublishedLinearChannelsMatchIndependentFirstEventPhysics

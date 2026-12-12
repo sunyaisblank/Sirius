@@ -1189,6 +1189,38 @@ void RenderSession::OnSessionEnd(SessionState state) {
 // =============================================================================
 // Multi-threaded tile rendering.
 // =============================================================================
+// Small frames can have fewer tiles than CPU workers. Distribute private
+// scanlines in spiral tile order while preserving the operator's publication
+// rectangles. Detector blocks and device dispatch keep their own grouping.
+struct RenderSession::TileRows {
+    struct Pending {
+        Tile* tile = nullptr;
+        std::vector<float> pixels;
+        std::atomic<int> remaining{0};
+    };
+
+    explicit TileRows(TileScheduler& scheduler) : pending(scheduler.GetTileCount()) {
+        while (auto* tile = scheduler.GetNextTile()) {
+            auto& target = pending[tile->id];
+            target.tile = tile;
+            target.pixels.resize(static_cast<std::size_t>(tile->PixelCount()) * 4);
+            target.remaining = tile->height;
+            for (int y = tile->y; y < tile->y + tile->height; ++y)
+                rows.push_back({tile->id, tile->x, y, tile->width, 1});
+        }
+    }
+
+    std::span<Tile> Next() {
+        const auto index = next.fetch_add(1, std::memory_order_relaxed);
+        if (index >= rows.size()) return {};
+        return {&rows[index], 1};
+    }
+
+    std::vector<Pending> pending;
+    std::vector<Tile> rows;
+    std::atomic<std::size_t> next{0};
+};
+
 void RenderSession::RenderTilesParallel() {
     stop_workers_ = false;
     active_workers_ = 0;
@@ -1197,8 +1229,14 @@ void RenderSession::RenderTilesParallel() {
     worker_threads_.clear();
     worker_threads_.reserve(num_threads_);
 
+    // Bound staging to fewer full tiles than the ordinary per-worker path.
+    std::shared_ptr<TileRows> rows;
+    if (!external_step_executor_ && !UsesPhysicalPointDetector() && config_.height > 1 &&
+        config_.tile_size > 1 && tiles_.GetTileCount() < num_threads_)
+        rows = std::make_shared<TileRows>(tiles_);
+
     for (int i = 0; i < num_threads_; ++i) {
-        worker_threads_.emplace_back(&RenderSession::WorkerThread, this, i);
+        worker_threads_.emplace_back([this, i, rows] { WorkerThread(i, rows.get()); });
     }
 
     for (auto& thread : worker_threads_) {
@@ -1222,22 +1260,23 @@ void RenderSession::RenderTilesParallel() {
     }
 }
 
-void RenderSession::WorkerThread(int thread_id) {
+void RenderSession::WorkerThread(int thread_id, TileRows* rows) {
     active_workers_++;
 
     while (!IsStopping()) {
-        const auto group = tiles_.GetNextTileGroup();
+        const auto group = rows ? rows->Next() : tiles_.GetNextTileGroup();
         if (group.empty()) break;
-        for (auto& tile : group) {
+        for (auto& work : group) {
             if (IsStopping()) break;
-            const auto rendered = RenderTileThreaded(&tile, thread_id);
+            const auto rendered = RenderTileThreaded(work, thread_id, rows);
             if (!rendered) {
                 // Preserve the original failure while the remaining workers stop.
                 if (!stop_workers_.exchange(true))
                     worker_errors_[static_cast<std::size_t>(thread_id)] = rendered.error();
                 break;
             }
-            if (!*rendered) break;
+            if (!*rendered) continue;
+            const auto& tile = **rendered;
 
             {
                 std::lock_guard<std::mutex> lock(tile_mutex_);
@@ -1252,23 +1291,32 @@ void RenderSession::WorkerThread(int thread_id) {
     active_workers_--;
 }
 
-base::Expected<bool> RenderSession::RenderTileThreaded(Tile* tile, int thread_id) {
-    if (!tile) return false;
-
+base::Expected<Tile*> RenderSession::RenderTileThreaded(Tile& work, int thread_id, TileRows* rows) {
     SIRIUS_ASSERT(thread_id >= 0 && thread_id < static_cast<int>(thread_tracers_.size()));
     const auto pixels =
-        ShadeTile(*tile, thread_tracers_[thread_id].get(), thread_pixel_blocks_[thread_id]);
+        ShadeTile(work, thread_tracers_[thread_id].get(), thread_pixel_blocks_[thread_id]);
     if (!pixels) {
-        if (IsStopping()) return false;
+        if (IsStopping()) return nullptr;
         return std::unexpected(pixels.error());
     }
 
-    {
-        std::lock_guard<std::mutex> lock(display_mutex_);
-        if (stop_workers_ || progress_.GetCancellationToken().IsCancelled()) return false;
-        display_.UpdateTile(tile->x, tile->y, tile->width, tile->height, pixels->data());
+    Tile* tile = &work;
+    const float* data = pixels->data();
+    if (rows) {
+        auto& target = rows->pending[work.id];
+        tile = target.tile;
+        const auto offset = static_cast<std::size_t>(work.y - tile->y) * tile->width * 4;
+        std::copy(pixels->begin(), pixels->end(), target.pixels.data() + offset);
+        // Disjoint writes become visible to the last successful worker.
+        // A failed or cancelled row never releases its publication slot.
+        if (target.remaining.fetch_sub(1, std::memory_order_acq_rel) != 1) return nullptr;
+        data = target.pixels.data();
     }
-    return true;
+
+    std::lock_guard<std::mutex> lock(display_mutex_);
+    if (IsStopping()) return nullptr;
+    display_.UpdateTile(tile->x, tile->y, tile->width, tile->height, data);
+    return tile;
 }
 
 }  // namespace sirius::render

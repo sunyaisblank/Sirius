@@ -1415,3 +1415,73 @@ TEST(RenderSessionProbe, FlatTextureMatchesIntegratedMovingThinLens) {
     }
     EXPECT_GT(total, 0);
 }
+
+TEST(RenderSessionProbe, SharedCpuRowsPublishWholeClippedTilesOnce) {
+    const ScopedTemporaryDirectory directory("sirius-shared-rows");
+    SessionConfig config;
+    config.metric_id = sirius::core::MetricId::Minkowski;
+    config.black_hole_mass = config.black_hole_spin = 0;
+    config.enable_disk = false;
+    config.width = 17;
+    config.height = 11;
+    config.tile_size = 8;
+    config.samples_per_pixel = 3;
+    config.camera_beta_up = 0.15;
+    config.enable_parallel_rendering = false;
+    config.output_path = (directory.path() / "serial.exr").string();
+    RenderSession serial;
+    ASSERT_TRUE(serial.Configure(config));
+    ASSERT_EQ(serial.Execute(), SessionState::Complete);
+    const auto reference = serial.GetDisplayBuffer().SnapshotFloatData();
+
+    config.enable_parallel_rendering = true;
+    config.thread_count = 8;
+    config.output_path = (directory.path() / "parallel.exr").string();
+    RenderSession parallel;
+    ASSERT_TRUE(parallel.Configure(config));
+    std::array<std::atomic<int>, 6> deliveries{};
+    parallel.SetCompletedTileCallback(
+        [&](int x, int y, int width, int height, std::span<const float> rgba) {
+            ASSERT_GE(x, 0);
+            ASSERT_GE(y, 0);
+            ASSERT_LT(x, config.width);
+            ASSERT_LT(y, config.height);
+            ASSERT_EQ(x % 8, 0);
+            ASSERT_EQ(y % 8, 0);
+            ASSERT_EQ(width, std::min(8, config.width - x));
+            ASSERT_EQ(height, std::min(8, config.height - y));
+            ASSERT_EQ(rgba.size(), static_cast<std::size_t>(width * height * 4));
+            ++deliveries[(y / 8) * 3 + x / 8];
+            for (int row = 0; row < height; ++row)
+                for (int i = 0; i < width * 4; ++i)
+                    EXPECT_EQ(rgba[row * width * 4 + i],
+                              reference[((y + row) * config.width + x) * 4 + i]);
+        });
+    ASSERT_EQ(parallel.Execute(), SessionState::Complete) << parallel.GetErrorMessage();
+    EXPECT_EQ(parallel.GetDisplayBuffer().SnapshotFloatData(), reference);
+    EXPECT_EQ(parallel.GetTileScheduler().GetCompletedCount(), 6);
+    for (auto& count : deliveries) EXPECT_EQ(count.load(), 1);
+
+    // The centre pixel reproduces the minimum-step failure even when another
+    // worker has already finished a different row of this same tile.
+    auto bad = ProbeConfig((directory.path() / "failed.exr").string());
+    bad.width = 1;
+    bad.height = 3;
+    bad.tile_size = 4;
+    bad.thread_count = 2;
+    bad.enable_parallel_rendering = true;
+    bad.enable_disk = false;
+    bad.observer_distance = 30.0;
+    bad.observer_inclination = 80.0 * std::numbers::pi / 180.0;
+    bad.camera_beta_forward = -0.9999999999;
+    RenderSession failure;
+    ASSERT_TRUE(failure.Configure(bad));
+    std::atomic<int> published{0};
+    failure.SetCompletedTileCallback(
+        [&](int, int, int, int, std::span<const float>) { ++published; });
+    EXPECT_EQ(failure.Execute(), SessionState::Failed);
+    EXPECT_EQ(published.load(), 0);
+    EXPECT_EQ(failure.GetTileScheduler().GetCompletedCount(), 0);
+    EXPECT_FALSE(std::filesystem::exists(bad.output_path));
+    EXPECT_EQ(failure.GetDisplayBuffer().SnapshotFloatData(), std::vector<float>(12, 0.0f));
+}

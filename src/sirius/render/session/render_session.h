@@ -403,8 +403,10 @@ class RenderSession {
     // Multi-threaded tile rendering: each worker has its own tracer sharing the
     // metric, so no synchronisation is needed on the physics path.
     void RenderTilesParallel();
-    void WorkerThread(int thread_id);
-    [[nodiscard]] base::Expected<bool> RenderTileThreaded(Tile* tile, int thread_id);
+    struct TileRows;
+    void WorkerThread(int thread_id, TileRows* rows);
+    [[nodiscard]] base::Expected<Tile*> RenderTileThreaded(Tile& work, int thread_id,
+                                                           TileRows* rows);
 
     std::vector<std::thread> worker_threads_;
     // Each worker owns one slot; the render thread reads them only after join.
