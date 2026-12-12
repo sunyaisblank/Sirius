@@ -34,7 +34,8 @@
 #include "sirius/core/metrics/registry.h"            // Metric identity registry.
 #include "sirius/core/metrics/warp_drive_family.h"   // Alcubierre warp drive family.
 #include "sirius/core/observer_frame.h"
-#include "sirius/core/postprocess.h"            // Tonemapping types.
+#include "sirius/core/postprocess.h"  // Tonemapping types.
+#include "sirius/core/sky_orientation.h"
 #include "sirius/core/spectral/colour_modes.h"  // Colour modes.
 #include "sirius/core/spherical_sky_frame.h"
 #include "sirius/core/starfield.h"  // Starfield configuration.
@@ -110,6 +111,7 @@ enum class DiskTemperatureModel : std::uint8_t {
 struct SessionCamera {
     bool operator==(const SessionCamera&) const = default;
 
+    core::SkyAngles sky, opposite_sky;
     double observer_time_m = 0;            // Central arrival time in units of M.
     double observer_distance = 50.0;       // Coordinate radius r, not the ratio r/M.
     double observer_inclination = 1.5708;  // 90 degrees.
@@ -140,6 +142,8 @@ class OrbitCache {
         if (spherical) camera.observer_inclination = std::numbers::pi / 2;
         camera.observer_azimuth = 0;
         camera.observer_time_m = 0;
+        camera.sky = {};
+        camera.opposite_sky = {};
         return camera;
     }
     // A plan streams and verifies the file without allocating sample storage.
@@ -523,11 +527,13 @@ class RenderSession {
     struct OrbitPose {
         double azimuth, time, cosine, sine, weight;
         double tilt_cosine = 1, tilt_sine = 0;
+        core::SkyOrientation sky{}, opposite_sky{};
     };
     std::vector<OrbitPose> orbit_poses_;
     double orbit_weight_ = 0;
     bool separate_exposure_ = false;
-    bool stationary_sky_ = true;
+    core::SkyOrientation sky_, opposite_sky_;
+    bool stationary_sky_ = true, stationary_opposite_sky_ = true;
     [[nodiscard]] base::Expected<void> PrepareOrbit();
     struct SpotColour {
         float temperature = -1, redshift = 0;

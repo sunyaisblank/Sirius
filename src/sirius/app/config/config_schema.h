@@ -10,6 +10,7 @@
 #include "sirius/core/metrics/registry.h"
 #include "sirius/core/point_starfield_config.h"
 #include "sirius/core/postprocess.h"
+#include "sirius/core/sky_orientation.h"
 
 #include <nlohmann/json.hpp>
 
@@ -48,6 +49,7 @@ struct MetricConfig {
 };
 
 struct ObserverConfig {
+    core::SkyAngles sky, opposite_sky;
     double distance = 50.0;  // Coordinate radius r, not the dimensionless ratio r/M.
     double inclination = 90.0;
     double azimuth = 0.0;
@@ -239,6 +241,12 @@ inline void to_json(nlohmann::json& json, const ObserverConfig& config) {
     json = {{"distance", config.distance},
             {"inclination", config.inclination},
             {"azimuth", config.azimuth},
+            {"skyYaw", config.sky.yaw},
+            {"skyPitch", config.sky.pitch},
+            {"skyRoll", config.sky.roll},
+            {"oppositeSkyYaw", config.opposite_sky.yaw},
+            {"oppositeSkyPitch", config.opposite_sky.pitch},
+            {"oppositeSkyRoll", config.opposite_sky.roll},
             {"fov", config.fov},
             {"cameraBetaForward", config.camera_beta_forward},
             {"cameraBetaUp", config.camera_beta_up},
@@ -254,6 +262,12 @@ inline void from_json(const nlohmann::json& json, ObserverConfig& config) {
     detail::Read(json, "distance", config.distance);
     detail::Read(json, "inclination", config.inclination);
     detail::Read(json, "azimuth", config.azimuth);
+    detail::Read(json, "skyYaw", config.sky.yaw);
+    detail::Read(json, "skyPitch", config.sky.pitch);
+    detail::Read(json, "skyRoll", config.sky.roll);
+    detail::Read(json, "oppositeSkyYaw", config.opposite_sky.yaw);
+    detail::Read(json, "oppositeSkyPitch", config.opposite_sky.pitch);
+    detail::Read(json, "oppositeSkyRoll", config.opposite_sky.roll);
     detail::Read(json, "fov", config.fov);
     detail::Read(json, "cameraBetaForward", config.camera_beta_forward);
     detail::Read(json, "cameraBetaUp", config.camera_beta_up);

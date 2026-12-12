@@ -196,7 +196,10 @@ std::optional<RenderSession::PixelResult> RenderSession::ResolveOrbitSample(
     }
     if (!direction) return std::nullopt;
     PixelResult pixel;
-    SampleStarfield(*direction, pixel.r, pixel.g, pixel.b);
+    const bool opposite = orbit_key_->metric == core::MetricId::MorrisThorne &&
+                          sample.scale == OrbitCache::Sample::kOppositeSheet;
+    const auto& sky = opposite ? pose.opposite_sky : pose.sky;
+    SampleStarfield(sky.TextureDirection(*direction), pixel.r, pixel.g, pixel.b);
     return pixel;
 }
 
@@ -205,7 +208,10 @@ RenderSession::PixelResult RenderSession::ShadeEscaped(const TraceResult& result
     if (config_.point_starfield && star_index_ && star_index_->Size() > 0) {
         SampleStarfieldPoints(result, px.r, px.g, px.b);
     } else {
-        SampleStarfield(result.final_direction, px.r, px.g, px.b);
+        const auto& sky = result.asymptotic_sheet == TraceResult::AsymptoticSheet::Opposite
+                              ? opposite_sky_
+                              : sky_;
+        SampleStarfield(sky.TextureDirection(result.final_direction), px.r, px.g, px.b);
     }
 
     return px;
@@ -826,6 +832,9 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
                         // for pixels containing evolving disk events.
                         const auto samples = std::span(orbit_->samples_).subspan(slot, spp);
                         if (std::ranges::none_of(samples, [&](const auto& event) {
+                                if (orbit_key_->metric == core::MetricId::MorrisThorne &&
+                                    event.scale == OrbitCache::Sample::kOppositeSheet)
+                                    return !stationary_opposite_sky_;
                                 return event.scale == OrbitCache::Sample::kDisk ||
                                        (event.scale > 0 && !stationary_sky_);
                             }))

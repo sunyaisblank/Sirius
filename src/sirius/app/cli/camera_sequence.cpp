@@ -29,6 +29,12 @@ const std::map<std::string, Setter> kChannels = {
     {"distance", SetObserver<&ObserverConfig::distance>},
     {"inclination", SetObserver<&ObserverConfig::inclination>},
     {"azimuth", SetObserver<&ObserverConfig::azimuth>},
+    {"skyYaw", [](SiriusConfig& c, double v) { c.observer.sky.yaw = v; }},
+    {"skyPitch", [](SiriusConfig& c, double v) { c.observer.sky.pitch = v; }},
+    {"skyRoll", [](SiriusConfig& c, double v) { c.observer.sky.roll = v; }},
+    {"oppositeSkyYaw", [](SiriusConfig& c, double v) { c.observer.opposite_sky.yaw = v; }},
+    {"oppositeSkyPitch", [](SiriusConfig& c, double v) { c.observer.opposite_sky.pitch = v; }},
+    {"oppositeSkyRoll", [](SiriusConfig& c, double v) { c.observer.opposite_sky.roll = v; }},
     {"fov", SetObserver<&ObserverConfig::fov>},
     {"cameraBetaForward", SetObserver<&ObserverConfig::camera_beta_forward>},
     {"cameraBetaUp", SetObserver<&ObserverConfig::camera_beta_up>},
@@ -292,6 +298,8 @@ void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) const {
                         throw std::invalid_argument("diskFrame exceeds the represented time range");
             shot.disk_frame = std::move(track);
         } else {
+            if (name.starts_with("sky") || name.starts_with("oppositeSky"))
+                shot.info.rotates_sky = true;
             shot.tracks.push_back({channel->second, std::move(track)});
         }
     }

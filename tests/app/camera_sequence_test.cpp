@@ -10,6 +10,47 @@
 
 namespace sirius::app::test {
 
+TEST(CameraSequence, IndependentSkyTracksKeepTurnsAndResetAtCuts) {
+    std::istringstream input(R"({"fps":24,"shutter":{"angle":360,"samples":2},"shots":[
+        {"name":"turn","frames":3,"tracks":{"skyYaw":[[0,0],[2,720]],
+          "skyPitch":[[0,-15]],"skyRoll":[[0,30]],
+          "oppositeSkyYaw":[[0,90],[2,0]],"oppositeSkyPitch":[[0,60]],"oppositeSkyRoll":[[0,45]]}},
+        {"name":"reset","frames":1,"tracks":{"azimuth":[[0,60]]}}]})");
+    auto seq = CameraSequence::Read(input);
+    ASSERT_TRUE(seq) << seq.error();
+    auto base = SiriusConfig::Defaults();
+    base.observer.sky.yaw = -10;
+    const auto sample = seq->SampleShutter(base, 1, 0);
+    EXPECT_EQ(sample.observer.sky, (core::SkyAngles{270, -15, 30}));
+    EXPECT_EQ(sample.observer.opposite_sky, (core::SkyAngles{56.25, 60, 45}));
+    EXPECT_EQ(seq->SampleShutter(base, 1, 1).observer.sky.yaw, 450);
+    EXPECT_EQ(seq->Sample(base, 3).observer.sky, base.observer.sky);
+    EXPECT_FALSE(seq->Sample(base, 3).observer.opposite_sky.Active());
+    const auto copy = nlohmann::json(sample).get<SiriusConfig>();
+    EXPECT_EQ(copy.observer.sky, sample.observer.sky);
+    EXPECT_EQ(copy.observer.opposite_sky, sample.observer.opposite_sky);
+    EXPECT_FALSE(ConfigLoader::Validate(sample).empty());
+}
+
+TEST(CameraSequence, SkyOrientationPullsBackFixedCartesianAxesInReverseOrder) {
+    core::Vec4 v;
+    v(0) = 9;
+    v(1) = 1;
+    v(2) = 2;
+    v(3) = 3;
+    // Inverse +90 yaw maps (1,2,3) to (2,-1,3), then inverse pitch
+    // to (-3,-1,2), then inverse roll to (-3,2,1).
+    const auto mapped = core::SkyOrientation({450, 90, 90}).TextureDirection(v);
+    EXPECT_EQ(mapped(0), 9);
+    EXPECT_NEAR(mapped(1), -3, 1e-14);
+    EXPECT_NEAR(mapped(2), 2, 1e-14);
+    EXPECT_NEAR(mapped(3), 1, 1e-14);
+    v(2) = -0.;
+    const auto identity = core::SkyOrientation({360, -720, 1080}).TextureDirection(v);
+    EXPECT_TRUE(std::signbit(identity(2)));
+    for (int i = 0; i < 4; ++i) EXPECT_EQ(v(i), identity(i));
+}
+
 TEST(CameraSequence, DiskSpotClockSpansCutsAndShutterSubframes) {
     const std::string program = R"({"fps":24,
       "diskSpot":{"radiusM":8,"radialSigmaM":1,"angularSigmaDegrees":30,

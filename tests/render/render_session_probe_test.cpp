@@ -1922,6 +1922,74 @@ TEST(RenderSessionProbe, OrbitCacheSphericalShutterMatchesIndependentThinLensAnd
     EXPECT_TRUE(loaded->Load(second, path));
 }
 
+TEST(RenderSessionProbe, OrbitCacheSkyRotationsAreSheetLocalAndIntegrateBeforeDisplay) {
+    using namespace sirius::render;
+    const ScopedTemporaryDirectory directory("sirius-two-skies");
+    auto texture = std::make_shared<StarfieldTexture>();
+    SessionConfig scene;
+    scene.metric_id = sirius::core::MetricId::MorrisThorne;
+    scene.black_hole_mass = 0;
+    scene.enable_disk = false;
+    scene.width = scene.height = 5;
+    scene.samples_per_pixel = 1;
+    scene.observer_distance = 30;
+    scene.throat_radius = 5;
+    scene.camera_fov = 40;
+    scene.observer_inclination = .82;
+    scene.observer_azimuth = -.37;
+    scene.wormhole_topology = WormholeTopology::TwoSheet;
+    int index = 0;
+    const auto render = [&](SessionConfig config) {
+        config.output_path = (directory.path() / (std::to_string(index++) + ".exr")).string();
+        RenderSession session(texture);
+        EXPECT_TRUE(session.Configure(config));
+        EXPECT_EQ(session.Execute(), SessionState::Complete) << session.GetErrorMessage();
+        return session.GetDisplayBuffer().SnapshotFloatData();
+    };
+    auto far = scene, near = scene;
+    far.opposite_sky = {81, -27, 16};
+    near.sky = {-43, 29, 65};
+    const auto baseline = render(scene), distant = render(far), local = render(near);
+    ASSERT_EQ(baseline.size(), 100u);
+    ASSERT_EQ(distant.size(), baseline.size());
+    ASSERT_EQ(local.size(), baseline.size());
+    bool centre_changed = false, corner_changed = false;
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(distant[i], baseline[i]);
+        EXPECT_EQ(local[48 + i], baseline[48 + i]);
+        centre_changed |= distant[48 + i] != baseline[48 + i];
+        corner_changed |= local[i] != baseline[i];
+    }
+    EXPECT_TRUE(centre_changed && corner_changed);
+
+    auto cache = std::make_shared<OrbitCache>(OrbitCache::RequiredBytes(5, 5, 1));
+    for (const auto* variant : {&far, &near}) {
+        auto shutter = scene;
+        shutter.frame_timing = {1, 24, 180, {scene, *variant}};
+        shutter.frame_timing->shutter_profile = {{.25, 1}, {.75, 3}};
+        const auto separate = render(shutter);
+        shutter.orbit_cache = cache;
+        const auto batched = render(shutter);
+        ASSERT_EQ(separate.size(), baseline.size());
+        ASSERT_EQ(batched.size(), separate.size());
+        const auto& changed = variant == &far ? distant : local;
+        for (std::size_t i = 0; i < baseline.size(); ++i) {
+            EXPECT_EQ(separate[i], static_cast<float>((baseline[i] + 3. * changed[i]) / 4));
+            EXPECT_NEAR(batched[i], separate[i], 1e-5);
+        }
+        const auto frame = nlohmann::json::parse(SequenceFrameJson(shutter));
+        const auto& pose = frame.at("shutter").at("poses").at(1);
+        EXPECT_TRUE(pose.contains(variant == &far ? "opposite_sky_yaw_pitch_roll_degrees"
+                                                  : "sky_yaw_pitch_roll_degrees"));
+    }
+    EXPECT_EQ(cache->Builds(), 1u);
+    EXPECT_EQ(cache->Hits(), 3u);
+    far.wormhole_topology = WormholeTopology::OneSheetCapture;
+    EXPECT_TRUE(SessionConfigIssue(far));
+    near.sky.roll = std::numeric_limits<double>::infinity();
+    EXPECT_TRUE(SessionConfigIssue(near));
+}
+
 TEST(RenderSessionProbe, OrbitCacheEllisMatchesBothSheetsAndRejectsChangedGeometry) {
     using namespace sirius::render;
     const ScopedTemporaryDirectory directory("sirius-ellis-map");

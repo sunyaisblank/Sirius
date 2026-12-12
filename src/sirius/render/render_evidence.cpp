@@ -28,6 +28,15 @@ void ReportTilePreviewFailure(TilePreviewFailure failure) {
                  component, stage);
 }
 
+static void RecordSky(nlohmann::json& json, const SessionCamera& camera) {
+    const auto angles = [](core::SkyAngles a) {
+        return nlohmann::json::array({a.yaw, a.pitch, a.roll});
+    };
+    if (camera.sky.Active()) json["sky_yaw_pitch_roll_degrees"] = angles(camera.sky);
+    if (camera.opposite_sky.Active())
+        json["opposite_sky_yaw_pitch_roll_degrees"] = angles(camera.opposite_sky);
+}
+
 std::string SessionSceneEvidenceJson(const SessionConfig& config, std::size_t point_star_count) {
     const char* backend = nullptr;
     switch (config.backend) {
@@ -94,8 +103,10 @@ std::string SessionSceneEvidenceJson(const SessionConfig& config, std::size_t po
              << ",\"focal_length\":" << static_cast<double>(config.camera_focal_length)
              << ",\"aperture\":" << static_cast<double>(config.camera_aperture)
              << ",\"focus_distance\":" << static_cast<double>(config.camera_focus_distance) << '}';
-    if (!config.disk_spots.empty()) {
+    if (!config.disk_spots.empty() || config.sky.Active() || config.opposite_sky.Active()) {
         auto scene = nlohmann::json::parse(evidence.str());
+        RecordSky(scene, config);
+        if (config.disk_spots.empty()) return scene.dump();
         const auto describe = [&](const core::OrbitingSpot& spot) {
             nlohmann::json profile = {{"model", "rigid_gaussian_temperature_v1"},
                                       {"observer_time_m", config.observer_time_m},
@@ -173,6 +184,7 @@ std::string SequenceFrameJson(const SessionConfig& config) {
                                         {"aperture", pose.camera_aperture},
                                         {"focus_distance", pose.camera_focus_distance},
                                         {"focal_length", pose.camera_focal_length}});
+            RecordSky(shutter["poses"].back(), pose);
             if (!config.disk_spots.empty())
                 shutter["poses"].back()["observer_time_m"] = pose.observer_time_m;
         }

@@ -250,6 +250,12 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
     if (config.samples_per_pixel < 1 || config.samples_per_pixel > 4096) {
         return "samples per pixel must be between 1 and 4096";
     }
+    if (auto issue = core::SkyRotationIssue(
+            config.sky, config.opposite_sky, config.metric_id,
+            config.wormhole_topology == WormholeTopology::TwoSheet,
+            !config.point_starfield && config.color_mode == core::color_modes::Mode::TrueColor,
+            config.backend == RenderBackend::Vulkan))
+        return std::string(*issue);
     if (!finite(config.observer_time_m)) return "invalid disk observer time";
     if (!config.disk_spots.empty()) {
         if ((config.metric_id != MetricId::Kerr && config.metric_id != MetricId::Schwarzschild) ||
@@ -874,13 +880,21 @@ base::Expected<void> RenderSession::PrepareOrbit() {
     const auto append_pose = [&](const SessionCamera& camera, double weight) {
         const auto phi = camera.observer_azimuth;
         const auto tilt = camera.observer_inclination - orbit_key_->camera.observer_inclination;
-        const OrbitPose pose{phi,    camera.observer_time_m, std::cos(phi), std::sin(phi),
-                             weight, std::cos(tilt),         std::sin(tilt)};
+        const OrbitPose pose{phi,
+                             camera.observer_time_m,
+                             std::cos(phi),
+                             std::sin(phi),
+                             weight,
+                             std::cos(tilt),
+                             std::sin(tilt),
+                             core::SkyOrientation(camera.sky),
+                             core::SkyOrientation(camera.opposite_sky)};
         if (!orbit_poses_.empty()) {
             const auto& first = orbit_poses_.front();
-            if (phi != first.azimuth || pose.tilt_cosine != first.tilt_cosine ||
-                pose.tilt_sine != first.tilt_sine)
-                stationary_sky_ = false;
+            const bool moved = phi != first.azimuth || pose.tilt_cosine != first.tilt_cosine ||
+                               pose.tilt_sine != first.tilt_sine;
+            if (moved || pose.sky != first.sky) stationary_sky_ = false;
+            if (moved || pose.opposite_sky != first.opposite_sky) stationary_opposite_sky_ = false;
         }
         orbit_poses_.push_back(pose);
         orbit_weight_ += weight;
@@ -964,6 +978,8 @@ base::Expected<void> RenderSession::Initialise() {
 
     for (const auto& spot : config_.disk_spots)
         spot_frequencies_.push_back(*spot.Frequency(config_.black_hole_spin));
+    sky_ = core::SkyOrientation(config_.sky);
+    opposite_sky_ = core::SkyOrientation(config_.opposite_sky);
     if (config_.orbit_cache) {
         if (auto prepared = PrepareOrbit(); !prepared) return prepared;
     }

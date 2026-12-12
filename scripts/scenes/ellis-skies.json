@@ -1,0 +1,15 @@
+{
+  "frames": 144,
+  "fps": 24,
+  "shutter": {"angle": 180, "profile": [[0.1, 1], [0.35, 2], [0.65, 2], [0.9, 1]]},
+  "tracks": {
+    "distance": [[0, 30]],
+    "fov": [[0, 43]],
+    "inclination": [[0, 91, "hold"], [48, 91, "smooth"], [143, 70]],
+    "azimuth": [[0, -14, "hold"], [48, -14, "smooth"], [143, 23]],
+    "skyRoll": [[0, 0, "hold"], [48, 0, "smooth"], [143, 26]],
+    "oppositeSkyYaw": [[0, -30, ["bezier", -30, 85]], [72, 115, "smooth"], [143, 180]],
+    "oppositeSkyPitch": [[0, 0, "smooth"], [72, 35, "smooth"], [143, -15]],
+    "oppositeSkyRoll": [[0, 0], [143, -70]]
+  }
+}

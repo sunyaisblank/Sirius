@@ -268,12 +268,20 @@ from the rotated n and project the rotated v. Texture lookup normalizes
 the result. The shutter can reuse these events across both angles.
 A disk or nonzero spin restricts reuse to axial rotations.
 
+Sky orientation acts on the texture in fixed Cartesian axes as
+Rz(yaw) Ry(pitch) Rx(roll). The CPU and retained Vulkan host shading
+paths apply the inverse to the terminal direction after camera replay.
+The endpoint sheet selects the orientation at each shutter phase.
+Neither orientation affects geodesics, disk events or map identity.
+EXR sequence metadata records active angles in degrees at the frame
+centre and shutter poses. Omitted angles default to zero.
+
 In the isotropic Ellis chart the spatial metric is conformally Cartesian.
 Both sky directions rotate with the camera. At the opposite end the tracer
 has already applied the inversion's radial reflection, v − 2(n·v)n.
 Rotating n and v together rotates the reflected vector by the same amount.
 CPU replay therefore rotates the final unit direction once and samples
-the fixed sky. A one-sheet throat hit stays dark. Both cached and uncached
+the corresponding sky texture. A one-sheet throat hit stays dark. Both cached and uncached
 CPU Ellis renders use absolute and relative RK45 tolerances of 1e−11.
 The Cartesian error controller can choose different intervals at different
 orientations. Near the critical impact parameter, angular deflection

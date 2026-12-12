@@ -62,6 +62,8 @@ base::Expected<render::FilmConfig> ProjectFilmFinishConfig(const FilmFinishConfi
 
 base::Expected<render::SessionCamera> MakeSessionCamera(const SiriusConfig& config) {
     render::SessionCamera session;
+    session.sky = config.observer.sky;
+    session.opposite_sky = config.observer.opposite_sky;
     session.observer_distance = config.observer.distance;
     session.observer_inclination = config.inclination_radians();
     session.observer_azimuth = config.observer.azimuth * core::constants::math::kPi / 180.0;

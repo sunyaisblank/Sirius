@@ -150,6 +150,8 @@ set_tests_properties(
 )
 
 set_tests_properties(
+    CameraSequence.IndependentSkyTracksKeepTurnsAndResetAtCuts
+    CameraSequence.SkyOrientationPullsBackFixedCartesianAxesInReverseOrder
     CameraSequence.DiskSpotClockSpansCutsAndShutterSubframes
     CameraSequence.RetimeDiskIndependentlyAtEachShutterSample
     CameraSequence.DiskSpotsShareOneClockAndCombineOnlyExcessFlux
@@ -1647,6 +1649,7 @@ set_tests_properties(
     RenderSessionProbe.OrbitCacheRejectsUnsupportedScenesAndDiscardsCancelledMap
     RenderSessionProbe.OrbitCacheShutterMatchesOrderedSpatialMeansOnBuildAndReplay
     RenderSessionProbe.OrbitCacheSkyFrameMatchesFullEulerianProjection
+    RenderSessionProbe.OrbitCacheSkyRotationsAreSheetLocalAndIntegrateBeforeDisplay
     RenderSessionProbe.OrbitCacheSphericalFrameMatchesRotatedEulerianRays
     RenderSessionProbe.OrbitCacheSphericalShutterMatchesIndependentThinLensAndFile
     RenderSessionProbe.PhysicalPointBlocksPreservePartialEdgesAndNonSquareSamples

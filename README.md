@@ -220,6 +220,12 @@ its endpoints, so the renderer checks sampled values during preflight.
 
 - `distance` uses geometric coordinates. `inclination`, `azimuth` and `fov`
   use degrees. Azimuth interpolates the angles as written, including sign.
+- `skyYaw`, `skyPitch` and `skyRoll` rotate the observer-side TrueColor
+  texture in degrees. Use `oppositeSkyYaw`, `oppositeSkyPitch` and
+  `oppositeSkyRoll` for the far side of a TwoSheet Morris-Thorne scene.
+  Angles interpolate as written, so 0 to 720 makes two turns. The same
+  fields work under `observer` in JSON. For stills, use
+  `--sky-rotation Y P R` and `--opposite-sky-rotation Y P R`.
 - `cameraBetaForward`, `cameraBetaUp` and `cameraBetaRight` specify local
   aberration independently of the camera path. Sirius does not infer a
   physical worldline or emission time from playback speed.
@@ -331,6 +337,23 @@ sirius render --cpu -m Morris-Thorne --no-disk --wormhole-topology TwoSheet \
   --orbit-map-out renders/ellis-orbit/sky.map -o 'renders/ellis-orbit/arc-{frame}.png'
 python3 scripts/assemble-sequence.py 'renders/ellis-orbit/arc-{frame}.png' \
   --frames 0 120 --fps 24 -o renders/ellis-orbit/preview.png
+```
+
+The [six-second sky sequence](scripts/scenes/ellis-skies.json) reuses
+the map above. Only the opposite sky moves for the first two seconds.
+Then the camera orbits and the near sky rolls. Each exposure samples
+four weighted shutter phases. Sky motion follows playback time and
+does not model source travel time. Morris-Thorne and Alcubierre sky
+rotation requires CPU rendering.
+
+```sh
+mkdir -p renders/ellis-skies
+sirius render --cpu -m Morris-Thorne --no-disk --wormhole-topology TwoSheet \
+  --throat-radius 6 -w 640 -h 360 -s 4 --tile-size 16 \
+  --sequence scripts/scenes/ellis-skies.json --orbit-cache-mib 36 \
+  --orbit-map-in renders/ellis-orbit/sky.map -o 'renders/ellis-skies/arc-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/ellis-skies/arc-{frame}.png' \
+  --frames 0 144 --fps 24 -o renders/ellis-skies/preview.png
 ```
 
 `--orbit-cache-mib` limits the host memory for one map. At 40 bytes per
