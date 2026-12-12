@@ -883,6 +883,28 @@ such as `24000/1001` if needed. Assembly uses memory proportional to one
 frame. It checks dimensions and chunk checksums, then publishes the result
 with a hard link on the destination filesystem. The output must be new.
 
+Reuse complete Sirius APNG shots at the same dimensions and constant rate.
+Repeat `--append` in playback order. Each input plays once. Timing comes
+from the animation headers. No intermediate frame files are needed.
+
+```bash
+python3 scripts/assemble-sequence.py renders/timeline/preview.png \
+  --append renders/timeline/preview.png -o renders/timeline/replay.mp4
+```
+
+Both numbered frames and animations support these destinations.
+
+- `.png` or `.apng` preserves compressed RGBA frames using Python alone.
+- `.mov` copies the PNG frames into a QuickTime container with alpha intact.
+- `.mp4` encodes RGB without alpha as limited-range BT.709 YUV 4:2:0 with
+  sRGB transfer and H.264 (libx264). Both dimensions must be even.
+  `--crf 16` controls compression (lower improves quality) and `--threads 4`
+  sets the filter and encoder pool sizes. These are the defaults.
+
+MOV and MP4 require FFmpeg on PATH or the optional Python package
+`imageio-ffmpeg`. Video encoding needs additional codec buffers.
+Use the source frames for scientific comparisons.
+
 Use a top-level `fps`, optional `shutter`, and ordered `shots` array.
 Each shot requires a unique nonempty `name`, positive `frames` and
 `tracks`. Keys count from zero within each shot. The sum of the durations

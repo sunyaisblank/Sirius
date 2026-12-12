@@ -457,6 +457,64 @@ with open(sys.argv[3], 'a+b', buffering=0) as stream:
         self.assertNotEqual(RUN(command, capture_output=True).returncode, 0)
         self.assertEqual(output.read_bytes(), data)
 
+        joined = self.root / "joined.png"
+        second = self.root / "second.png"
+        merge = [*command[:2], output, "--append", second, "-o", joined]
+        changed = struct.pack(">IIIIIHHBB", 1, 1, 1, 0, 0, 1, 24, 0, 0)
+        for invalid in (data[:-1], data + b"x", data.replace(black, red),
+                        data.replace(chunk(b"fcTL", control), chunk(b"fcTL", changed)),
+                        data.replace(chunk(b"fdAT", struct.pack(">I", 2) + black),
+                                     chunk(b"fdAT", struct.pack(">I", 3) + black))):
+            second.write_bytes(invalid)
+            self.assertNotEqual(RUN(merge, capture_output=True).returncode, 0)
+            self.assertFalse(joined.exists())
+            self.assertFalse(list(self.root.glob(".sirius-*")))
+        second.write_bytes(data)
+        RUN(merge, check=True)
+        result = joined.read_bytes()
+        self.assertIn(chunk(b"acTL", struct.pack(">II", 4, 0)), result)
+        self.assertIn(chunk(b"fdAT", struct.pack(">I", 4) + red), result)
+        self.assertIn(chunk(b"fdAT", struct.pack(">I", 6) + black), result)
+        again = self.root / "again.png"
+        RUN([*command[:2], joined, "-o", again], check=True)
+        self.assertEqual(again.read_bytes(), result)
+        mp4 = self.root / "odd.mp4"
+        failure = RUN([*command[:2], joined, "-o", mp4], capture_output=True)
+        self.assertIn(b"even width and height", failure.stderr)
+        self.assertFalse(mp4.exists())
+
+    def test_video_requires_complete_encoder_report(self):
+        spec = importlib.util.spec_from_file_location("assembler", ROOT / "scripts/assemble-sequence.py")
+        assembler = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(assembler)
+        fake = self.root / "encoder.py"
+        source = self.root / "shot.png"
+        header = struct.pack(">II5B", 2, 2, 8, 6, 0, 0, 0)
+        pixels = zlib.compress(bytes(18))
+        assembler.write_animation(source, header, assembler.frame_rate("24000/1001"), [pixels, pixels])
+        target = self.root / "shot.mov"
+        popen = subprocess.Popen
+
+        def encoder(command, **kwargs):
+            self.assertEqual(command[command.index("-framerate") + 1], "24000/1001")
+            self.assertIn("copy", command)
+            return popen([sys.executable, str(fake), command[-1]], **kwargs)
+
+        with patch.object(assembler.shutil, "which", return_value="ffmpeg"), patch.object(
+                assembler.subprocess, "Popen", side_effect=encoder):
+            for count in (1, 2):
+                fake.write_text("import pathlib, sys\n"
+                                "pathlib.Path(sys.argv[1]).write_bytes(sys.stdin.buffer.read())\n"
+                                f"print('frame={count}\\nprogress=end')\n", encoding="utf-8")
+                if count == 1:
+                    with self.assertRaisesRegex(ValueError, "incomplete"):
+                        assembler.assemble(source, target, None, None, [], None, None)
+                    self.assertFalse(target.exists())
+                else:
+                    assembler.assemble(source, target, None, None, [], None, None)
+                    self.assertEqual(target.read_bytes().count(assembler.PNG), 2)
+                self.assertFalse(list(self.root.glob(".sirius-*")))
+
     def run_fake(self, body):
         fake = self.root / "fake renderer.py"
         fake.write_text("import pathlib, sys\n" + body, encoding="utf-8")

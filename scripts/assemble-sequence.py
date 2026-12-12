@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Assemble Sirius RGBA frames into a looping APNG without re-encoding pixels."""
+"""Assemble Sirius frames or looping APNG shots into APNG, PNG-in-MOV or H.264 MP4."""
 
 import argparse
 from fractions import Fraction
 import os
 from pathlib import Path
+import shutil
 import struct
+import subprocess
 import tempfile
 import zlib
 
@@ -20,74 +22,171 @@ def chunk(output, tag, payload):
     output.write(struct.pack(">I", zlib.crc32(payload, zlib.crc32(tag))))
 
 
-def read_frame(path):
-    # Sirius writes non-interlaced RGBA8 with a single IDAT. Accept only this
-    # layout so no colour, orientation or animation metadata gets discarded.
+def read_chunk(stream, tag, length=None):
+    prefix = stream.read(8)
+    size = int.from_bytes(prefix[:4], "big")
+    if prefix[4:] != tag or (length is not None and size != length) or size > 0x7fffffff:
+        raise ValueError(f"{stream.name}: expected {tag.decode()}")
+    data = stream.read(size)
+    crc = zlib.crc32(data, zlib.crc32(tag))
+    if len(data) != size or stream.read(4) != struct.pack(">I", crc):
+        raise ValueError(f"{stream.name}: corrupt {tag.decode()}")
+    return data
+
+
+def read_images(path, fps):
+    # Accept the exact single-IDAT Sirius layout and full-frame APNGs we write.
     with path.open("rb") as stream:
         if stream.read(8) != PNG:
             raise ValueError(f"{path}: invalid PNG signature")
-        for tag in (b"IHDR", b"IDAT", b"IEND"):
-            prefix = stream.read(8)
-            if prefix[4:] != tag:
-                raise ValueError(f"{path}: expected {tag.decode()}")
-            size = int.from_bytes(prefix[:4], "big")
-            data = stream.read(size)
-            crc = zlib.crc32(data, zlib.crc32(tag))
-            if len(data) != size or stream.read(4) != struct.pack(">I", crc):
-                raise ValueError(f"{path}: corrupt {tag.decode()}")
-            if tag == b"IHDR":
-                if len(data) != 13 or data[8:] != bytes((8, 6, 0, 0, 0)):
-                    raise ValueError(f"{path}: expected Sirius RGBA8")
-                header = data
-            elif tag == b"IDAT":
-                if not data:
-                    raise ValueError(f"{path}: empty image")
-                pixels = data
-            elif data or stream.read(1):
-                raise ValueError(f"{path}: unexpected data at end of image")
-    return header, pixels
+        header = read_chunk(stream, b"IHDR", 13)
+        width, height = struct.unpack(">II", header[:8])
+        if not width or not height or header[8:] != bytes((8, 6, 0, 0, 0)):
+            raise ValueError(f"{path}: expected Sirius RGBA8")
+        animated = fps is None
+        count = 1
+        if animated:
+            count, plays = struct.unpack(">II", read_chunk(stream, b"acTL", 8))
+            if not count or plays:
+                raise ValueError(f"{path}: expected looping Sirius animation")
+        for index in range(count):
+            if animated:
+                control = struct.unpack(">IIIIIHHBB", read_chunk(stream, b"fcTL", 26))
+                delay, scale = control[5:7]
+                expected = (max(0, 2 * index - 1), width, height, 0, 0, delay, scale, 0, 0)
+                if not delay or not scale or control != expected:
+                    raise ValueError(f"{path}: invalid frame control at {index}")
+                fps = Fraction(scale, delay)
+            if index:
+                data = read_chunk(stream, b"fdAT")
+                if data[:4] != struct.pack(">I", 2 * index):
+                    raise ValueError(f"{path}: invalid frame sequence at {index}")
+                pixels = data[4:]
+            else:
+                pixels = read_chunk(stream, b"IDAT")
+            if not pixels:
+                raise ValueError(f"{path}: empty image")
+            yield header, fps, pixels
+        read_chunk(stream, b"IEND", 0)
+        if stream.read(1):
+            raise ValueError(f"{path}: unexpected trailing data")
 
 
-def assemble(pattern, output, first, end, fps):
+def sources(pattern, frames, fps, append):
+    if "{frame}" not in str(pattern):
+        if frames or fps is not None:
+            raise ValueError("animations supply their own frame count and rate")
+        for path in [pattern, *append]:
+            yield from read_images(path, None)
+        return
     if pattern.name.count("{frame}") != 1 or "{frame}" in str(pattern.parent):
         raise ValueError("input filename needs one {frame}")
+    if not frames or fps is None or append:
+        raise ValueError("numbered inputs require --frames and --fps and cannot use --append")
+    first, end = frames
     if not 0 <= first < end <= 100_000_000:
         raise ValueError("expected 0 <= first < end <= 100000000")
     if fps <= 0 or max(fps.numerator, fps.denominator) > 65535:
         raise ValueError("frame rate must have a positive 16-bit numerator and denominator")
-    if output.suffix.lower() not in (".png", ".apng"):
-        raise ValueError("use a .png or .apng destination")
+    for index in range(first, end):
+        yield from read_images(pattern.with_name(pattern.name.replace("{frame}", f"{index:08}")), fps)
+
+
+def write_animation(path, header, fps, images):
+    width, height = struct.unpack(">II", header[:8])
+    with path.open("xb") as stream:
+        stream.write(PNG)
+        chunk(stream, b"IHDR", header)
+        position = stream.tell()
+        chunk(stream, b"acTL", bytes(8))
+        for index, pixels in enumerate(images):
+            if index > 0x7fffffff:
+                raise ValueError("too many animation frames")
+            control = struct.pack(">IIIIIHHBB", max(0, 2 * index - 1), width, height,
+                                  0, 0, fps.denominator, fps.numerator, 0, 0)
+            chunk(stream, b"fcTL", control)
+            if index:
+                chunk(stream, b"fdAT", struct.pack(">I", 2 * index) + pixels)
+            else:
+                chunk(stream, b"IDAT", pixels)
+        chunk(stream, b"IEND", b"")
+        stream.seek(position)
+        chunk(stream, b"acTL", struct.pack(">II", index + 1, 0))
+
+
+def write_video(path, header, fps, images, threads, crf):
+    codec = ["-c:v", "copy"]
+    if path.suffix == ".mp4":
+        if any(n % 2 for n in struct.unpack(">II", header[:8])):
+            raise ValueError("MP4 requires even width and height")
+        codec = ["-vf", "scale=in_range=full:out_range=limited:out_color_matrix=bt709:"
+                 "flags=accurate_rnd+full_chroma_int,format=yuv420p", "-colorspace", "bt709",
+                 "-color_range", "tv", "-color_primaries", "bt709", "-color_trc", "iec61966-2-1",
+                 "-c:v", "libx264", "-crf", str(crf), "-threads", str(threads)]
+    executable = shutil.which("ffmpeg")
+    if not executable:
+        try:
+            import imageio_ffmpeg
+            executable = imageio_ffmpeg.get_ffmpeg_exe()
+        except (ImportError, RuntimeError) as error:
+            raise ValueError("video requires FFmpeg on PATH or imageio-ffmpeg") from error
+    command = [executable, "-hide_banner", "-loglevel", "error", "-nostdin", "-xerror",
+               "-nostats", "-progress", "pipe:1", "-filter_threads", str(threads),
+               "-threads", "1", "-f", "image2pipe", "-framerate", str(fps), "-c:v", "png",
+               "-i", "pipe:0", "-map", "0:v:0", *codec, "-video_track_timescale",
+               str(fps.numerator), "-movie_timescale", str(fps.numerator),
+               "-movflags", "+faststart", "-n", str(path)]
+    # File-backed diagnostics keep a long encode from blocking on a full pipe.
+    with tempfile.TemporaryFile(dir=path.parent) as log, tempfile.TemporaryFile(dir=path.parent) as report:
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=report, stderr=log) as process:
+            try:
+                with process.stdin as stream:
+                    for count, pixels in enumerate(images, 1):
+                        stream.write(PNG)
+                        chunk(stream, b"IHDR", header)
+                        chunk(stream, b"IDAT", pixels)
+                        chunk(stream, b"IEND", b"")
+            except BrokenPipeError:
+                process.wait()
+                log.seek(0)
+                raise ValueError("FFmpeg closed input: " + log.read(2048).decode(errors="replace")) from None
+            except BaseException:
+                process.kill()
+                raise
+        log.seek(0)
+        report.seek(0)
+        progress = dict(line.strip().split(b"=", 1) for line in report if b"=" in line)
+        if (process.returncode or progress.get(b"progress") != b"end" or
+                int(progress.get(b"frame", -1)) != count):
+            raise ValueError("incomplete FFmpeg export: " + log.read(2048).decode(errors="replace"))
+
+
+def assemble(pattern, output, frames, fps, append, threads, crf):
+    suffix = output.suffix.lower()
+    if suffix not in (".png", ".apng", ".mov", ".mp4"):
+        raise ValueError("use a .png, .apng, .mov or .mp4 destination")
     if os.path.lexists(output):
         raise FileExistsError(f"destination already exists: {output}")
+    if suffix != ".mp4" and (threads is not None or crf is not None):
+        raise ValueError("--threads and --crf apply only to MP4")
+    if threads is not None and threads < 1 or crf is not None and not 0 <= crf <= 51:
+        raise ValueError("expected positive threads and CRF in [0, 51]")
+    inputs = sources(pattern, frames, fps, append)
+    header, rate, first = next(inputs)
 
-    # Final publication must not overwrite another assembler's completed file.
+    def images():
+        yield first
+        for other, cadence, pixels in inputs:
+            if (other, cadence) != (header, rate):
+                raise ValueError("frame dimensions or rate changed")
+            yield pixels
+
     with tempfile.TemporaryDirectory(dir=output.parent, prefix=".sirius-") as directory:
-        pending = Path(directory) / "animation"
-        with pending.open("xb") as stream:
-            sequence = 0
-            for index in range(first, end):
-                path = pattern.with_name(pattern.name.replace("{frame}", f"{index:08}"))
-                header, pixels = read_frame(path)
-                if index == first:
-                    original = header
-                    width, height = struct.unpack(">II", header[:8])
-                    if not width or not height:
-                        raise ValueError(f"{path}: invalid image dimensions")
-                    stream.write(PNG)
-                    chunk(stream, b"IHDR", header)
-                    chunk(stream, b"acTL", struct.pack(">II", end - first, 0))
-                elif header != original:
-                    raise ValueError(f"{path}: frame dimensions changed")
-                control = struct.pack(">IIIIIHHBB", sequence, width, height, 0, 0,
-                                      fps.denominator, fps.numerator, 0, 0)
-                chunk(stream, b"fcTL", control)
-                sequence += 1
-                if index == first:
-                    chunk(stream, b"IDAT", pixels)
-                else:
-                    chunk(stream, b"fdAT", struct.pack(">I", sequence) + pixels)
-                    sequence += 1
-            chunk(stream, b"IEND", b"")
+        pending = Path(directory) / ("animation" + suffix)
+        if suffix in (".png", ".apng"):
+            write_animation(pending, header, rate, images())
+        else:
+            write_video(pending, header, rate, images(), threads or 4, 16 if crf is None else crf)
         os.link(pending, output)
 
 
@@ -100,14 +199,17 @@ def frame_rate(value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("pattern", type=Path, help="Sirius input pattern containing {frame}")
-    parser.add_argument("--frames", type=int, nargs=2, required=True, metavar=("FIRST", "END"),
+    parser.add_argument("pattern", type=Path, help="Sirius APNG or input pattern containing {frame}")
+    parser.add_argument("--frames", type=int, nargs=2, metavar=("FIRST", "END"),
                         help="absolute frame range, excluding END")
-    parser.add_argument("--fps", type=frame_rate, required=True, help="playback rate, e.g. 24 or 24000/1001")
+    parser.add_argument("--fps", type=frame_rate, help="playback rate, e.g. 24 or 24000/1001")
     parser.add_argument("-o", "--output", type=Path, required=True)
+    parser.add_argument("--append", action="append", type=Path, default=[], help="add another Sirius APNG")
+    parser.add_argument("--threads", type=int, help="MP4 encoder and filter threads per pool (default 4)")
+    parser.add_argument("--crf", type=int, help="MP4 quality, lower is better (default 16)")
     args = parser.parse_args()
     try:
-        assemble(args.pattern, args.output, *args.frames, args.fps)
+        assemble(args.pattern, args.output, args.frames, args.fps, args.append, args.threads, args.crf)
     except (OSError, ValueError) as error:
         parser.error(str(error))
 
