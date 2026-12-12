@@ -276,6 +276,8 @@ void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) const {
                 const auto& curve = key[2];
                 if (curve == "smooth")
                     parsed.outgoing = Curve::Smooth;
+                else if (curve == "monotone")
+                    parsed.outgoing = Curve::Monotone;
                 else if (curve == "hold")
                     parsed.outgoing = Curve::Hold;
                 else if (curve.is_array() && curve.size() == 3 && curve[0] == "bezier" &&
@@ -290,6 +292,7 @@ void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) const {
         }
         if (track.keys.back().outgoing == Curve::Bezier)
             throw std::invalid_argument(name + " bezier segment needs an end key");
+        track.CompileMonotone();
         if (name == "diskFrame") {
             if (spots_.empty())
                 throw std::invalid_argument("diskFrame requires diskSpot or diskSpots");
@@ -342,6 +345,39 @@ const CameraSequence::Shot& CameraSequence::FindShot(double frame) const {
 
 const CameraSequence::ShotInfo& CameraSequence::ShotAt(int frame) const {
     return FindShot(frame).info;
+}
+
+// Compile each run once. Adjacent segments share a derivative in units per
+// frame, even when the time spans differ. Stop at run boundaries and extrema.
+void CameraSequence::Keyframes::CompileMonotone() {
+    if (keys.back().outgoing == Curve::Monotone)
+        throw std::invalid_argument("monotone segment needs an end key");
+    double incoming = 0;
+    for (size_t i = 0; i + 1 < keys.size(); ++i) {
+        auto& left = keys[i];
+        if (left.outgoing != Curve::Monotone) continue;
+        const auto& right = keys[i + 1];
+        const double h = right.frame - left.frame;
+        double outgoing = 0;
+        if (right.outgoing == Curve::Monotone) {
+            const auto& next = keys[i + 2];
+            const double k = next.frame - right.frame;
+            const double a = (right.value - left.value) / h;
+            const double b = (next.value - right.value) / k;
+            if ((a > 0 && b > 0) || (a < 0 && b < 0)) {
+                // PCHIP weighted harmonic mean, scaled to avoid reciprocals
+                // of tiny secants and products of two small slopes.
+                const double u = h + 2 * k, v = 2 * h + k;
+                outgoing = std::abs(a) <= std::abs(b) ? (u + v) * a / (u + v * (a / b))
+                                                      : (u + v) * b / (v + u * (b / a));
+            }
+        }
+        const auto [lo, hi] = std::minmax(left.value, right.value);
+        left.control1 = std::clamp(left.value + incoming * h / 3, lo, hi);
+        left.control2 = std::clamp(right.value - outgoing * h / 3, lo, hi);
+        left.outgoing = Curve::Bezier;
+        incoming = outgoing;
+    }
 }
 
 double CameraSequence::Keyframes::Evaluate(double frame) const {

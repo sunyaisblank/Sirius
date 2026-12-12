@@ -211,6 +211,14 @@ curve defaults to `linear`. Use `smooth` for cubic ease-in and ease-out, or
 `hold` to cut at the next key. Values outside each keyed interval hold
 the nearest endpoint. Tracks override the corresponding still settings.
 
+For a continuous move through several marks, use `monotone` on each
+outgoing segment of the move. For example, `[[0, 0, "monotone"],
+[12, 15, "monotone"], [48, 60]]` passes through 15 at 1.25 units per
+frame. Sirius eases the run in and out, carries speed through intermediate
+keys, and stops at reversals and plateaus. Each segment stays between
+its endpoint values. Leave the last key of the track without a curve.
+The same rule works for unwrapped angles, focus distance and `diskFrame`.
+
 For custom easing, set the outgoing curve to `["bezier", c1, c2]`.
 Sirius evaluates a cubic Bézier in value with uniform time. Both controls
 use the track's units. For example, `[[0, 18, ["bezier", 18, 31]], [23, 32]]`
@@ -463,6 +471,12 @@ sirius render --cpu -m Morris-Thorne --no-disk --wormhole-topology TwoSheet \
 python3 scripts/assemble-sequence.py 'renders/ellis-roll/arc-{frame}.png' \
   --frames 0 144 --fps 24 -o renders/ellis-roll/preview.png
 ```
+
+For a [banking orbit](scripts/scenes/ellis-bank.json), substitute
+`scripts/scenes/ellis-bank.json` and a fresh output directory in the
+camera roll example. At frame 86 the camera reaches its lowest inclination
+and levels the film while the orbit continues. The far sky turns
+independently throughout the shot.
 
 For a [fade through the throat](scripts/scenes/ellis-fade.json), use
 `scripts/scenes/ellis-fade.json` in the same commands with a separate

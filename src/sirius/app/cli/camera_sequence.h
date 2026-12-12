@@ -42,7 +42,7 @@ class CameraSequence {
 
   private:
     CameraSequence() = default;
-    enum class Curve { Linear, Smooth, Hold, Bezier };
+    enum class Curve { Linear, Smooth, Hold, Bezier, Monotone };
     struct Key {
         int frame;
         double value;
@@ -52,6 +52,7 @@ class CameraSequence {
     };
     struct Keyframes {
         std::vector<Key> keys;
+        void CompileMonotone();
         double Evaluate(double frame) const;
     };
     struct Track {

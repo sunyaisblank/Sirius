@@ -131,6 +131,12 @@ TEST(CameraSequence, RetimeDiskIndependentlyAtEachShutterSample) {
     EXPECT_EQ(sequence->ObserverTime(8, 0), 31.5);
 
     auto& tracks = program["shots"][1]["tracks"];
+    tracks = nlohmann::json::parse(R"({"diskFrame":[[0,4,"monotone"],[2,2,"monotone"],[4,0]]})");
+    const auto rewind = read(program);
+    ASSERT_TRUE(rewind) << rewind.error();
+    EXPECT_EQ(rewind->ObserverTime(5), 8);
+    EXPECT_EQ(rewind->ObserverTime(5, 0), 8.529296875);
+    EXPECT_EQ(rewind->ObserverTime(5, 1), 7.470703125);
     tracks = nlohmann::json::parse(R"({"diskFrame":[[0,0,["bezier",0,4]],[4,4]]})");
     const auto ramp = read(program);
     ASSERT_TRUE(ramp) << ramp.error();
@@ -415,6 +421,37 @@ TEST(CameraSequence, RejectsAmbiguousOrInvalidShotLists) {
     }
 }
 
+TEST(CameraSequence, MonotoneRunsShareSpeedOnUnevenKeysAndStopAtTurns) {
+    std::istringstream input(R"({"frames":13,"fps":24,"shutter":{"angle":360,"samples":2},
+        "tracks":{"azimuth":[[0,0,"monotone"],[2,4,"monotone"],[6,28,"monotone"],
+            [7,24,"monotone"],[8,24,"monotone"],[9,20,"hold"],[10,50,"monotone"],[12,60]],
+            "cameraRoll":[[0,0,"monotone"],[4,-360,"monotone"],[8,-720]]}})");
+    const auto sequence = CameraSequence::Read(input);
+    ASSERT_TRUE(sequence) << sequence.error();
+    const SiriusConfig base;
+    const auto at = [&](double t) { return sequence->Sample(base, t).observer.azimuth; };
+    // The two secants are 2 and 6 degrees/frame, with weights 10 and 8.
+    constexpr double speed = 18. / (10. / 2 + 8. / 6);
+    EXPECT_NEAR(at(1), 2 - speed / 4, 1e-12);
+    EXPECT_NEAR(at(4), 16 + speed / 2, 1e-12);
+    constexpr double dt = 1e-6;
+    EXPECT_NEAR((4 - at(2 - dt)) / dt, speed, 1e-5);
+    EXPECT_NEAR((at(2 + dt) - 4) / dt, speed, 1e-5);
+    EXPECT_NEAR((at(6 + dt) - at(6 - dt)) / (2 * dt), 0, 1e-5);
+    EXPECT_DOUBLE_EQ(at(7.25), 24);
+    EXPECT_DOUBLE_EQ(at(9.5), 20);
+    EXPECT_DOUBLE_EQ(at(10.5), 51.5625);
+    EXPECT_EQ(sequence->SampleShutter(base, 4, 0).observer.camera_roll, -336.181640625);
+    EXPECT_EQ(sequence->SampleShutter(base, 4, 1).observer.camera_roll, -383.818359375);
+    for (int i = 1; i <= 9 * 64; ++i) {
+        const double now = at(i / 64.), previous = at((i - 1) / 64.);
+        if (i <= 6 * 64)
+            EXPECT_GE(now, previous);
+        else
+            EXPECT_LE(now, previous);
+    }
+}
+
 TEST(CameraSequence, BezierControlsUsePhysicalValuesAtFractionalTime) {
     std::istringstream input(R"({"frames":3,"fps":24,"shutter":{"angle":360,"samples":2},
         "tracks":{"azimuth":[[0,0,["bezier",0,0]],[2,64]],
@@ -435,9 +472,9 @@ TEST(CameraSequence, RejectsAmbiguousOrUnrepresentedPrograms) {
          {"{}", "[]", R"({"yaw":[[0,1]]})", R"({"fov":[]})", R"({"fov":[[1,2],[1,3]]})",
           R"({"fov":[[1,2],[0,3]]})", R"({"fov":[[0,1]],"fov":[[0,2]]})", R"({"fov":[[-1,1]]})",
           R"({"fov":[[0.5,1]]})", R"({"fov":[[2,1]]})", R"({"fov":[[0,true]]})",
-          R"({"fov":[[0,1,["bezier",1,2]]]})", R"({"fov":[[0,1,["bezier",1]],[1,3]]})",
-          R"({"fov":[[0,1,["bezier",false,2]],[1,3]]})", R"({"fov":[[0,2,"jump"]]})",
-          R"({"fov":[[0,1e400]]})"}) {
+          R"({"fov":[[0,1,"monotone"]]})", R"({"fov":[[0,1,["bezier",1,2]]]})",
+          R"({"fov":[[0,1,["bezier",1]],[1,3]]})", R"({"fov":[[0,1,["bezier",false,2]],[1,3]]})",
+          R"({"fov":[[0,2,"jump"]]})", R"({"fov":[[0,1e400]]})"}) {
         std::istringstream input(std::string{R"({"fps":24,"frames":2,"tracks":)"} + tracks + "}");
         EXPECT_FALSE(CameraSequence::Read(input)) << tracks;
     }

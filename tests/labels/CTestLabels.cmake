@@ -166,6 +166,7 @@ set_tests_properties(
     CameraSequence.CutsKeepLocalTracksOpticsAndShuttersIndependent
     CameraSequence.LateShutterSamplesExactlyReproduceStandaloneShot
     CameraSequence.RejectsAmbiguousOrInvalidShotLists
+    CameraSequence.MonotoneRunsShareSpeedOnUnevenKeysAndStopAtTurns
     CameraSequence.BezierControlsUsePhysicalValuesAtFractionalTime
     CameraSequence.RejectsAmbiguousOrUnrepresentedPrograms
     PROPERTIES LABELS "Mandatory;Correctness"
