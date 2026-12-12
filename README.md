@@ -524,6 +524,26 @@ of playback time. Sirius samples the midpoints of 2 to 4096 equal intervals
 centered as a group on the absolute frame index. A shutter spanning a
 `hold` jump sees both poses. Use separate shots for a clean cut.
 
+For a programmable shutter, replace `samples` with a `profile` of 2 to
+4096 `[phase, weight]` pairs. Phase is the fraction of the shutter interval
+from opening to closing. Phases must increase strictly between 0 and 1.
+Each weight is positive and within the normal binary32 range. The renderer
+divides by the sum of the weights, so scaling all weights equally preserves
+the exposure. The EXR shutter metadata and final CLI JSON retain the profile.
+
+The [two-pulse example](scripts/scenes/kerr-pulses.json) samples the start
+and end of a full-frame exposure. The second pulse contributes twice as
+much light as the first. Each pulse samples both camera motion and disk
+evolution. To render it with the hot spot map, run
+
+```bash
+sirius render --cpu -m Kerr -a 0.9 -w 128 -h 128 -s 1 --tile-size 16 \
+  --sequence scripts/scenes/kerr-pulses.json --bloom 0.015 --orbit-cache-mib 1 \
+  --orbit-map-in renders/parts/hot.map -o 'renders/parts/pulse-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/parts/pulse-{frame}.png' \
+  --frames 0 96 --fps 24 -o renders/parts/pulse.png
+```
+
 Sirius averages linear RGB in double precision before display exposure,
 bloom and grading. Consecutive identical poses keep their combined weight.
 With the orbit cache enabled, shutter poses that share the frame centre's

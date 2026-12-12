@@ -269,8 +269,10 @@ For a prescribed orbiting hot spot, a disk slot instead retains the
 nearest opaque intersection's ingoing time, Cartesian azimuth, radius,
 baseline temperature and frequency transfer. The spot and stationary disk
 use distinct map keys. A pure camera orbit adds its azimuth to the stored
-event angle. At absolute frame f and shutter offset u, emission time in
-units of M is (f + u) times the programmed interval plus the signed terminal
+event angle. At absolute frame f and shutter offset u the source frame
+defaults to f + u. A diskFrame curve instead maps the fractional shot-local
+playback frame to an absolute source frame. Emission time in units of M
+is the source frame times the programmed interval plus the signed terminal
 coordinate time divided by M. This preserves differences in optical path
 and pupil launch time. The angular frequency is 1 / (R^1.5 + spin), with
 R in units of M. Rigid rotation uses the spot centre radius. Keplerian
@@ -313,9 +315,12 @@ session owns the map for the whole exposure. On a cold map each worker
 traces the first pose at the reference meridian and resolves subsequent
 poses directly from its own completed pixel. CPU and Vulkan retain the
 same spatial sample order and round each spatial mean to binary32 before
-the weighted binary64 temporal sum. Repeated adjacent poses retain their
-interval counts. Cache hits count distinct pose runs served without a
-trace. Progress and preview callbacks operate on finished exposure tiles.
+the weighted binary64 temporal sum. A custom profile supplies strictly
+ordered phases inside the shutter and positive relative weights. The
+default uses interval midpoints with unit weights. Both paths sum the
+weights of consecutive identical poses and divide the resulting linear
+exposure by the total weight across all pose groups. Cache hits count
+distinct pose runs served without a trace. Progress and preview callbacks operate on finished exposure tiles.
 Other shutters use separate linear renders and a full-frame accumulator.
 
 Each process keeps one map keyed by the reference camera, scene, sample

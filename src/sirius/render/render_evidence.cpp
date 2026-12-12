@@ -147,6 +147,11 @@ std::string SequenceFrameJson(const SessionConfig& config) {
         shutter = {{"angle", timing.shutter_angle},
                    {"samples", timing.camera_samples.size()},
                    {"filter", "centered_box_midpoints"}};
+        if (!timing.shutter_profile.empty()) {
+            shutter["filter"] = "weighted_samples";
+            for (const auto& sample : timing.shutter_profile)
+                shutter["profile"].push_back({sample.phase, sample.weight});
+        }
         for (const auto& pose : timing.camera_samples) {
             shutter["poses"].push_back({{"distance", pose.observer_distance},
                                         {"inclination_radians", pose.observer_inclination},

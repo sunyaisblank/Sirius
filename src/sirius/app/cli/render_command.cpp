@@ -833,6 +833,7 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
         const auto& info = program.ShotAt(frame->index);
         if (!info.name.empty()) timing.shot = {info.name, info.first, info.frames};
         timing.shutter_angle = info.shutter.angle;
+        if (info.shutter.profile) timing.shutter_profile = *info.shutter.profile;
         if (info.shutter.samples > 1) {
             for (int i = 0; i < info.shutter.samples; ++i) {
                 const auto pose = program.SampleShutter(config, frame->index, i);
@@ -917,6 +918,9 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
             if (info.shutter.samples > 1)
                 j["sequence"]["shutter"] = {{"angle", info.shutter.angle},
                                             {"samples", info.shutter.samples}};
+            if (info.shutter.profile)
+                for (const auto& sample : *info.shutter.profile)
+                    j["sequence"]["shutter"]["profile"].push_back({sample.phase, sample.weight});
         }
         j["success"] = (result == render::SessionState::Complete);
         j["output"] = config.render.output_path;

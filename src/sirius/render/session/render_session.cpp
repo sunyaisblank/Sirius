@@ -291,6 +291,9 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
                 return "sequence frame must belong to its named shot";
         }
         const auto count = timing.camera_samples.size();
+        if (!timing.shutter_profile.empty() && (timing.shutter_profile.size() != count ||
+                                                !core::ValidShutterProfile(timing.shutter_profile)))
+            return "invalid shutter profile or mismatched camera samples";
         if (count == 0) {
             if (timing.shutter_angle != 0) return "shutter angle requires camera samples";
         } else {
@@ -830,12 +833,11 @@ base::Expected<void> RenderSession::PrepareOrbit() {
                           "cache already in use by another render");
     orbit_ = &cache;
     orbit_key_ = OrbitCache::MakeKey(config_, orbit_device_);
-    const auto append_pose = [&](const SessionCamera& camera, std::size_t count) {
+    const auto append_pose = [&](const SessionCamera& camera, double weight) {
         const auto phi = camera.observer_azimuth;
         const auto tilt = camera.observer_inclination - orbit_key_->camera.observer_inclination;
-        const OrbitPose pose{phi,           camera.observer_time_m,     std::cos(phi),
-                             std::sin(phi), static_cast<double>(count), std::cos(tilt),
-                             std::sin(tilt)};
+        const OrbitPose pose{phi,    camera.observer_time_m, std::cos(phi), std::sin(phi),
+                             weight, std::cos(tilt),         std::sin(tilt)};
         if (!orbit_poses_.empty()) {
             const auto& first = orbit_poses_.front();
             if (phi != first.azimuth || pose.tilt_cosine != first.tilt_cosine ||
@@ -843,13 +845,14 @@ base::Expected<void> RenderSession::PrepareOrbit() {
                 stationary_sky_ = false;
         }
         orbit_poses_.push_back(pose);
+        orbit_weight_ += weight;
     };
     if (config_.frame_timing && !config_.frame_timing->camera_samples.empty()) {
         const auto& poses = config_.frame_timing->camera_samples;
         for (std::size_t start = 0; start < poses.size();) {
             auto end = start + 1;
             while (end < poses.size() && poses[start] == poses[end]) ++end;
-            append_pose(poses[start], end - start);
+            append_pose(poses[start], config_.frame_timing->PoseWeight(start, end));
             start = end;
         }
     } else {
@@ -1237,6 +1240,7 @@ void RenderSession::RenderExposure() {
     shot.output_path = SessionConfig{}.output_path;
     const auto pixels = static_cast<std::size_t>(shot.width) * shot.height;
     std::vector<double> sum(3 * pixels);
+    double total_weight = 0;
     for (std::size_t start = 0; start < cameras.size();) {
         if (IsStopping()) break;
         const auto& camera = cameras[start];
@@ -1244,7 +1248,8 @@ void RenderSession::RenderExposure() {
         // endpoint can occupy many identical consecutive shutter intervals.
         auto end = start + 1;
         while (end < cameras.size() && cameras[end] == camera) ++end;
-        const auto weight = static_cast<double>(end - start);
+        const auto weight = config_.frame_timing->PoseWeight(start, end);
+        total_weight += weight;
         static_cast<SessionCamera&>(shot) = camera;
         auto sample = std::make_shared<RenderSession>(starfield_);
         sample->linear_only_ = true;
@@ -1288,8 +1293,7 @@ void RenderSession::RenderExposure() {
         display_.MutateFloatData([&](std::vector<float>& data) {
             for (std::size_t i = 0; i < pixels; ++i) {
                 for (std::size_t c = 0; c < 3; ++c)
-                    data[4 * i + c] =
-                        static_cast<float>(sum[3 * i + c] / static_cast<double>(cameras.size()));
+                    data[4 * i + c] = static_cast<float>(sum[3 * i + c] / total_weight);
                 data[4 * i + 3] = 1.0f;
             }
         });

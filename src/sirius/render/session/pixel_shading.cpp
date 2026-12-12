@@ -762,10 +762,6 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
         // worker needs to wait on a partial map or read its neighbour's slots.
         const int spp = config_.samples_per_pixel;
         const float inverse = 1.0f / static_cast<float>(spp);
-        const auto intervals =
-            orbit_poses_.size() > 1
-                ? static_cast<double>(config_.frame_timing->camera_samples.size())
-                : 1.0;
         // A small tile-local table bounds scratch space at any spatial
         // sample count. Collisions only cause another exact integration.
         std::array<SpotColour, 8> colours{};
@@ -823,9 +819,9 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
                     exposure[1] += pose.weight * mean.g;
                     exposure[2] += pose.weight * mean.b;
                     if (i + 1 == orbit_poses_.size())
-                        mean = {static_cast<float>(exposure[0] / intervals),
-                                static_cast<float>(exposure[1] / intervals),
-                                static_cast<float>(exposure[2] / intervals)};
+                        mean = {static_cast<float>(exposure[0] / orbit_weight_),
+                                static_cast<float>(exposure[1] / orbit_weight_),
+                                static_cast<float>(exposure[2] / orbit_weight_)};
                 }
                 pixels[output++] = mean.r;
                 pixels[output++] = mean.g;

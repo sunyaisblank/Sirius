@@ -5,9 +5,31 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <numeric>
+#include <span>
 
 namespace sirius::core {
+
+// Phase runs from open to close. Keep samples strictly inside the exposure
+// so a full-frame shutter cannot cross a cut. The weight range leaves ample
+// headroom for products with binary32 radiance and their binary64 sum.
+struct ShutterSample {
+    double phase;
+    double weight;
+};
+
+inline bool ValidShutterProfile(std::span<const ShutterSample> profile) {
+    if (profile.size() < 2 || profile.size() > 4096) return false;
+    double previous = 0;
+    for (const auto& [phase, weight] : profile) {
+        if (!(previous < phase && phase < 1 && weight >= std::numeric_limits<float>::min() &&
+              weight <= std::numeric_limits<float>::max()))
+            return false;
+        previous = phase;
+    }
+    return true;
+}
 
 struct CameraSample {
     float image_u = 0.5f;

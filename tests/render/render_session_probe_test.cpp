@@ -549,6 +549,14 @@ TEST(RenderSessionProbe, DiskSpotVulkanRetainsEmissionTimeOnMapHits) {
         ASSERT_EQ(mean.size(), previous.size());
         for (std::size_t i = 0; i < mean.size(); ++i)
             EXPECT_EQ(mean[i], static_cast<float>((2. * before[i] + previous[i]) / 3.)) << i;
+        config.frame_timing->shutter_profile = {{.1, 1}, {.4, 2}, {.9, 5}};
+        const auto weighted = RenderVulkanToDisplay(config, display, {}, {}, {}, texture);
+        ASSERT_TRUE(weighted) << weighted.error().Description();
+        EXPECT_EQ(weighted->queue_submissions, 0u);
+        const auto pixels = display.SnapshotFloatData();
+        ASSERT_EQ(pixels.size(), previous.size());
+        for (std::size_t i = 0; i < pixels.size(); ++i)
+            EXPECT_EQ(pixels[i], static_cast<float>((3. * before[i] + 5. * previous[i]) / 8.)) << i;
     }
 
 #else
@@ -1698,6 +1706,28 @@ TEST(RenderSessionProbe, CameraShutterResolvesLinearStillsBeforeDisplayAndCancel
     ASSERT_EQ(linear.Execute(), SessionState::Complete);
     EXPECT_EQ(linear.GetDisplayBuffer().SnapshotFloatData(), mean);
 
+    auto weighted = config;
+    weighted.output_path = (directory.path() / "weighted.exr").string();
+    auto& profile = weighted.frame_timing->shutter_profile;
+    profile = {{.05, 1}, {.15, 2}, {.65, 4}, {.95, 5}};
+    RenderSession shaped;
+    ASSERT_TRUE(shaped.Configure(weighted));
+    ASSERT_EQ(shaped.Execute(), SessionState::Complete);
+    const auto actual = shaped.GetDisplayBuffer().SnapshotFloatData();
+    const auto original = first.GetDisplayBuffer().SnapshotFloatData();
+    ASSERT_EQ(actual.size(), original.size());
+    for (std::size_t i = 0; i < actual.size(); ++i)
+        EXPECT_EQ(actual[i], static_cast<float>((3. * original[i] + 9. * other[i]) / 12.)) << i;
+    const auto evidence = nlohmann::json::parse(SequenceFrameJson(weighted)).at("shutter");
+    EXPECT_EQ(evidence.at("filter"), "weighted_samples");
+    EXPECT_EQ(evidence.at("profile"),
+              nlohmann::json::parse("[[0.05,1],[0.15,2],[0.65,4],[0.95,5]]"));
+    profile[0].weight = std::numeric_limits<double>::infinity();
+    EXPECT_TRUE(SessionConfigIssue(weighted));
+    profile[0].weight = 1;
+    profile.pop_back();
+    EXPECT_TRUE(SessionConfigIssue(weighted));
+
     config.output_path = (directory.path() / "display.png").string();
     ApplySessionDisplayPipeline(mean, config.width, config.height, config);
     RenderSession display;
@@ -1998,6 +2028,18 @@ TEST(RenderSessionProbe, OrbitCacheShutterMatchesOrderedSpatialMeansOnBuildAndRe
     config.tile_size = 4;
     EXPECT_EQ(render(config), expected);
     EXPECT_EQ(config.orbit_cache->Hits(), 5u);
+    auto weighted = config;
+    weighted.orbit_cache = fresh();
+    weighted.frame_timing->shutter_profile = {{.1, .5}, {.2, 1}, {.4, 2},
+                                              {.5, 3},  {.6, 2}, {.9, .25}};
+    auto shaped = first;
+    for (std::size_t i = 0; i < first.size(); ++i)
+        shaped[i] = static_cast<float>((1.5 * first[i] + 7. * second[i] + .25 * first[i]) / 8.75);
+    ASSERT_NE(shaped, expected);
+    EXPECT_EQ(render(weighted), shaped);
+    EXPECT_EQ(render(weighted), shaped);
+    EXPECT_EQ(weighted.orbit_cache->Builds(), 1u);
+    EXPECT_EQ(weighted.orbit_cache->Hits(), 5u);
     config.frame_timing->camera_samples.assign(4096, right);
     EXPECT_EQ(render(config), second);
     EXPECT_EQ(config.orbit_cache->Hits(), 6u);

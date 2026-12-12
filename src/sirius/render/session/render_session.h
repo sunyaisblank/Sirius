@@ -25,6 +25,7 @@
 #include "sirius/backend/device.h"
 #include "sirius/core/axial_sky_frame.h"
 #include "sirius/core/camera.h"
+#include "sirius/core/camera_sampling.h"
 #include "sirius/core/disk/disk_defaults.h"
 #include "sirius/core/disk/novikov_thorne_disk.h"  // ISCO computation.
 #include "sirius/core/disk/orbiting_spot.h"
@@ -239,6 +240,13 @@ struct SessionConfig : SessionCamera {
             int frames;
         };
         std::optional<Shot> shot{};
+        std::vector<core::ShutterSample> shutter_profile{};
+        double PoseWeight(std::size_t first, std::size_t end) const {
+            if (shutter_profile.empty()) return static_cast<double>(end - first);
+            double weight = 0;
+            for (; first < end; ++first) weight += shutter_profile[first].weight;
+            return weight;
+        }
     };
     std::optional<FrameTiming> frame_timing;
     std::shared_ptr<OrbitCache> orbit_cache;
@@ -514,6 +522,7 @@ class RenderSession {
         double tilt_cosine = 1, tilt_sine = 0;
     };
     std::vector<OrbitPose> orbit_poses_;
+    double orbit_weight_ = 0;
     bool separate_exposure_ = false;
     bool stationary_sky_ = true;
     [[nodiscard]] base::Expected<void> PrepareOrbit();

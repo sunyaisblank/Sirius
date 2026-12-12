@@ -1,10 +1,12 @@
 #pragma once
 
 #include "sirius/app/config/config_schema.h"
+#include "sirius/core/camera_sampling.h"
 #include "sirius/core/disk/orbiting_spot.h"
 
 #include <expected>
 #include <iosfwd>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -22,6 +24,8 @@ class CameraSequence {
     struct Shutter {
         int samples = 1;
         double angle = 0;
+        // A timeline may share one profile across many short shots.
+        std::shared_ptr<const std::vector<core::ShutterSample>> profile{};
         double Offset(int sample) const;
     };
     struct ShotInfo {

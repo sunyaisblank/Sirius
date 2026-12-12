@@ -248,6 +248,43 @@ TEST(CameraSequence, ShutterMidpointsUseFractionalAbsoluteTime) {
     }
 }
 
+TEST(CameraSequence, WeightedShutterSamplesShareCameraAndDiskTiming) {
+    auto program = nlohmann::json::parse(R"({"fps":24,
+      "diskSpot":{"radiusM":8,"radialSigmaM":1,"angularSigmaDegrees":30,
+                  "initialAzimuthDegrees":90,"temperatureRatio":2,"timePerFrameM":4},
+      "shutter":{"angle":360,"profile":[[0.125,1],[0.5,4],[0.75,2]]},
+      "shots":[{"name":"a","frames":3,"tracks":{"azimuth":[[0,0],[2,16]],
+        "diskFrame":[[0,6],[2,2]]}},
+        {"name":"b","frames":1,"shutter":{"angle":90,"samples":2},
+        "tracks":{"azimuth":[[0,80]]}}]})");
+    const auto read = [&] {
+        std::istringstream input(program.dump());
+        return CameraSequence::Read(input);
+    };
+    const auto sequence = read();
+    ASSERT_TRUE(sequence) << sequence.error();
+    const auto& shutter = sequence->ShotAt(1).shutter;
+    ASSERT_EQ(shutter.samples, 3);
+    ASSERT_TRUE(shutter.profile);
+    EXPECT_EQ(shutter.profile->at(1).weight, 4);
+    EXPECT_FALSE(sequence->ShotAt(3).shutter.profile);
+    EXPECT_EQ(sequence->SampleShutter(SiriusConfig::Defaults(), 1, 0).observer.azimuth, 5);
+    EXPECT_EQ(sequence->SampleShutter(SiriusConfig::Defaults(), 1, 2).observer.azimuth, 10);
+    EXPECT_EQ(sequence->ObserverTime(1, 0), 19);
+    EXPECT_EQ(sequence->ObserverTime(1, 1), 16);
+    EXPECT_EQ(sequence->ObserverTime(1, 2), 14);
+    program["shutter"]["samples"] = 3;
+    EXPECT_FALSE(read());
+    program["shutter"].erase("samples");
+    for (auto bad :
+         {"null", "[]", "[[0.1,1]]", "[[0,1],[0.5,2]]", "[[0.1,1],[1,1]]", "[[0.2,1],[0.2,2]]",
+          "[[0.6,1],[0.3,1]]", "[[0.1,1],[0.3,0]]", "[[0.1,-2],[0.3,1]]", "[[0.1,1e290],[0.3,1]]",
+          "[[0.1,1e-290],[0.3,1]]", "[[0.1,true],[0.3,1]]", "[[0.1,1],[0.3]]"}) {
+        program["shutter"]["profile"] = nlohmann::json::parse(bad);
+        EXPECT_FALSE(read()) << bad;
+    }
+}
+
 TEST(CameraSequence, CutsKeepLocalTracksOpticsAndShuttersIndependent) {
     std::istringstream input(R"({"fps":24,"shutter":{"angle":360,"samples":4},"shots":[
         {"name":"wide","frames":2,"lensModel":"Pinhole","tracks":{"azimuth":[[0,-45],[1,-20]],"exposure":[[0,7]]}},

@@ -154,6 +154,7 @@ set_tests_properties(
     CameraSequence.IndependentAbsoluteTracksKeepEndpointsAndCutExactly
     CameraSequence.IndependentVelocityTracksCanInvalidateIntermediateFrame
     CameraSequence.ShutterMidpointsUseFractionalAbsoluteTime
+    CameraSequence.WeightedShutterSamplesShareCameraAndDiskTiming
     CameraSequence.CutsKeepLocalTracksOpticsAndShuttersIndependent
     CameraSequence.LateShutterSamplesExactlyReproduceStandaloneShot
     CameraSequence.RejectsAmbiguousOrInvalidShotLists

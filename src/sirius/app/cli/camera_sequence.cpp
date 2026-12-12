@@ -106,10 +106,32 @@ core::OrbitingSpot ParseSpot(const Json& value) {
 }
 
 CameraSequence::Shutter ParseShutter(const Json& value) {
-    if (!value.is_object() || value.size() != 2 || !value.contains("samples") ||
-        !value.contains("angle") || !value.at("angle").is_number())
-        throw std::invalid_argument("shutter requires angle and samples");
-    CameraSequence::Shutter shutter{Index(value.at("samples")), value.at("angle").get<double>()};
+    if (!value.is_object() || value.size() != 2 || !value.contains("angle") ||
+        !value.at("angle").is_number() || !(value.contains("samples") || value.contains("profile")))
+        throw std::invalid_argument("shutter requires angle and either samples or profile");
+    CameraSequence::Shutter shutter;
+    shutter.angle = value.at("angle").get<double>();
+    if (value.contains("profile")) {
+        const auto& entries = value.at("profile");
+        if (!entries.is_array() || entries.size() < 2 || entries.size() > 4096)
+            throw std::invalid_argument("shutter profile requires 2..4096 samples");
+        auto profile = std::make_shared<std::vector<core::ShutterSample>>();
+        profile->reserve(entries.size());
+        for (const auto& entry : entries) {
+            if (!entry.is_array() || entry.size() != 2 || !entry[0].is_number() ||
+                !entry[1].is_number())
+                throw std::invalid_argument("shutter profile expects [phase, weight] pairs");
+            profile->push_back({entry[0].get<double>(), entry[1].get<double>()});
+        }
+        if (!core::ValidShutterProfile(*profile))
+            throw std::invalid_argument(
+                "shutter phases must increase inside (0,1) and weights must be positive and in the "
+                "normal float range");
+        shutter.samples = static_cast<int>(profile->size());
+        shutter.profile = std::move(profile);
+    } else {
+        shutter.samples = Index(value.at("samples"));
+    }
     if (shutter.samples < 2 || shutter.samples > 4096 ||
         !(shutter.angle > 0 && shutter.angle <= 360))
         throw std::invalid_argument("expected 2..4096 shutter samples and angle in (0, 360]");
@@ -295,7 +317,8 @@ double CameraSequence::ObserverTime(int frame, int sample) const {
 }
 
 double CameraSequence::Shutter::Offset(int sample) const {
-    return ((sample + 0.5) / samples - 0.5) * (angle / 360.0);
+    const double phase = profile ? (*profile)[sample].phase : (sample + 0.5) / samples;
+    return (phase - 0.5) * (angle / 360.0);
 }
 
 const CameraSequence::Shot& CameraSequence::FindShot(double frame) const {
