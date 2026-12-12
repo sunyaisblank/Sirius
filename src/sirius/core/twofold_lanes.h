@@ -14,7 +14,7 @@ inline bool CanPackVariations() {
     return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma");
 }
 
-// One lane per independent launch variation. No horizontal reductions:
+// One lane per independent contraction. No horizontal reductions:
 // contractions visit the same components in the same order as Twofold.
 #define SIRIUS_PACKED __attribute__((target("avx2,fma"), optimize("fp-contract=off")))
 struct TwofoldLanes {
@@ -32,7 +32,32 @@ struct TwofoldLanes {
         return values;
     }
 
+    // Match Twofold * double, including canonical zero tails and the
+    // extended-product fallback for nonzero values that underflow.
+    SIRIUS_PACKED TwofoldLanes Halved() const {
+        const auto zero = _mm256_setzero_pd();
+        const auto half = _mm256_set1_pd(.5);
+        const auto scaled = hi * half;
+        const auto zeros = _mm256_cmp_pd(hi, zero, _CMP_EQ_OQ);
+        if (_mm256_movemask_pd(_mm256_or_pd(NormalProducts(scaled), zeros)) != 15)
+            return ScalarHalf();
+        const auto low = lo * half;
+        return {_mm256_andnot_pd(zeros, scaled),
+                _mm256_andnot_pd(_mm256_cmp_pd(low, zero, _CMP_EQ_OQ), low)};
+    }
+
   private:
+    SIRIUS_PACKED __attribute__((noinline)) TwofoldLanes ScalarHalf() const {
+        auto values = Store();
+        for (auto& v : values) v = v * .5;
+        return Load(values);
+    }
+    SIRIUS_PACKED static __m256d NormalProducts(__m256d p) {
+        const auto mag = _mm256_andnot_pd(_mm256_set1_pd(-0.), p);
+        return _mm256_and_pd(
+            _mm256_cmp_pd(mag, _mm256_set1_pd(Twofold::kProductMinimum), _CMP_GE_OQ),
+            _mm256_cmp_pd(mag, _mm256_set1_pd(Twofold::kProductMaximum), _CMP_LE_OQ));
+    }
     SIRIUS_PACKED static TwofoldLanes Sum(__m256d a, __m256d b) {
         const auto s = a + b, z = s - a;
         return {s, (a - (s - z)) + (b - z)};
@@ -57,18 +82,23 @@ struct TwofoldLanes {
         return a + TwofoldLanes{-b.hi, -b.lo};
     }
     SIRIUS_PACKED friend TwofoldLanes operator*(Twofold a, TwofoldLanes b) {
-        const auto ah = _mm256_set1_pd(a.hi), al = _mm256_set1_pd(a.lo);
+        const auto ah = _mm256_set1_pd(a.hi);
         const auto p = ah * b.hi;
-        const auto mag = _mm256_andnot_pd(_mm256_set1_pd(-0.), p);
-        const auto normal =
-            _mm256_and_pd(_mm256_cmp_pd(mag, _mm256_set1_pd(Twofold::kProductMinimum), _CMP_GE_OQ),
-                          _mm256_cmp_pd(mag, _mm256_set1_pd(Twofold::kProductMaximum), _CMP_LE_OQ));
-        if (_mm256_movemask_pd(normal) != 15) {
-            if (a.hi == 0 &&
-                _mm256_movemask_pd(_mm256_cmp_pd(p, _mm256_setzero_pd(), _CMP_EQ_OQ)) == 15)
-                return TwofoldLanes{_mm256_setzero_pd(), _mm256_setzero_pd()};
-            return ScalarProduct(a, b);
-        }
+        const auto normal = NormalProducts(p);
+        // A stationary derivative can be identically zero in just one lane.
+        // Require a zero input as well as a zero product so underflow and
+        // nonfinite operands still take the full scalar path.
+        const auto zero = _mm256_setzero_pd();
+        const auto exact_zero = _mm256_and_pd(_mm256_cmp_pd(p, zero, _CMP_EQ_OQ),
+                                              _mm256_or_pd(_mm256_cmp_pd(ah, zero, _CMP_EQ_OQ),
+                                                           _mm256_cmp_pd(b.hi, zero, _CMP_EQ_OQ)));
+        if (_mm256_movemask_pd(_mm256_or_pd(normal, exact_zero)) != 15) return ScalarProduct(a, b);
+        if (a.hi == 0) return {zero, zero};
+        auto result = GuardedProduct(a, b, p);
+        return {_mm256_andnot_pd(exact_zero, result.hi), _mm256_andnot_pd(exact_zero, result.lo)};
+    }
+    SIRIUS_PACKED static TwofoldLanes GuardedProduct(Twofold a, TwofoldLanes b, __m256d p) {
+        const auto ah = _mm256_set1_pd(a.hi), al = _mm256_set1_pd(a.lo);
         // Match the single-rounding cross term for one-limb inputs.
         // With two full inputs, retain the separate cross-term rounding
         // and the low-low residual, including sparse cancellation.

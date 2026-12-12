@@ -521,9 +521,31 @@ static WideConnection UnscaledFirstKindConnection(const Tensor<Twofold, 4, 4, 4>
 #else
 #define SIRIUS_RK45_FMA
 #endif
+#ifdef SIRIUS_PACK_VARIATIONS
+using detail::TwofoldLanes;
+
+// Raise four adjacent connection components in the same contraction order.
+__attribute__((target("avx2,fma"))) static WideConnection PackedChristoffel(
+    const Tensor<Twofold, 4, 4>& inverse, const WideConnection& numerator) {
+    WideConnection result;
+    for (int a = 0; a < 4; ++a) {
+        TwofoldLanes rows[4];
+        for (int v = 0; v < 4; ++v) rows[v] = TwofoldLanes::Load(numerator[v][a]);
+        for (int mu = 0; mu < 4; ++mu) {
+            TwofoldLanes sum{};
+            for (int v = 0; v < 4; ++v) sum = sum + inverse(mu, v) * rows[v];
+            result[mu][a] = sum.Halved().Store();
+        }
+    }
+    return result;
+}
+#endif
 SIRIUS_RK45_FMA
 static WideConnection WideChristoffel(const Tensor<Twofold, 4, 4>& inverse,
                                       const WideConnection& numerator) {
+#ifdef SIRIUS_PACK_VARIATIONS
+    if (detail::CanPackVariations()) return PackedChristoffel(inverse, numerator);
+#endif
     // Every raised component uses the same unscaled derivative sums.
     // Keep the factor of one half after the original contraction.
     WideConnection G;
@@ -607,9 +629,28 @@ static WideVector StableIncrement(const WideVector& first, double row_sum, doubl
     for (const auto& [weight, value] : later) result += (value - first) * weight;
     return result * interval;
 }
+#ifdef SIRIUS_PACK_VARIATIONS
+__attribute__((target("avx2,fma"))) static TwofoldLanes DerivativeRow(
+    const Tensor<Twofold, 4, 4, 4>& dg, int a, int b) {
+    return TwofoldLanes::Load({dg(0, a, b), dg(1, a, b), dg(2, a, b), dg(3, a, b)});
+}
+__attribute__((target("avx2,fma"))) static WideVector PackedMomentumDerivative(
+    const WideVector& tangent, const Tensor<Twofold, 4, 4, 4>& dg) {
+    TwofoldLanes sum{};
+    for (int a = 0; a < 4; ++a)
+        for (int b = 0; b < 4; ++b)
+            sum = sum + (tangent(b) * (tangent(a) * DerivativeRow(dg, a, b))).Halved();
+    WideVector result;
+    result.values = sum.Store();
+    return result;
+}
+#endif
 SIRIUS_RK45_FMA
 static WideVector WideMomentumDerivative(const WideVector& tangent,
                                          const Tensor<Twofold, 4, 4, 4>& dg) {
+#ifdef SIRIUS_PACK_VARIATIONS
+    if (detail::CanPackVariations()) return PackedMomentumDerivative(tangent, dg);
+#endif
     WideVector result;
     for (int mu = 0; mu < 4; ++mu)
         for (int a = 0; a < 4; ++a)
@@ -633,8 +674,6 @@ struct PhaseVariation {
 using PhaseVariations = std::array<PhaseVariation, 4>;
 
 #ifdef SIRIUS_PACK_VARIATIONS
-using detail::TwofoldLanes;
-
 __attribute__((target("avx2,fma"))) static TwofoldLanes Gather(const PhaseVariations& columns,
                                                                int i,
                                                                WideVector PhaseVariation::*member) {
@@ -645,6 +684,34 @@ __attribute__((target("avx2,fma"))) static void Scatter(TwofoldLanes row, PhaseV
                                                         int i, WideVector PhaseVariation::*member) {
     const auto values = row.Store();
     for (int k = 0; k < 4; ++k) (columns[k].*member)(i) = values[k];
+}
+
+// Pack the four derivative directions, leaving both tangent indices in
+// scalar order. Tiny coefficients need the scalar twofold halving rule.
+__attribute__((target("avx2,fma"))) static void ContractPackedGeometry(
+    const RetainedMetricSample& geometry, const MetricHessian& hessian, const WideVector& tangent,
+    Twofold first[4][4], Twofold second[4][4]) {
+    const auto& dg = geometry.derivative;
+    for (int axis = 0; axis < 4; ++axis) {
+        const auto& block = hessian.values[axis];
+        TwofoldLanes value{};
+        TwofoldLanes row{};
+        for (int b = 0; b < 4; ++b) row = row + tangent(b) * DerivativeRow(dg, axis, b);
+        for (int a = 0; a < 4; ++a) {
+            for (int b = 0; b < 4; ++b) {
+                const auto entries =
+                    _mm256_setr_pd(block[0][a][b], block[1][a][b], block[2][a][b], block[3][a][b]);
+                const auto zero = _mm256_setzero_pd();
+                if (_mm256_movemask_pd(_mm256_cmp_pd(entries, zero, _CMP_EQ_OQ)) == 15) continue;
+                const auto half = TwofoldLanes{entries, zero}.Halved();
+                value = value + tangent(b) * (tangent(a) * half);
+            }
+        }
+        const auto first_values = row.Store();
+        for (int mu = 0; mu < 4; ++mu) first[mu][axis] = first_values[mu];
+        const auto values = value.Store();
+        for (int mu = 0; mu < 4; ++mu) second[mu][axis] = values[mu];
+    }
 }
 
 // Apply each Hamiltonian Jacobian block to all four film and pupil
@@ -760,6 +827,17 @@ bool EvaluateVariationStage(IMetric& metric, const Vec4& position, const WideVec
                         if (value != 0.0) return false;
         return true;
     }();
+#ifdef SIRIUS_PACK_VARIATIONS
+    if (detail::CanPackVariations()) {
+        if (!zero_geometry)
+            ContractPackedGeometry(geometry, hessian, tangent, first_contraction,
+                                   second_contraction);
+        ApplyPackedJacobian(first_contraction, second_contraction, inverse, columns, rhs);
+        for (const auto& column : rhs)
+            if (!FiniteVector(column.x) || !FiniteVector(column.p)) return false;
+        return true;
+    }
+#endif
     if (!zero_geometry) {
         for (int axis = 0; axis < 4; ++axis)
             for (int a = 0; a < 4; ++a)
@@ -781,14 +859,6 @@ bool EvaluateVariationStage(IMetric& metric, const Vec4& position, const WideVec
                     }
                 }
     }
-#ifdef SIRIUS_PACK_VARIATIONS
-    if (detail::CanPackVariations()) {
-        ApplyPackedJacobian(first_contraction, second_contraction, inverse, columns, rhs);
-        for (const auto& column : rhs)
-            if (!FiniteVector(column.x) || !FiniteVector(column.p)) return false;
-        return true;
-    }
-#endif
     for (std::size_t column = 0; column < columns.size(); ++column) {
         WideVector covector = columns[column].p;
         for (int a = 0; a < 4; ++a)
