@@ -1480,6 +1480,7 @@ set_tests_properties(
     FilmSimulationTest.Vignette_DarkensCorners
     KernelBeam.BeamFlagWiresDeviationWithoutMovingDefault
     KerrFiniteImage.DeclinesInvalidOrCoplanarDiskInputs
+    KerrFiniteImage.DensePhotonOrbitSurvivesStepRetryAndClockChanges
     KerrFiniteImage.RotatingLaunchesMatchIndependentSeparatedTransport
     MorrisThorneTracerTest.CentralRayTerminatesAtExplicitThroatBoundary
     MorrisThorneTracerTest.DeflectionFallsQuadraticallyWithImpactParameter

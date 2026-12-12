@@ -7,6 +7,7 @@
 #include <cmath>
 #include <optional>
 #include <type_traits>
+#include <utility>
 
 namespace sirius::core::relativity {
 
@@ -67,7 +68,14 @@ struct Constants {
 
 constexpr int order = 18;
 using Series = std::array<double, order + 1>;
-inline double Product(const Series& a, const Series& b, int k) {
+// The series order is fixed. Give each convolution a constant extent so
+// compilers can schedule its products without changing the summation order.
+template <class Function, int... I>
+inline void ForCoefficients(const Function& coefficient, std::integer_sequence<int, I...>) {
+    (coefficient.template operator()<I>(), ...);
+}
+template <int k>
+inline double Product(const Series& a, const Series& b) {
     double sum = 0;
     for (int i = 0; i <= k; ++i) sum += a[i] * b[k - i];
     return sum;
@@ -109,25 +117,35 @@ struct Segment {
         x[1] = s.v[0] * h;
         y[1] = s.v[1] * h;
         z[1] = s.v[2] * h;
-        Series square{}, force{}, delta{}, ratio{}, clock_rate{};
+        // Each recurrence reads only its already-computed prefix.
+        Series square, latitude, force, delta, ratio, clock_rate;
+        constexpr std::make_integer_sequence<int, order> indices{};
         const double aa = c.a * c.a;
-        for (int i = 0; i < order; ++i) {
-            square[i] = Product(u, u, i);
-            force[i] = -2 * aa * Product(z, z, i) - (i == 0 ? c.B : 0.);
-            if (i < order - 1) {
+        const auto position = [&]<int i>() {
+            square[i] = Product<i>(u, u);
+            latitude[i] = Product<i>(z, z);
+            force[i] = -2 * aa * latitude[i] - (i == 0 ? c.B : 0.);
+            if constexpr (i < order - 1) {
                 const double f = h * h / ((i + 1) * (i + 2));
                 u[i + 2] =
-                    f * (c.c2 * u[i] + 3 * c.K * square[i] + 2 * c.c4 * Product(square, u, i));
-                x[i + 2] = f * Product(force, x, i);
-                y[i + 2] = f * Product(force, y, i);
-                z[i + 2] = f * (Product(force, z, i) + aa * z[i]);
+                    f * (c.c2 * u[i] + 3 * c.K * square[i] + 2 * c.c4 * Product<i>(square, u));
+                x[i + 2] = f * Product<i>(force, x);
+                y[i + 2] = f * Product<i>(force, y);
+                z[i + 2] = f * (Product<i>(force, z) + aa * z[i]);
             }
-        }
+        };
+        ForCoefficients(position, indices);
+        const auto tail = [](const Series& p) {
+            return std::abs(p[order]) + std::abs(p[order - 1]);
+        };
+        // Twist contributes a nonnegative term to this same acceptance test.
+        const double spatial_tail = tail(x) + tail(y) + tail(z) + tail(u);
+        if (!(spatial_tail < 2e-14)) return false;
         // F=(P+w)/Delta in ingoing KS coordinates. twist'=a(F+1),
         // t'=-1/u²-a² n_z²+2F/u. Use series division for both.
         twist[0] = s.twist;
         time[0] = s.time;
-        for (int i = 0; i < order; ++i) {
+        const auto transport = [&]<int i>() {
             delta[i] = (i == 0 ? 1. : 0.) - 2 * u[i] + aa * square[i];
             double p = -(i == 0 ? 1. : 0.) - c.a * (c.a + c.L) * square[i] - (i + 1) * u[i + 1] / h;
             for (int j = 1; j <= i; ++j) p -= delta[j] * ratio[i - j];
@@ -135,17 +153,14 @@ struct Segment {
             twist[i + 1] = h * c.a * (ratio[i] + (i == 0 ? 1. : 0.)) / (i + 1);
             time[i + 1] = 0;
             if (clock) {
-                double t = 2 * Product(u, ratio, i) - (i == 0 ? 1. : 0.);
+                double t = 2 * Product<i>(u, ratio) - (i == 0 ? 1. : 0.);
                 for (int j = 1; j <= i; ++j) t -= square[j] * clock_rate[i - j];
                 clock_rate[i] = t / square[0];
-                time[i + 1] = h * (clock_rate[i] - aa * Product(z, z, i)) / (i + 1);
+                time[i + 1] = h * (clock_rate[i] - aa * latitude[i]) / (i + 1);
             }
-        }
-        const auto tail = [](const Series& p) {
-            return std::abs(p[order]) + std::abs(p[order - 1]);
         };
-        return tail(x) + tail(y) + tail(z) + tail(u) + tail(twist) < 2e-14 &&
-               tail(time) < 1e-12 * (1 + std::abs(time[1]));
+        ForCoefficients(transport, indices);
+        return spatial_tail + tail(twist) < 2e-14 && tail(time) < 1e-12 * (1 + std::abs(time[1]));
     }
 
     State At(double f) const {
@@ -155,6 +170,38 @@ struct Segment {
                 {Derivative(x, f) / h, Derivative(y, f) / h, Derivative(z, f) / h},
                 Value(twist, f),
                 Value(time, f)};
+    }
+    // Every accepted step needs the endpoint. At f = 1 the Horner
+    // multiplications are identities. Accumulate all channels together
+    // in the same descending order as At, including the derivatives.
+    State End() const {
+        State end{u[order],
+                  order * u[order],
+                  {x[order], y[order], z[order]},
+                  {order * x[order], order * y[order], order * z[order]},
+                  twist[order],
+                  time[order]};
+        for (int i = order - 1; i >= 1; --i) {
+            end.u += u[i];
+            end.w += i * u[i];
+            end.n[0] += x[i];
+            end.n[1] += y[i];
+            end.n[2] += z[i];
+            end.v[0] += i * x[i];
+            end.v[1] += i * y[i];
+            end.v[2] += i * z[i];
+            end.twist += twist[i];
+            end.time += time[i];
+        }
+        end.u += u[0];
+        end.w = -end.w / h;
+        end.n[0] += x[0];
+        end.n[1] += y[0];
+        end.n[2] += z[0];
+        for (auto& velocity : end.v) velocity /= h;
+        end.twist += twist[0];
+        end.time += time[0];
+        return end;
     }
     // The caller brackets a single crossing on this step.
     template <class Function>
@@ -258,9 +305,8 @@ template <class Visitor = std::nullptr_t>
     if (disk && std::hypot(n[2], v[2] / rate) < 1e-10) return {};
     if (disk && std::abs(position(3)) < 1e-13 && r * mass >= inner && r * mass <= outer) return {};
     Segment segment;
-    const auto sky = [&](double f) {
-        const double z = Value(segment.z, f);
-        return Value(segment.u, f) * std::sqrt(far * far - aa * (1 - z * z)) - 1;
+    const auto sky = [&](double u, double z) {
+        return u * std::sqrt(far * far - aa * (1 - z * z)) - 1;
     };
     for (int step = 0; step < 256; ++step) {
         if (s.w < 0 && (inner == 0 || s.u > mass / inner) && c.P(horizon) < 0 && c.P(s.u) < 0 &&
@@ -277,7 +323,7 @@ template <class Visitor = std::nullptr_t>
         for (int attempt = 0;; ++attempt, h *= .5) {
             if (attempt == 10) return {};
             if (!segment.Prepare(s, c, h, clock)) continue;
-            next = segment.At(1);
+            next = segment.End();
             if (next.u < horizon && c.Consistent(next)) break;
         }
         if (disk && s.n[2] != 0 && (next.n[2] == 0 || (s.n[2] < 0) != (next.n[2] < 0))) {
@@ -293,8 +339,12 @@ template <class Visitor = std::nullptr_t>
                 }
             }
         }
-        const bool escaped = sky(1) <= 0;
-        const double end = escaped ? Segment::Root(sky) : 1.;
+        const bool escaped = sky(next.u, next.n[2]) <= 0;
+        double end = 1.;
+        if (escaped) {
+            end = Segment::Root(
+                [&](double t) { return sky(Value(segment.u, t), Value(segment.z, t)); });
+        }
         if constexpr (volume) {
             if (!visit(segment, end, frequency, L)) return {};
         }

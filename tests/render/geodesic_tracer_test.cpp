@@ -1038,6 +1038,43 @@ TEST(EllisFiniteSky, CriticalAndInvalidLaunchesReturnToTheCartesianTracer) {
     EXPECT_FALSE(relativity::EllisFiniteSky(x, v, 1, 200));
 }
 
+TEST(KerrFiniteImage, DensePhotonOrbitSurvivesStepRetryAndClockChanges) {
+    namespace image = relativity::kerr_image_detail;
+    // At the Schwarzschild photon sphere, u = 1/3, K = B = 27 and
+    // F = -3. The great circle advances at sqrt(27), the clock at -27.
+    const double rate = std::sqrt(27.);
+    const image::Constants constants{0., 0., 27., 27., -27., 0.};
+    const image::State launch{1. / 3., 0., {1., 0., 0.}, {0., 0., rate}, .2, -7.};
+    ASSERT_TRUE(constants.Consistent(launch));
+    image::Segment segment;
+    constexpr double step = 1. / 16.;
+    for (bool clock : {true, false, true}) {
+        ASSERT_FALSE(segment.Prepare(launch, constants, 1., clock));
+        ASSERT_TRUE(segment.Prepare(launch, constants, step, clock));
+        const auto endpoint = segment.End();
+        const auto dense = segment.At(1.);
+        EXPECT_EQ(endpoint.u, dense.u);
+        EXPECT_EQ(endpoint.w, dense.w);
+        EXPECT_EQ(endpoint.n, dense.n);
+        EXPECT_EQ(endpoint.v, dense.v);
+        EXPECT_EQ(endpoint.twist, dense.twist);
+        EXPECT_EQ(endpoint.time, dense.time);
+        for (double phase : {0., .125, .5, .875, 1.}) {
+            const auto point = segment.At(phase);
+            const double angle = phase * step * rate;
+            EXPECT_TRUE(constants.Consistent(point));
+            EXPECT_NEAR(point.u, launch.u, 1e-15);
+            EXPECT_NEAR(point.w, 0., 1e-15);
+            EXPECT_NEAR(point.n[0], std::cos(angle), 1e-15);
+            EXPECT_NEAR(point.n[2], std::sin(angle), 1e-15);
+            EXPECT_NEAR(point.v[0], -rate * std::sin(angle), 1e-14);
+            EXPECT_NEAR(point.v[2], rate * std::cos(angle), 1e-14);
+            EXPECT_EQ(point.twist, launch.twist);
+            EXPECT_NEAR(point.time, launch.time - (clock ? 27. * phase * step : 0.), 1e-14);
+        }
+    }
+}
+
 TEST(KerrFiniteImage, RotatingLaunchesMatchIndependentSeparatedTransport) {
     namespace ref = sirius::test::separated_reference;
     using Kind = relativity::KerrImageEvent::Kind;

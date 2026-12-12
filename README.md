@@ -746,6 +746,22 @@ or sky alone. It preserves the finite sky boundary and uses the ingoing
 emission time for moving sources. Beams, point catalogues, polarisation
 and volumes keep their existing transport paths.
 
+The [continuous Kerr bank](scripts/scenes/kerr-bank.json) approaches from
+46 M to 22 M, crossing the disk plane before pulling back. It stays outside
+the emitting annulus. The camera rolls while a shearing hot spot fades.
+This is a prescribed camera path. The field of view, radius and inclination change
+through the shutter, so the preview traces 192 distinct poses without
+reusing an orbit map. Use `--plan-sequence` to check that workload.
+
+```bash
+mkdir -p renders/kerr-bank
+sirius render --cpu -m Kerr -a 0.9 --bloom 0.12 --exposure 0.8 \
+  -w 320 -h 180 -s 2 --tile-size 16 --sequence scripts/scenes/kerr-bank.json \
+  -o 'renders/kerr-bank/pass-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/kerr-bank/pass-{frame}.png' \
+  --frames 0 96 --fps 24 -o renders/kerr-bank/preview.png
+```
+
 The [Kerr hot spot](scripts/scenes/kerr-hotspot.json) follows one orbit in
 four seconds at 24 fps. The camera is fixed. The image changes because
 each ray samples a moving temperature enhancement at its emission time.

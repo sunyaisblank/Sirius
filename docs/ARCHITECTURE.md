@@ -329,6 +329,11 @@ regular without dividing by sin θ. The ingoing clock for disk events
 advances at −1/u² − a²n_z² + 2F/u.
 
 Degree-18 local Taylor expansions supply dense positions and derivatives.
+Each convolution has a compile-time extent and sums products in ascending
+coefficient order. The angular force and ingoing clock share the coefficients
+of n_z². A spatial tail that already exceeds the combined tolerance rejects
+the step before twist and clock evaluation, since their contributions cannot
+reduce the tail.
 Check the last two terms and the radial, angular and normalisation
 constraints before accepting a step. Bound the angular step to isolate
 successive equatorial crossings. Search for the first opaque hit and
