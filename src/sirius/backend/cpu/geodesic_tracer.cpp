@@ -288,7 +288,7 @@ bool GeodesicTracer::FindDiskIntersection(const Vec4& start_position, const Vec4
         std::abs(coefficient_c) <= root_tolerance && std::abs(coefficient_d) <= root_tolerance) {
         // A ray contained in the equatorial plane intersects the disk where it
         // first enters the radial annulus. The governed CPU session caps an
-        // accepted step at 0.1 M, far below the ISCO-to-20 M annulus width.
+        // accepted step at 0.1 M, far below the minimum supported annulus width.
         if (accept_fraction(0.0)) return true;
         constexpr int kRadialBrackets = 64;
         double lower = 0.0;

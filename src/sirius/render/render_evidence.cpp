@@ -72,6 +72,8 @@ std::string SessionSceneEvidenceJson(const SessionConfig& config, std::size_t po
                  << (config.wormhole_topology == WormholeTopology::TwoSheet ? "TwoSheet"
                                                                             : "OneSheetCapture")
                  << "\"";
+    if (config.enable_disk && config.disk_outer_m != core::kDefaultDiskOuterM)
+        evidence << ",\"disk_outer_m\":" << config.disk_outer_m;
     if (config.cosmological_constant > 0)
         evidence << ",\"cosmological_constant\":" << config.cosmological_constant;
     evidence << ",\"width\":" << config.width << ",\"height\":" << config.height

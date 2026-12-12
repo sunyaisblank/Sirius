@@ -153,6 +153,7 @@ set_tests_properties(
 )
 
 set_tests_properties(
+    CameraSequence.OuterDiskClockUsesTheConfiguredAnnulus
     CameraSequence.RollingShutterOffsetsAndLimits
     CameraSequence.ScanReversalUsesPlaybackTimeAndRestoresShotDefaults
     CameraSequence.ScanTracksValidateJointPoseBudgetAtEveryCountChange
@@ -1033,6 +1034,7 @@ set_tests_properties(
 set_tests_properties(
     RenderSessionProbe.TraceDomainScalesWithMassAndEnclosesTheObserver
     RenderSessionProbe.GeometricMetadataNeverInventsPhysicalLengthUnits
+    RenderSessionProbe.DiskExtentRoundTripsAndRequiresAnEnabledSupportedAnnulus
     RenderSessionProbe.FeatureSpecificControlsRequireOwnersAtTypedBoundary
     RenderSessionProbe.LowLevelTracerRejectsUnownedOrPartialFeatureControls
     RenderSessionProbe.FilmFinishPresetsRetainUnspecifiedPresetControls
@@ -1680,6 +1682,7 @@ set_tests_properties(
     RenderSessionProbe.DiskSpotVulkanRetainsEmissionTimeOnMapHits
     RenderSessionProbe.EveryRegisteredCpuMetricCompletesAFrame
     RenderSessionProbe.ExhaustedNonKerrRayCannotPublishACompletedBlackFrame
+    RenderSessionProbe.ExtendedDiskCrossingsMatchIndependentRaysAndInvalidateCachedSky
     RenderSessionProbe.FailingTilePreviewReportsOneWarningAndKeepsRendering
     RenderSessionProbe.FilmAffectsDisplayOutputButNeverLinearExr
     RenderSessionProbe.FlatTextureMatchesIntegratedMovingThinLens

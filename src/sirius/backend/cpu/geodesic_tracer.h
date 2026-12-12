@@ -16,6 +16,7 @@
 #include "sirius/core/camera.h"
 #include "sirius/core/camera_launch.h"
 #include "sirius/core/coordinates.h"
+#include "sirius/core/disk/disk_defaults.h"
 #include "sirius/core/disk/novikov_thorne_disk.h"
 #include "sirius/core/disk/turbulence.h"
 #include "sirius/core/disk/volumetric_disk.h"
@@ -206,7 +207,7 @@ struct TracerConfig {
     // round it below the stable-orbit boundary and make an otherwise valid
     // disk fail its own constructor precondition.
     double disk_inner = 6.0;  // ISCO for Schwarzschild = 6M.
-    double disk_outer = 20.0;
+    double disk_outer = core::kDefaultDiskOuterM;
     // Dimensionless radial-profile scale at 1.5 times the inner edge;
     // disk_temperature_scale_kelvin carries the corresponding physical scale.
     // A zero-torque edge itself has zero temperature.

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "sirius/core/disk/disk_defaults.h"
 #include "sirius/core/kerr_orbits.h"
 
 #include <algorithm>
@@ -65,12 +66,12 @@ struct DiskEmission {
     double time_per_frame_m;
     std::vector<Ring> rings;
 
-    bool Valid() const {
+    bool Valid(double outer_m = kDefaultDiskOuterM) const {
         if (!(time_per_frame_m > 0 && std::isfinite(time_per_frame_m)) || rings.empty())
             return false;
         double previous = 0;
         for (const auto& ring : rings) {
-            if (!(ring.radius_m > previous && ring.radius_m <= 20) ||
+            if (!(ring.radius_m > previous && ring.radius_m <= outer_m) ||
                 ring.temperature_ratio.empty() ||
                 !EmissionCurve::Valid(ring.temperature_ratio, std::numeric_limits<double>::max()))
                 return false;
@@ -130,12 +131,12 @@ struct OrbitingSpot {
     double epoch_m = 0;
     std::vector<Key> envelope{};
 
-    bool ValidShape() const {
+    bool ValidShape(double outer_m = kDefaultDiskOuterM) const {
         if ((rotation != Rotation::Rigid && rotation != Rotation::Keplerian) ||
             !std::isfinite(epoch_m))
             return false;
         if (!EmissionCurve::Valid(envelope, 1)) return false;
-        return std::isfinite(radius_m) && radius_m > 0 && radius_m < 20 &&
+        return std::isfinite(radius_m) && radius_m > 0 && radius_m < outer_m &&
                std::isfinite(radial_sigma_m) && radial_sigma_m > 0 && angular_sigma > 0 &&
                angular_sigma <= std::numbers::pi && std::isfinite(initial_azimuth) &&
                std::abs(initial_azimuth) <= 2 * std::numbers::pi &&
@@ -143,9 +144,9 @@ struct OrbitingSpot {
                std::isfinite(time_per_frame_m) && time_per_frame_m > 0;
     }
 
-    std::optional<double> Frequency(double spin) const {
+    std::optional<double> Frequency(double spin, double outer_m = kDefaultDiskOuterM) const {
         const auto inner = relativity::TryKerrIscoRadius(1, spin);
-        if (!ValidShape() || !inner || radius_m <= *inner) return std::nullopt;
+        if (!ValidShape(outer_m) || !inner || radius_m <= *inner) return std::nullopt;
         return relativity::TryKerrCircularOrbitAngularVelocity(1, spin, radius_m);
     }
 

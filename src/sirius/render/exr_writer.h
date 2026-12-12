@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <expected>
+#include <optional>
 #include <span>
 #include <sstream>
 #include <string>
@@ -43,6 +44,7 @@ struct EXRMetadata {
     std::string color_space = "Sirius linear RGB";
     std::string chromaticities = "unspecified";
     std::string sequence_frame;
+    std::optional<float> disk_outer_m;
 };
 
 // Native session output only. Header inspection leaves pixels empty.
@@ -68,6 +70,7 @@ class EXRWriter {
         oss << "# Geometric Scene Parameters:\n";
         oss << "#   Metric Mass Parameter: " << meta.black_hole_mass << " coordinate units\n";
         oss << "#   Dimensionless Spin a/M: " << meta.black_hole_spin << "\n";
+        if (meta.disk_outer_m) oss << "#   Disk Outer Radius: " << *meta.disk_outer_m << " M\n";
         oss << "#   Observer Coordinate Radius: " << meta.observer_distance
             << " coordinate units\n";
         oss << "#   Observer Inclination: " << meta.observer_inclination << " deg\n";

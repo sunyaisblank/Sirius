@@ -9,6 +9,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -62,7 +63,9 @@ int RenderCommand::ExecuteDevelop(const std::string& input, const SiriusConfig& 
     if (sequence_path_) {
         std::ifstream file(*sequence_path_);
         if (!file) return fail("cannot open sequence " + *sequence_path_);
-        auto parsed = CameraSequence::Read(file);
+        // The grade consumes no ray geometry. Accept source programs from
+        // every supported disk extent, even when no render flags are present.
+        auto parsed = CameraSequence::Read(file, std::nextafter(core::kDiskEscapeFloorM, 0.f));
         if (!parsed) return fail(parsed.error());
         program = std::move(*parsed);
     }

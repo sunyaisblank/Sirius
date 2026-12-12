@@ -40,6 +40,7 @@ struct MetricConfig {
     double charge = 0.0;
     double cosmological_constant = 0.0;
     std::string temperature_model = "NovikovThorne";
+    float disk_outer_m = core::kDefaultDiskOuterM;
     float disk_temperature = core::kDefaultDiskTemperatureKelvin;
     double throat_radius = core::kDefaultMorrisThorneThroatRadius;
     std::string wormhole_topology = "OneSheetCapture";
@@ -214,6 +215,7 @@ inline void to_json(nlohmann::json& json, const MetricConfig& config) {
             {"charge", config.charge},
             {"lambda", config.cosmological_constant},
             {"temperatureModel", config.temperature_model},
+            {"diskOuterM", config.disk_outer_m},
             {"diskTemperature", config.disk_temperature},
             {"throatRadius", config.throat_radius},
             {"wormholeTopology", config.wormhole_topology},
@@ -230,6 +232,7 @@ inline void from_json(const nlohmann::json& json, MetricConfig& config) {
     detail::Read(json, "charge", config.charge);
     detail::Read(json, "lambda", config.cosmological_constant);
     detail::Read(json, "temperatureModel", config.temperature_model);
+    detail::Read(json, "diskOuterM", config.disk_outer_m);
     detail::Read(json, "diskTemperature", config.disk_temperature);
     detail::Read(json, "throatRadius", config.throat_radius);
     detail::Read(json, "wormholeTopology", config.wormhole_topology);

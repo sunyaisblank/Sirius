@@ -295,6 +295,7 @@ class OrbitCache {
         core::MetricId metric;
         double mass, spin, charge, lambda, throat_radius;
         WormholeTopology topology;
+        float disk_outer_m;
         bool disk, beaming, evolving, spherical;
         DiskTemperatureModel model;
         std::optional<Volume> volume;
@@ -391,6 +392,7 @@ struct SessionConfig : SessionCamera {
 
     // Disk temperature model.
     DiskTemperatureModel temperature_model = DiskTemperatureModel::NovikovThorne;
+    float disk_outer_m = core::kDefaultDiskOuterM;
     bool enable_disk = true;
 
     // Doppler beaming toggle (P4). True (default) keeps the full disk physics and

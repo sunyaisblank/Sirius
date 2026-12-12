@@ -121,6 +121,7 @@ Basic Options:
                             and selects ThinLens (default: 50)
   --temperature-model <m>   Disk temperature model: NovikovThorne (NT) or
                             ShakuraSunyaev (SS) (default: NovikovThorne)
+  --disk-outer-m <R>        Disk outer radius in M (11 < R < 200, default 20)
   --disk-temperature <T>    Disk temperature at 1.5 times the inner edge in Kelvin
                             (default: 50000)
   --color-mode <name>       TrueColor, TemperatureMap, RedshiftMap, or
@@ -412,6 +413,9 @@ std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std:
             } else if (arg == "--temperature-model" && i + 1 < args.size()) {
                 config.metric.temperature_model = args[++i];
                 config.disk_enabled = true;
+            } else if (arg == "--disk-outer-m" && i + 1 < args.size()) {
+                config.metric.disk_outer_m = ParseFloat(args[++i]);
+                config.disk_enabled = true;
             } else if (arg == "--disk-temperature" && i + 1 < args.size()) {
                 config.metric.disk_temperature = ParseFloat(args[++i]);
                 config.disk_enabled = true;
@@ -692,7 +696,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     };
     std::ifstream input(*sequence_path_);
     if (!input) return fail("cannot open sequence " + *sequence_path_);
-    const auto sequence = CameraSequence::Read(input);
+    const auto sequence = CameraSequence::Read(input, config.metric.disk_outer_m);
     if (!sequence) return fail(sequence.error());
     if (sequence->AnimatesTemperature() && !config.disk_enabled)
         return fail("diskTemperature requires an enabled disk");

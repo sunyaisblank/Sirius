@@ -107,11 +107,6 @@ namespace math = core::constants::math;
 // kernel's own (the integrator differs from the CPU RK45 by design).
 constexpr float kTraceStepScale = 0.08f;
 
-// Thin-disk extent in units of M. The outer edge matches the CPU session's
-// disk_outer = 20 M and the inner edge is the ISCO. Emission and transfer are
-// owned by the shared Page-Thorne/blackbody/invariant-transfer kernel path.
-constexpr float kDiskOuterFactor = 20.0f;
-
 // Original scene packet plus continuation action and bit-preserving epoch.
 constexpr std::uint32_t kParamCount = kTraceParameterCount;
 constexpr int kMaxVulkanVolumeSamples = 128;
@@ -319,7 +314,7 @@ void FillSceneParams(std::vector<float>& params, const SessionConfig& config,
     const double isco = core::AccretionDiskD::ComputeIsco(spin);
     params[27] = scene.disk_enabled ? 1.0f : 0.0f;
     params[28] = static_cast<float>(isco * config.black_hole_mass);
-    params[29] = static_cast<float>(kDiskOuterFactor * config.black_hole_mass);
+    params[29] = static_cast<float>(config.disk_outer_m * config.black_hole_mass);
     params[30] = config.disk_temperature_scale;
 
     // [31..34] tile origin/size: written per tile.

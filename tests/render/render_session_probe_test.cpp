@@ -117,6 +117,15 @@ SessionConfig DiskCompositionConfig(double spin) {
     return config;
 }
 
+SessionConfig OuterDiskConfig() {
+    auto config = DiskCompositionConfig(.7);
+    config.black_hole_mass = 2;
+    config.camera_fov = 55;
+    config.observer_distance = 110;
+    config.observer_azimuth = 0;
+    return config;
+}
+
 // The declared model is a Newtonian zero-torque radial flux profile carried
 // by a relativistic circular emitter. This test does not call the production
 // ISCO, temperature, frequency-transfer or colour helpers for its expectation.
@@ -141,7 +150,8 @@ DiskCompositionExpected IndependentDiskPixel(const SessionConfig& config,
     const long double inner = IndependentDiskInner(config.black_hole_spin) * mass;
     auto event = disk_reference::Trace(launch, static_cast<double>(mass), static_cast<double>(spin),
                                        200 * static_cast<double>(mass), step_fraction,
-                                       static_cast<double>(inner), 20 * static_cast<double>(mass));
+                                       static_cast<double>(inner),
+                                       config.disk_outer_m * static_cast<double>(mass));
     if (event.fate != disk_reference::Fate::Disk)
         throw std::runtime_error("declared disk composition witness missed its first disk event");
     const auto geometry = disk_reference::At(event.x, mass, spin);
@@ -152,7 +162,7 @@ DiskCompositionExpected IndependentDiskPixel(const SessionConfig& config,
     const long double gtphi = -2 * mass * spin / r;
     const long double gphiphi = r * r + spin * spin + 2 * mass * spin * spin / r;
     const long double norm = -(gtt + 2 * omega * gtphi + omega * omega * gphiphi);
-    if (!(r > inner && r < 20 * mass && norm > 0))
+    if (!(r > inner && r < config.disk_outer_m * mass && norm > 0))
         throw std::runtime_error("disk witness outside stable timelike circular-emitter domain");
     // The reference carries the past-directed tangent: E=-p_t, L=p_phi.
     // The physical future photon has constants (-E,-L), camera frequency one.
@@ -282,7 +292,7 @@ void CheckDiskComposition(const SessionConfig& config, const std::vector<float>&
         ASSERT_GT(
             expected.radius / config.black_hole_mass - IndependentDiskInner(config.black_hole_spin),
             1);
-        ASSERT_GT(20 - expected.radius / config.black_hole_mass, 1);
+        ASSERT_GT(config.disk_outer_m - expected.radius / config.black_hole_mass, 1);
         ASSERT_GT(std::abs(expected.event.k[3]), .1L);
         const long double peak = std::max({expected.rgb[0], expected.rgb[1], expected.rgb[2]});
         ASSERT_GT(peak, 1e-3L);
@@ -313,6 +323,35 @@ void CheckDiskComposition(const SessionConfig& config, const std::vector<float>&
     }
 }
 }  // namespace
+
+TEST(RenderSessionProbe, ExtendedDiskCrossingsMatchIndependentRaysAndInvalidateCachedSky) {
+    using namespace sirius::render;
+    auto config = OuterDiskConfig();
+    ASSERT_EQ(config.disk_outer_m, 20);
+    config.orbit_cache = std::make_shared<OrbitCache>(2 * OrbitCache::RequiredBytes(3, 3, 1));
+    const auto render = [&] {
+        RenderSession session;
+        EXPECT_TRUE(session.Configure(config));
+        std::vector<float> linear;
+        session.SetCompletedTileCallback([&](int, int, int, int, std::span<const float> rgba) {
+            linear.assign(rgba.begin(), rgba.end());
+        });
+        EXPECT_EQ(session.Execute(), SessionState::Complete) << session.GetErrorMessage();
+        return linear;
+    };
+    const auto original = render();
+    config.disk_outer_m = 48;
+    const auto witnesses = DiskCompositionWitnesses(config);
+    for (const auto& w : witnesses) ASSERT_GT(w.expected.radius / config.black_hole_mass, 20);
+    const auto extended = render();
+    ASSERT_NE(extended, original);
+    ASSERT_NO_FATAL_FAILURE(CheckDiskComposition(config, extended, witnesses, "extended"));
+    EXPECT_EQ(render(), extended);
+    config.disk_outer_m = 20;
+    EXPECT_EQ(render(), original);
+    EXPECT_EQ(config.orbit_cache->Builds(), 2u);
+    EXPECT_EQ(config.orbit_cache->Hits(), 2u);
+}
 
 TEST(RenderSessionProbe, CpuThinDiskPublishedLinearChannelsMatchIndependentFirstEventPhysics) {
     RecordProperty("scope",
@@ -376,8 +415,9 @@ TEST(RenderSessionProbe, VulkanThinDiskPublishedLinearChannelsMatchIndependentFi
     RecordProperty("scope",
                    "production RenderVulkanToDisplay -> retained executor -> internal "
                    "RenderSession shared shading -> linear publication; no output");
-    for (const double spin : {0., .7}) {
-        auto config = DiskCompositionConfig(spin);
+    auto extended = OuterDiskConfig();
+    extended.disk_outer_m = 48;
+    for (auto config : {DiskCompositionConfig(0), DiskCompositionConfig(.7), extended}) {
         config.backend = sirius::render::RenderBackend::Vulkan;
         // Device batching accepts the Vulkan defaults, rather than CPU tile
         // and thread controls from the shared composition fixture.
@@ -395,7 +435,8 @@ TEST(RenderSessionProbe, VulkanThinDiskPublishedLinearChannelsMatchIndependentFi
         EXPECT_EQ(rendered->precision, sirius::render::PrecisionRung::Fp32);
         RecordProperty("device", rendered->device_name);
         ASSERT_NO_FATAL_FAILURE(
-            CheckDiskComposition(config, display.SnapshotFloatData(), witnesses, "vulkan_fp32"));
+            CheckDiskComposition(config, display.SnapshotFloatData(), witnesses,
+                                 config.disk_outer_m > 20 ? "vulkan_extended" : "vulkan_fp32"));
     }
 #else
     GTEST_SKIP() << "Vulkan backend absent; disk session unqualified";
@@ -2777,6 +2818,9 @@ TEST(RenderSessionProbe, OrbitCacheFileVerifiesAndReplaysLinearDiskAndSky) {
         EXPECT_TRUE(cache->Load(other, file));
         other = config;
         other.black_hole_spin = .6;
+        EXPECT_TRUE(cache->Load(other, file));
+        other = config;
+        other.disk_outer_m = 36;
         EXPECT_TRUE(cache->Load(other, file));
         if (evolving) {
             other = config;

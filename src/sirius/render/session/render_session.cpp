@@ -272,6 +272,10 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
             !config.point_starfield && config.color_mode == core::color_modes::Mode::TrueColor))
         return std::string(*issue);
     if (!finite(config.camera_roll_degrees)) return "camera roll must be finite";
+    if (!core::ValidDiskOuterM(config.disk_outer_m))
+        return "disk outer radius must be greater than 11 M and below 200 M";
+    if (!config.enable_disk && config.disk_outer_m != core::kDefaultDiskOuterM)
+        return "disk outer radius requires disk emission";
     if (!finite(config.observer_time_m)) return "invalid disk observer time";
     if (config.cache_disk_events &&
         (!config.enable_disk || config.enable_volumetric_disk ||
@@ -284,14 +288,15 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
             config.ray_bundles)
             return "timed disk emission requires a Kerr or Schwarzschild TrueColor thin disk with "
                    "texture sky";
-        if (config.disk_emission && !config.disk_emission->Valid())
+        if (config.disk_emission && !config.disk_emission->Valid(config.disk_outer_m))
             return "invalid diskEmission clock or ring profiles";
         if (config.disk_emission && !config.disk_spots.empty() &&
             config.disk_emission->time_per_frame_m != config.disk_spots.front().time_per_frame_m)
             return "diskEmission and spots must share timePerFrameM";
         for (const auto& spot : config.disk_spots) {
-            if (!spot.Frequency(config.black_hole_spin))
-                return "diskSpot requires a valid profile centred between the ISCO and 20 M";
+            if (!spot.Frequency(config.black_hole_spin, config.disk_outer_m))
+                return "diskSpot requires a valid profile centred between the ISCO and the disk "
+                       "outer edge";
             if (spot.time_per_frame_m != config.disk_spots.front().time_per_frame_m)
                 return "all disk spots must share timePerFrameM";
         }
@@ -725,6 +730,8 @@ std::string OrbitCache::MapHeader(const Key& key) {
     if (key.metric == core::MetricId::DeSitter ||
         key.metric == core::MetricId::SchwarzschildDeSitter)
         out << "lambda " << std::hexfloat << key.lambda << ' ';
+    if (key.disk_outer_m != core::kDefaultDiskOuterM)
+        out << "outer-m " << std::hexfloat << key.disk_outer_m << ' ';
     if (c.camera_roll_degrees != 0)
         out << "roll-deg " << std::hexfloat << c.camera_roll_degrees << ' ';
     out << std::hexfloat << key.width << ' ' << key.height << ' ' << key.spp << ' '
@@ -957,6 +964,7 @@ OrbitCache::Key OrbitCache::MakeKey(const SessionConfig& config, std::optional<D
         config.cosmological_constant,
         config.throat_radius,
         config.wormhole_topology,
+        config.disk_outer_m,
         config.enable_disk,
         config.doppler_beaming,
         config.cache_disk_events || config.HasDiskClock(),
@@ -1092,7 +1100,7 @@ base::Expected<void> RenderSession::Initialise() {
     }
 
     for (const auto& spot : config_.disk_spots)
-        spot_frequencies_.push_back(*spot.Frequency(config_.black_hole_spin));
+        spot_frequencies_.push_back(*spot.Frequency(config_.black_hole_spin, config_.disk_outer_m));
     sky_ = core::SkyOrientation(config_.sky);
     opposite_sky_ = core::SkyOrientation(config_.opposite_sky);
     if (config_.orbit_cache) {
@@ -1221,7 +1229,7 @@ base::Expected<void> RenderSession::Initialise() {
     tracer_config.enable_disk = config_.enable_disk && disk_capable;
     if (tracer_config.enable_disk) {
         tracer_config.disk_inner = isco_radius * config_.black_hole_mass;
-        tracer_config.disk_outer = 20.0 * config_.black_hole_mass;
+        tracer_config.disk_outer = config_.disk_outer_m * config_.black_hole_mass;
         tracer_config.enable_polarisation = config_.enable_polarisation;
     }
 
@@ -1770,6 +1778,7 @@ base::Expected<void> RenderSession::WriteOutput() {
         meta.observer_distance = config_.observer_distance;
         meta.observer_inclination = config_.observer_inclination * 180.0 / math::kPi;
         meta.samples_per_pixel = config_.samples_per_pixel;
+        if (config_.enable_disk) meta.disk_outer_m = config_.disk_outer_m;
         if (config_.frame_timing) meta.sequence_frame = SequenceFrameJson(config_);
 
         if (!display_.ReadFloatData([&](std::span<const float> pixels) {

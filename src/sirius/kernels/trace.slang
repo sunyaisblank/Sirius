@@ -964,7 +964,7 @@ void ComputeMain(uint3 tid: SV_DispatchThreadID) {
                                     abs(coefficientD) <= rootTolerance;
                     if (coplanar) {
                         // The governed device step is at most 2 M, below the supported
-                        // ISCO-to-20 M annulus width. Bracket its first radial entry.
+                        // minimum supported annulus width. Bracket its first radial entry.
                         float startRadius = float(ComputeKerrRadiusCart(
                             state.x.x, state.x.y, Real(0.0f), Real(a)));
                         if (startRadius >= innerRadius && startRadius <= outerRadius) {

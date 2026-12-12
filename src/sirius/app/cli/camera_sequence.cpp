@@ -117,7 +117,7 @@ std::vector<core::EmissionCurve::Key> ParseEmissionKeys(const Json& keys,
     return result;
 }
 
-core::DiskEmission ParseDiskEmission(const Json& value) {
+core::DiskEmission ParseDiskEmission(const Json& value, double outer_m) {
     if (!value.is_object() || value.size() != 2 || !value.contains("timePerFrameM") ||
         !value.at("timePerFrameM").is_number() || !value.contains("rings") ||
         !value.at("rings").is_array())
@@ -131,14 +131,14 @@ core::DiskEmission ParseDiskEmission(const Json& value) {
             {ring.at("radiusM").get<double>(),
              ParseEmissionKeys(ring.at("temperatureRatioM"), "diskEmission.temperatureRatioM")});
     }
-    if (!emission.Valid())
+    if (!emission.Valid(outer_m))
         throw std::invalid_argument(
-            "diskEmission requires a positive clock, increasing radii in (0,20], increasing times "
-            "and nonnegative ratios");
+            "diskEmission requires a positive clock, increasing positive radii within the disk, "
+            "increasing times and nonnegative ratios");
     return emission;
 }
 
-core::OrbitingSpot ParseSpot(const Json& value) {
+core::OrbitingSpot ParseSpot(const Json& value, double outer_m) {
     using Spot = core::OrbitingSpot;
     if (!value.is_object() || value.size() != 6u + value.contains("rotation") +
                                                   value.contains("epochM") +
@@ -166,7 +166,9 @@ core::OrbitingSpot ParseSpot(const Json& value) {
     }
     if (value.contains("envelopeM"))
         spot.envelope = ParseEmissionKeys(value.at("envelopeM"), "diskSpot.envelopeM");
-    if (!spot.ValidShape()) throw std::invalid_argument("invalid diskSpot");
+    if (spot.radius_m >= outer_m)
+        throw std::invalid_argument("diskSpot radiusM must be below the disk outer edge");
+    if (!spot.ValidShape(outer_m)) throw std::invalid_argument("invalid diskSpot");
     return spot;
 }
 
@@ -219,8 +221,10 @@ CameraSequence::Shutter ParseShutter(const Json& value) {
 
 }  // namespace
 
-std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& input) {
+std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& input, double outer_m) {
     try {
+        if (!core::ValidDiskOuterM(outer_m))
+            return std::unexpected("disk outer radius must be greater than 11 M and below 200 M");
         // Reject ambiguous programs before the JSON library collapses duplicate keys.
         std::vector<std::set<std::string>> names;
         auto root = Json::parse(input, [&](int, Json::parse_event_t event, Json& item) {
@@ -248,14 +252,14 @@ std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& in
                 "frames and tracks");
 
         CameraSequence sequence;
-        if (root.contains("diskSpot")) sequence.spots_.push_back(ParseSpot(root.at("diskSpot")));
+        if (root.contains("diskSpot")) sequence.spots_.push_back(ParseSpot(root.at("diskSpot"), outer_m));
         if (root.contains("diskSpots")) {
             const auto& profiles = root.at("diskSpots");
             if (!profiles.is_array() || profiles.empty())
                 return std::unexpected("diskSpots requires a nonempty array of profiles");
             for (const auto& profile : profiles) {
                 try {
-                    auto spot = ParseSpot(profile);
+                    auto spot = ParseSpot(profile, outer_m);
                     if (!sequence.spots_.empty() &&
                         spot.time_per_frame_m != sequence.spots_.front().time_per_frame_m)
                         throw std::invalid_argument("all profiles must share timePerFrameM");
@@ -267,7 +271,7 @@ std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& in
             }
         }
         if (root.contains("diskEmission")) {
-            sequence.emission_ = ParseDiskEmission(root.at("diskEmission"));
+            sequence.emission_ = ParseDiskEmission(root.at("diskEmission"), outer_m);
             if (!sequence.spots_.empty() &&
                 sequence.DiskTimeStep() != sequence.spots_.front().time_per_frame_m)
                 return std::unexpected("diskEmission and spots must share timePerFrameM");

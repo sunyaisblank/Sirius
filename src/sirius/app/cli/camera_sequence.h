@@ -16,7 +16,8 @@ namespace sirius::app {
 // Absolute frame indices allow independent ranges to evaluate identical samples.
 class CameraSequence {
   public:
-    static std::expected<CameraSequence, std::string> Read(std::istream& input);
+    static std::expected<CameraSequence, std::string> Read(
+        std::istream& input, double outer_m = core::kDefaultDiskOuterM);
     bool AnimatesTemperature() const { return temperature_; }
     bool AnimatesAtmosphere() const { return atmosphere_; }
     int Frames() const { return frames_; }

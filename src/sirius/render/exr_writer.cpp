@@ -15,9 +15,9 @@
 #include "tinyexr.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 #include <cstring>
+#include <format>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -49,7 +49,7 @@ AttributeStorage BuildAttributes(const EXRMetadata& meta) {
         meta.chromaticities,
         "geometric-coordinate",
     };
-    constexpr std::array<const char*, 12> names = {
+    std::vector<const char*> names = {
         "siriusSoftware",
         "siriusCamera",
         "siriusMetric",
@@ -63,13 +63,19 @@ AttributeStorage BuildAttributes(const EXRMetadata& meta) {
         "siriusChromaticities",
         "siriusLengthUnit",
     };
-    if (!meta.sequence_frame.empty()) storage.values.push_back(meta.sequence_frame);
+    if (!meta.sequence_frame.empty()) {
+        names.push_back("siriusSequenceFrame");
+        storage.values.push_back(meta.sequence_frame);
+    }
+    if (meta.disk_outer_m) {
+        names.push_back("siriusDiskOuterM");
+        storage.values.push_back(std::format("{}", *meta.disk_outer_m));
+    }
     storage.attributes.resize(storage.values.size());
     for (std::size_t i = 0; i < storage.values.size(); ++i) {
         EXRAttribute& attribute = storage.attributes[i];
         std::memset(&attribute, 0, sizeof(attribute));
-        const char* name = i < names.size() ? names[i] : "siriusSequenceFrame";
-        std::strncpy(attribute.name, name, sizeof(attribute.name) - 1);
+        std::strncpy(attribute.name, names[i], sizeof(attribute.name) - 1);
         std::strncpy(attribute.type, "string", sizeof(attribute.type) - 1);
         attribute.value = reinterpret_cast<unsigned char*>(storage.values[i].data());
         attribute.size = static_cast<int>(storage.values[i].size());

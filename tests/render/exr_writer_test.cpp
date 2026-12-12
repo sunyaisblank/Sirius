@@ -49,6 +49,7 @@ TEST(EXRRoundTripTests, HDRGradientSurvivesWriteAndRead) {
 
     EXRMetadata meta;
     meta.metric_type = "Kerr";
+    meta.disk_outer_m = 42.5f;
     ASSERT_TRUE(EXRWriter::WriteExr(path, buffer, meta));
     ASSERT_TRUE(std::filesystem::exists(path));
 
@@ -60,16 +61,18 @@ TEST(EXRRoundTripTests, HDRGradientSurvivesWriteAndRead) {
     ASSERT_EQ(ParseEXRHeaderFromFile(&header, &version, path.c_str(), &header_error),
               TINYEXR_SUCCESS)
         << (header_error ? header_error : "unknown EXR header error");
-    std::string metric_attribute;
+    std::string metric_attribute, radius_attribute;
     std::string colour_attribute;
     for (int i = 0; i < header.num_custom_attributes; ++i) {
         const EXRAttribute& attribute = header.custom_attributes[i];
         const std::string value(reinterpret_cast<const char*>(attribute.value),
                                 static_cast<std::size_t>(attribute.size));
+        if (std::string(attribute.name) == "siriusDiskOuterM") radius_attribute = value;
         if (std::string(attribute.name) == "siriusMetric") metric_attribute = value;
         if (std::string(attribute.name) == "siriusColorSpace") colour_attribute = value;
     }
     EXPECT_EQ(metric_attribute, "Kerr");
+    EXPECT_EQ(radius_attribute, "42.5");
     EXPECT_EQ(colour_attribute, "Sirius linear RGB");
     FreeEXRHeader(&header);
 

@@ -12,6 +12,24 @@
 
 namespace sirius::app::test {
 
+TEST(CameraSequence, OuterDiskClockUsesTheConfiguredAnnulus) {
+    const auto parse = [](double outer) {
+        std::istringstream source(R"({"frames":2,"fps":24,"tracks":{"azimuth":[[0,30]]},
+            "diskSpot":{"timePerFrameM":1,"radiusM":25,"temperatureRatio":2,
+            "radialSigmaM":1,"angularSigmaDegrees":20,"initialAzimuthDegrees":90},
+            "diskEmission":{"timePerFrameM":1,"rings":[
+              {"radiusM":30,"temperatureRatioM":[[0,1],[1,2]]}]}})");
+        return CameraSequence::Read(source, outer);
+    };
+    EXPECT_FALSE(parse(20));
+    EXPECT_FALSE(parse(29));
+    const auto program = parse(30);
+    ASSERT_TRUE(program) << program.error();
+    const auto& spot = program->DiskSpots().front();
+    EXPECT_FALSE(spot.Frequency(.7, 25));
+    EXPECT_TRUE(spot.Frequency(.7, 30));
+}
+
 TEST(CameraSequence, RollingShutterOffsetsAndLimits) {
     std::istringstream input(
         R"({"frames":3,"fps":24,"shutter":{"angle":180,"bands":3,"readoutFrames":0.75,"profile":[[0.25,1],[0.75,3]]},"tracks":{"shutterAngle":[[0,0],[1,180]],"diskTemperature":[[0,4000],[2,6000]]}})");

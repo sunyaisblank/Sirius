@@ -15,6 +15,7 @@
 #include <gtest/gtest.h>
 
 #include <filesystem>
+#include <limits>
 #include <numbers>
 #include <string>
 #include <string_view>
@@ -194,6 +195,26 @@ TEST(RenderSessionProbe, GeometricMetadataNeverInventsPhysicalLengthUnits) {
     EXPECT_NE(header.find("Dimensionless Spin a/M: 0.5"), std::string::npos);
     EXPECT_NE(header.find("Observer Coordinate Radius: 100 coordinate units"), std::string::npos);
     EXPECT_EQ(header.find("M_sun"), std::string::npos);
+}
+
+TEST(RenderSessionProbe, DiskExtentRoundTripsAndRequiresAnEnabledSupportedAnnulus) {
+    auto input = SiriusConfig::Defaults();
+    input.backend.preferred = "cpu";
+    input.metric.disk_outer_m = 42.5f;
+    const auto copy = nlohmann::json(input).get<SiriusConfig>();
+    const auto projected = MakeSessionConfig(copy);
+    ASSERT_TRUE(projected) << projected.error().Description();
+    EXPECT_EQ(projected->disk_outer_m, 42.5f);
+    auto scene = *projected;
+    for (float radius : {11.f, 200.f, std::numeric_limits<float>::quiet_NaN()}) {
+        input.metric.disk_outer_m = scene.disk_outer_m = radius;
+        EXPECT_FALSE(MakeSessionConfig(input));
+        EXPECT_TRUE(render::SessionConfigIssue(scene));
+    }
+    input.metric.disk_outer_m = scene.disk_outer_m = 48;
+    input.disk_enabled = scene.enable_disk = false;
+    EXPECT_FALSE(MakeSessionConfig(input));
+    EXPECT_TRUE(render::SessionConfigIssue(scene));
 }
 
 TEST(RenderSessionProbe, FeatureSpecificControlsRequireOwnersAtTypedBoundary) {

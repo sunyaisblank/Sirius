@@ -103,6 +103,7 @@ base::Expected<render::SessionConfig> MakeSessionConfig(const SiriusConfig& conf
     session.thread_count = config.render.thread_count;
     session.output_path = config.render.output_path;
     session.enable_disk = config.disk_enabled;
+    session.disk_outer_m = config.metric.disk_outer_m;
 
     const auto metric_id = core::ParseMetricName(config.metric.name);
     if (!metric_id.has_value()) {

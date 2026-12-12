@@ -936,7 +936,8 @@ emission.
 }
 ```
 
-Use one or more rings with strictly increasing `radiusM` in (0, 20].
+Use strictly increasing positive `radiusM` values up to the disk outer edge
+(20 M by default).
 Each `temperatureRatioM` key is `[emissionTimeM, ratio, optionalCurve]`.
 Use increasing times and finite nonnegative ratios. A ratio of 1 preserves
 the local temperature. A ratio of 0 makes the opaque disk dark.
@@ -952,6 +953,30 @@ at each shutter phase. All rings and spots must use the same positive
 `timePerFrameM`. The profiles prescribe emission in ingoing Kerr-Schild
 time. They do not simulate fluid dynamics. Both CPU and Vulkan use this
 model on Kerr and Schwarzschild TrueColor thin disks with texture skies.
+
+#### Disk extent
+
+Set `--disk-outer-m` or `metric.diskOuterM` in a settings file to move the
+physical outer edge for a still or an entire sequence. The default is 20 M.
+Use a value greater than 11 and below 200. This leaves more than one
+maximum device step between the largest retrograde ISCO and the outer
+edge and keeps the disk inside the minimum escape sphere. Changing the
+edge requires a new orbit map. EXR files with an enabled disk record
+the radius in `siriusDiskOuterM`.
+
+The [outer flare](scripts/scenes/kerr-outer-flare.json) follows a heated
+region centred at 26 M. Its temperature falls toward the rim at 48 M.
+The thin disk stays opaque out to the chosen radius. Lowering emission
+near the rim darkens it without letting background stars shine through.
+
+```bash
+mkdir -p renders/kerr-outer-flare
+sirius render --cpu -m Kerr -a 0.9 --disk-outer-m 48 --bloom 0.11 --exposure 0.68 \
+  -w 640 -h 320 -s 8 --tile-size 16 --orbit-cache-mib 80 \
+  --sequence scripts/scenes/kerr-outer-flare.json -o 'renders/kerr-outer-flare/frame-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/kerr-outer-flare/frame-{frame}.png' \
+  --frames 0 72 --fps 24 -o renders/kerr-outer-flare/preview.png
+```
 
 #### Orbiting hot spots
 
@@ -979,7 +1004,7 @@ negative times. Playback fps and the physical time step are independent.
 
 | Field | Meaning |
 | --- | --- |
-| `radiusM` | Centre radius in units of M, strictly outside the ISCO and below 20 |
+| `radiusM` | Centre radius in units of M, strictly outside the ISCO and below the outer edge |
 | `radialSigmaM` | Positive radial standard deviation in units of M |
 | `angularSigmaDegrees` | Angular standard deviation in (0, 180] degrees |
 | `initialAzimuthDegrees` | Centre at the reference epoch in the ingoing Cartesian XY plane, from −360 to 360 degrees |

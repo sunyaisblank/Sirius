@@ -1,0 +1,34 @@
+{
+  "frames": 72,
+  "fps": 24,
+  "shutter": {"angle": 180, "samples": 4},
+  "diskEmission": {
+    "timePerFrameM": 3,
+    "rings": [
+      {"radiusM": 3, "temperatureRatioM": [[0, 0.96]]},
+      {"radiusM": 12, "temperatureRatioM": [[0, 1.08]]},
+      {"radiusM": 24, "temperatureRatioM": [[0, 1.0]]},
+      {"radiusM": 32, "temperatureRatioM": [[0, 1.0]]},
+      {"radiusM": 48, "temperatureRatioM": [[0, 0.32]]}
+    ]
+  },
+  "diskSpot": {
+    "radiusM": 26,
+    "radialSigmaM": 2.6,
+    "angularSigmaDegrees": 13,
+    "initialAzimuthDegrees": 2,
+    "temperatureRatio": 2.65,
+    "rotation": "keplerian",
+    "timePerFrameM": 3,
+    "envelopeM": [[-48, 0, "smooth"], [12, 1, "smooth"], [90, 0.9, "smooth"], [180, 0]]
+  },
+  "tracks": {
+    "distance": [[0, 55]],
+    "inclination": [[0, 76]],
+    "azimuth": [[0, 32], [71, 58]],
+    "cameraRoll": [[0, -7]],
+    "fov": [[0, 35]],
+    "skyGain": [[0, 0.32]],
+    "diskTemperature": [[0, 6100]]
+  }
+}

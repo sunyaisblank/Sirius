@@ -109,10 +109,10 @@ void RequireKnownConfigShape(const nlohmann::json& source) {
             {"width", "height", "samplesPerPixel", "tileSize", "threadCount", "outputPath"});
     }
     if (source.contains("metric")) {
-        RequireKnownKeys(
-            source.at("metric"), "metric",
-            {"name", "mass", "spin", "charge", "lambda", "temperatureModel", "diskTemperature",
-             "throatRadius", "wormholeTopology", "warpVelocity", "bubbleRadius", "bubbleSigma"});
+        RequireKnownKeys(source.at("metric"), "metric",
+                         {"name", "mass", "spin", "charge", "lambda", "temperatureModel",
+                          "diskTemperature", "diskOuterM", "throatRadius", "wormholeTopology",
+                          "warpVelocity", "bubbleRadius", "bubbleSigma"});
     }
     if (source.contains("observer")) {
         RequireKnownKeys(source.at("observer"), "observer",
@@ -425,6 +425,10 @@ std::vector<std::string> ConfigLoader::Validate(const SiriusConfig& config) {
             errors.emplace_back(*issue);
         }
     }
+    if (!core::ValidDiskOuterM(config.metric.disk_outer_m))
+        errors.push_back("metric.diskOuterM must be greater than 11 and below 200");
+    if (!config.disk_enabled && config.metric.disk_outer_m != core::kDefaultDiskOuterM)
+        errors.push_back("metric.diskOuterM requires diskEnabled=true");
     if (finite(config.metric.disk_temperature, "metric.disk_temperature") &&
         (config.metric.disk_temperature < 100.0f || config.metric.disk_temperature > 1.0e8f)) {
         errors.push_back("metric.disk_temperature must be between 100 and 100000000 Kelvin");
