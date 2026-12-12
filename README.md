@@ -449,7 +449,7 @@ Without a budget the plan estimates a single resident map. With a budget,
 `peak_map_bytes_if_enabled` reports the peak combined size of resident
 sample arrays. The plan also reports how many shutter frames can
 run in a single pass (`batched_shutter_frames`) and the peak extra storage
-for a full-frame shutter accumulator (`shutter_accumulator_bytes`).
+for a shutter accumulator (`shutter_accumulator_bytes`).
 Estimates assume one process and a stable backend and device. Frame
 buffers, texture memory, device resources and output space are additional.
 
@@ -1152,9 +1152,23 @@ sirius render --cpu -m Kerr -a 0.9 -w 384 -h 192 -s 4 --tile-size 16 \
 Check `--plan-sequence --pose-runs` before increasing the number of bands.
 The plan counts all poses in `pose_runs` and the maximum per row in
 `row_pose_runs`. Worker allocation uses the latter with spatial sampling.
-A shared orbit map keeps this example to one geometry pass. Separate
-Vulkan exposures and changing orbit maps can require full frames for
-individual band poses, so try a few bands first on those paths.
+A shared orbit map keeps this example to one geometry pass. If a moving
+camera would rebuild the map for every pose, omit `--orbit-cache-mib`.
+Uncached CPU and Vulkan exposures schedule and store only the current
+band. Physical point detectors still evaluate complete intersecting blocks.
+Map construction always covers the whole image. Compare
+`orbit_cache.traced_samples_per_pixel_if_enabled` with
+`total_samples_per_pixel` in the plan when deciding whether to cache.
+
+The [Kerr descent](scripts/scenes/kerr-descent.json) changes distance,
+inclination, azimuth, roll and field of view during the scan. Render its
+three-second approach with a bottom-to-top readout and a weighted shutter.
+
+```bash
+sirius render --cpu -m Kerr -a 0.9 -w 384 -h 192 -s 4 --tile-size 16 \
+  --bloom 0.13 --exposure 0.75 --sequence scripts/scenes/kerr-descent.json \
+  -o 'renders/descent/dive-{frame}.png'
+```
 
 The [two-pulse example](scripts/scenes/kerr-pulses.json) samples the start
 and end of a full-frame exposure. The second pulse contributes twice as
@@ -1179,7 +1193,9 @@ need just one evaluation.
 
 Without a map, or when distance, inclination, lens or velocity changes
 within the shutter, Sirius renders poses separately. The extra accumulator
-then uses 24 bytes per pixel (about 190 MiB at 3840 × 2160). EXR records
+uses 24 bytes per pixel in the largest band. At 3840 × 2160 this takes
+about 190 MiB for a global shutter or 15.8 MiB with 12 bands. The final
+linear image still covers the whole frame. EXR records
 the shutter and sampled poses in `siriusSequenceFrame`. Use TrueColor for
 this mode. The physical disk clock is independent of playback fps.
 

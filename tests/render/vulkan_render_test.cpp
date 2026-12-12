@@ -1470,6 +1470,19 @@ TEST(VulkanRenderSession, DirectEllisRollAndSheetGainsFollowEachEscape) {
         if (i % 4 != 3) {
             EXPECT_EQ(combined[i], static_cast<float>((before[i] + 3. * after[i]) / 4));
         }
+
+    // Reuse the direct kernel and both full-frame references for an uneven
+    // readout. The middle band starts inside the tile and crosses both sheets.
+    scene.frame_timing = {1, 24, 0, {first, scene, first}};
+    scene.frame_timing->bands = 3;
+    scene.frame_timing->readout_frames = -.8;
+    scene.output_path = (directory.path() / "readout.exr").string();
+    RenderSession scan(texture);
+    ASSERT_TRUE(scan.Configure(scene));
+    ASSERT_EQ(scan.Execute(), SessionState::Complete) << scan.GetErrorMessage();
+    auto expected = before;
+    std::copy(after.begin() + 3 * 8 * 4, after.begin() + 6 * 8 * 4, expected.begin() + 3 * 8 * 4);
+    EXPECT_EQ(scan.GetDisplayBuffer().SnapshotFloatData(), expected);
 }
 
 TEST(VulkanRenderSession, DirectWarpMovingThinLensMatchesRotatedFlatSky) {

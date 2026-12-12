@@ -698,6 +698,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     std::optional<std::string> cache_issue;
     bool spherical = false, thermal = false;
     int shutter_frames = 0, batched_frames = 0, scanned_frames = 0;
+    std::uint64_t accumulator_bytes = 0;
     std::vector<std::pair<int, int>> row_pose_runs;
     std::vector<std::pair<int, int>> pose_runs, spatial_runs;
     const auto append_run = [](auto& runs, int value) {
@@ -853,7 +854,14 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             else
                 ++std::get<0>(map_runs.back());
         }
-        if (shutter_reference) ++batched_frames;
+        if (shutter_reference) {
+            ++batched_frames;
+        } else if (plan_sequence_ && info.shutter.PoseCount() > 1) {
+            const int rows = (shot.render.height + info.shutter.bands - 1) / info.shutter.bands;
+            const auto bytes_needed =
+                static_cast<std::uint64_t>(shot.render.width) * rows * 3 * sizeof(double);
+            accumulator_bytes = std::max(accumulator_bytes, bytes_needed);
+        }
         std::error_code ec;
         if (destination) {
             const auto output = std::filesystem::weakly_canonical(
@@ -891,10 +899,6 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     }
     if (plan_sequence_) {
         const auto mib = (map_bytes + 1048575) / 1048576;
-        const auto accumulator_bytes = shutter_frames > batched_frames
-                                           ? static_cast<std::uint64_t>(config.render.width) *
-                                                 config.render.height * 3 * sizeof(double)
-                                           : 0;
         nlohmann::json cache = {{"enabled", orbit_budget_ != 0}, {"eligible", !cache_issue}};
         if (cache_issue) {
             cache["reason"] = *cache_issue;
@@ -935,7 +939,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             if (shutter_frames)
                 std::cout << "Batched " << batched_frames << " of " << shutter_frames
                           << " shutter frames, " << accumulator_bytes
-                          << " bytes of full-frame shutter accumulation\n";
+                          << " peak bytes of shutter accumulation\n";
             if (cache_issue)
                 std::cout << "Orbit cache unavailable. " << *cache_issue << '\n';
             else

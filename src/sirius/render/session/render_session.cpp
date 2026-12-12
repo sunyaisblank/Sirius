@@ -57,6 +57,14 @@ namespace {
 constexpr int kBloomRadius = 12;
 constexpr float kShadowLift = 0.02f;
 
+// Keep exposure diagnostics distinct from the complete-frame records
+// consumed by the attestation verifier.
+std::ostream& EvidenceLog(int first_row, int row_count) {
+    if (row_count)
+        std::clog << "[Exposure rows " << first_row << ".." << first_row + row_count - 1 << "] ";
+    return std::clog;
+}
+
 bool SupportsOrbitMap(core::MetricId id) {
     using core::MetricId;
     return id == MetricId::Schwarzschild || id == MetricId::Kerr ||
@@ -133,6 +141,11 @@ base::Expected<void> RenderSession::Configure(const SessionConfig& config) {
     if (const auto issue = SessionConfigIssue(config); issue.has_value()) {
         return base::Fail(base::ErrorDomain::kConfiguration, "configure render session", *issue);
     }
+    if (first_row_ < 0 || row_count_ < 0 || row_count_ > config.height ||
+        first_row_ > config.height - row_count_ || (!row_count_ && first_row_) ||
+        (row_count_ && (config.orbit_cache || config.frame_timing)))
+        return base::Fail(base::ErrorDomain::kConfiguration, "configure render session",
+                          "invalid exposure row range");
     // All poses related by scene symmetries share the per-pixel events.
     const bool spherical = OrbitCache::Spherical(config);
     const bool exposure = config.frame_timing && !config.frame_timing->camera_samples.empty();
@@ -1049,7 +1062,7 @@ base::Expected<void> RenderSession::Initialise() {
         fsm_.Process(SessionEvent::Ready);
         return {};
     }
-    display_.Initialise(config_.width, config_.height);
+    display_.Initialise(config_.width, RenderHeight());
     // CPU totals are set after the physical sampling path is known. Vulkan
     // supplies its device-governed total through its progress callback.
     progress_.Start();
@@ -1062,8 +1075,9 @@ base::Expected<void> RenderSession::Initialise() {
     if (config_.backend == RenderBackend::Vulkan && !external_step_executor_) {
         const std::size_t point_star_count =
             config_.point_starfield ? config_.point_starfield_config.star_count : 0;
-        std::clog << kSceneEvidencePrefix << SessionSceneEvidenceJson(config_, point_star_count)
-                  << std::endl;
+        EvidenceLog(first_row_, row_count_)
+            << kSceneEvidencePrefix << SessionSceneEvidenceJson(config_, point_star_count)
+            << std::endl;
         if (progress_.GetCancellationToken().IsCancelled()) {
             fsm_.Process(SessionEvent::Cancel);
             return {};
@@ -1310,9 +1324,9 @@ base::Expected<void> RenderSession::Initialise() {
                       << (config_.ray_bundles ? "on" : "off") << std::endl;
         }
     }
-    std::clog << (external_step_executor_ ? kSourceSceneEvidencePrefix : kSceneEvidencePrefix)
-              << SessionSceneEvidenceJson(config_, star_index_ ? star_index_->Size() : 0)
-              << std::endl;
+    EvidenceLog(first_row_, row_count_)
+        << (external_step_executor_ ? kSourceSceneEvidencePrefix : kSceneEvidencePrefix)
+        << SessionSceneEvidenceJson(config_, star_index_ ? star_index_->Size() : 0) << std::endl;
 
     const bool point_detector = UsesPhysicalPointDetector();
     // Tile coordinators and probe workers have different jobs. A detector
@@ -1355,7 +1369,7 @@ base::Expected<void> RenderSession::Initialise() {
     // Keep requested tile bounds and publication units. Neighboring small
     // point-scene tiles share one worker's completed canonical detector region;
     // larger tiles already contain whole regions without overlap.
-    tiles_.Initialise(config_.width, config_.height,
+    tiles_.Initialise(config_.width, RenderHeight(),
                       external_step_executor_ ? device_tile_edge_ : config_.tile_size,
                       point_detector ? kPointDetectorBlockEdge : 0);
     progress_.SetTotals(tiles_.GetTileCount(), config_.samples_per_pixel);
@@ -1408,10 +1422,11 @@ void RenderSession::RenderExposure() {
     shot.write_output = false;
     shot.output_path = SessionConfig{}.output_path;
     const auto pixels = static_cast<std::size_t>(shot.width) * shot.height;
-    std::vector<double> sum(3 * pixels);
+    std::vector<double> sum;
+    std::vector<float> assembled;
     const auto& timing = *config_.frame_timing;
     const auto stride = timing.SamplesPerBand();
-    std::vector<double> weights(timing.bands);
+    double total_weight = 0;
     for (std::size_t start = 0; start < cameras.size();) {
         if (IsStopping()) break;
         const auto& camera = cameras[start];
@@ -1423,13 +1438,19 @@ void RenderSession::RenderExposure() {
         const int end_row = timing.FirstRow(band + 1, shot.height);
         while (end % stride != 0 && cameras[end] == camera) ++end;
         const auto weight = timing.PoseWeight(start, end);
-        weights[band] += weight;
+        const auto begin = static_cast<std::size_t>(first_row) * shot.width;
+        const auto count = static_cast<std::size_t>(end_row - first_row) * shot.width;
+        if (start % stride == 0) {
+            sum.assign(3 * count, 0.);
+            total_weight = 0;
+        }
+        total_weight += weight;
         static_cast<SessionCamera&>(shot) = camera;
         auto sample = std::make_shared<RenderSession>(starfield_);
         sample->linear_only_ = true;
-        if (timing.bands > 1 && !shot.orbit_cache && shot.backend == RenderBackend::Cpu) {
+        if (timing.bands > 1 && !shot.orbit_cache) {
             sample->first_row_ = first_row;
-            sample->end_row_ = end_row;
+            sample->row_count_ = end_row - first_row;
         }
         if (auto result = sample->Configure(shot); !result) {
             RecordFailure(result.error());
@@ -1455,37 +1476,38 @@ void RenderSession::RenderExposure() {
             return;
         }
         if (!sample->GetDisplayBuffer().ReadFloatData([&](std::span<const float> data) {
-                if (data.size() != 4 * pixels) return false;
-                const auto begin = static_cast<std::size_t>(first_row) * shot.width;
-                const auto limit = static_cast<std::size_t>(end_row) * shot.width;
-                for (std::size_t i = begin; i < limit; ++i)
-                    for (std::size_t c = 0; c < 3; ++c) sum[3 * i + c] += weight * data[4 * i + c];
+                if (data.size() != 4ull * shot.width * sample->RenderHeight()) return false;
+                const auto offset =
+                    begin - static_cast<std::size_t>(sample->first_row_) * shot.width;
+                for (std::size_t i = 0; i < count; ++i)
+                    for (std::size_t c = 0; c < 3; ++c)
+                        sum[3 * i + c] += weight * data[4 * (offset + i) + c];
                 return true;
             })) {
             error_message_ = "incomplete camera shutter sample";
             fsm_.Process(SessionEvent::Error);
             return;
         }
-        for (; start < end && !IsStopping(); ++start) progress_.CompleteTile();
-    }
-    if (!IsStopping()) {
-        display_.Initialise(shot.width, shot.height);
-        display_.MutateFloatData([&](std::vector<float>& data) {
-            for (int band = 0; band < timing.bands; ++band) {
-                const auto begin =
-                    static_cast<std::size_t>(timing.FirstRow(band, shot.height)) * shot.width;
-                const auto limit =
-                    static_cast<std::size_t>(timing.FirstRow(band + 1, shot.height)) * shot.width;
-                for (std::size_t i = begin; i < limit; ++i) {
-                    for (std::size_t c = 0; c < 3; ++c)
-                        data[4 * i + c] = static_cast<float>(sum[3 * i + c] / weights[band]);
-                    data[4 * i + 3] = 1.0f;
-                }
+        sample.reset();
+        if (end % stride == 0) {
+            if (assembled.empty()) assembled.resize(4 * pixels);
+            for (std::size_t i = 0; i < count; ++i) {
+                for (std::size_t c = 0; c < 3; ++c)
+                    assembled[4 * (begin + i) + c] =
+                        static_cast<float>(sum[3 * i + c] / total_weight);
+                assembled[4 * (begin + i) + 3] = 1.0f;
             }
-        });
+        }
+        for (; start < end && !IsStopping(); ++start) progress_.CompleteTile();
     }
     // The completion transition can immediately enter the display pipeline.
     std::vector<double>().swap(sum);
+    if (!IsStopping() &&
+        !display_.AdoptFiniteFrame(shot.width, shot.height, std::move(assembled))) {
+        error_message_ = "invalid linear camera exposure";
+        fsm_.Process(SessionEvent::Error);
+        return;
+    }
     fsm_.Process(IsStopping() ? SessionEvent::Cancel : SessionEvent::AllTilesComplete);
 }
 
@@ -1619,8 +1641,8 @@ void RenderSession::RenderVulkanPath() {
                 PublishCompletedTile(x, y, width, height, rgba);
             };
     }
-    auto stats = RenderVulkanToDisplay(
-        config_, display_,
+    auto stats = detail::RenderVulkanRows(
+        config_, display_, first_row_, RenderHeight(),
         [this](int /*done*/, int total) {
             // The scheduler's tile count is the CPU spiral grid; the Vulkan path
             // governs its own tile count, so retotal the tracker to it on the
@@ -1654,7 +1676,8 @@ void RenderSession::RenderVulkanPath() {
               << stats->initialization_dispatches << " dispatch(es), "
               << stats->initialization_seconds << "s wall, " << stats->initialization_submit_wait_ms
               << "ms submit/wait" << std::endl;
-    std::clog << kVulkanEvidencePrefix << VulkanRenderEvidenceJson(config_, *stats) << std::endl;
+    EvidenceLog(first_row_, row_count_)
+        << kVulkanEvidencePrefix << VulkanRenderEvidenceJson(config_, *stats) << std::endl;
     fsm_.Process(SessionEvent::AllTilesComplete);
 #else
     error_message_ = "Vulkan backend not compiled in (build without Vulkan development files)";
@@ -1908,7 +1931,7 @@ void RenderSession::RenderTilesParallel() {
 
     // Bound staging to fewer full tiles than the ordinary per-worker path.
     std::shared_ptr<TileRows> rows;
-    if (!external_step_executor_ && !UsesPhysicalPointDetector() && config_.height > 1 &&
+    if (!external_step_executor_ && !UsesPhysicalPointDetector() && RenderHeight() > 1 &&
         config_.tile_size > 1 && tiles_.GetTileCount() < num_threads_)
         rows = std::make_shared<TileRows>(tiles_);
 

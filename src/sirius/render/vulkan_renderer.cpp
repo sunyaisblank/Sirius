@@ -412,7 +412,7 @@ Expected<std::unique_ptr<backend::ComputeDevice>> OpenSelectedDevice(
 struct RetainedRenderPlan {
     std::uint64_t budget = 0, allocation = 0;
     double target = 0;
-    std::size_t capacity = 0, ray_capacity = 0, work_count = 0;
+    std::size_t capacity = 0, ray_capacity = 0;
     int work_edge = 1;
     TilePlan tiles;
 };
@@ -462,8 +462,8 @@ Expected<RetainedRenderPlan> PlanRetainedRender(const SessionConfig& config,
                        std::max(config.height, kMinTileEdge), allocation, kMinTileEdge);
     if (!tiles) return std::unexpected(tiles.error());
     return RetainedRenderPlan{
-        *budget,    allocation, *target, capacity, std::min(desired_rays, capacity),
-        work_count, work_edge,  *tiles};
+        *budget,   allocation, *target, capacity, std::min(desired_rays, capacity),
+        work_edge, *tiles};
 }
 
 struct RetainedRenderOwner {
@@ -575,7 +575,7 @@ Expected<std::unique_ptr<RetainedRenderOwner>> AcquireRetainedOwner(
 }
 
 Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayBuffer& display,
-                                           RetainedRenderOwner& owner,
+                                           RetainedRenderOwner& owner, int first_row, int row_count,
                                            const std::function<void(int, int)>& on_tile,
                                            const std::function<bool()>& should_cancel,
                                            const CompletedTileCallback& on_completed_tile,
@@ -597,9 +597,8 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
     // Reprojection only reads host samples. Keep device admission and budget
     // checks but skip kernel warm-up and schedule blocks instead of single rays.
     const auto work_edge = replay ? 32 : owner.plan.work_edge;
-    const auto work_count =
-        replay ? static_cast<std::size_t>((config.width + 31) / 32) * ((config.height + 31) / 32)
-               : owner.plan.work_count;
+    const auto work_count = static_cast<std::size_t>((config.width + work_edge - 1) / work_edge) *
+                            ((row_count + work_edge - 1) / work_edge);
     std::clog << "[Vulkan] Retained renderer: " << device.Info().name << ", " << RungName(rung)
               << "; budget " << (owner.plan.budget / (1024 * 1024)) << " MiB, " << ray_capacity
               << " ray rows, " << capacity << " projection slots, " << work_count
@@ -680,7 +679,8 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
     }
     std::binary_semaphore completed_frame{0};
     RenderSession session(executor, static_cast<int>(workers), work_edge, std::move(texture),
-                          std::move(orbit_device), replay);
+                          std::move(orbit_device), replay, first_row,
+                          row_count == config.height ? 0 : row_count);
     auto worker_config = config;
     worker_config.write_output = false;
     worker_config.output_path = SessionConfig{}.output_path;
@@ -1075,6 +1075,22 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(
     const std::function<void(int, int)>& on_tile, const std::function<bool()>& should_cancel,
     const CompletedTileCallback& on_completed_tile,
     [[maybe_unused]] std::shared_ptr<StarfieldTexture> texture) {
+    return detail::RenderVulkanRows(config, display, 0, config.height, on_tile, should_cancel,
+                                    on_completed_tile, std::move(texture));
+}
+
+Expected<VulkanRenderStats> detail::RenderVulkanRows(
+    const SessionConfig& config, DisplayBuffer& display, int first_row, int row_count,
+    const std::function<void(int, int)>& on_tile, const std::function<bool()>& should_cancel,
+    const CompletedTileCallback& on_completed_tile,
+    [[maybe_unused]] std::shared_ptr<StarfieldTexture> texture) {
+    if (first_row < 0 || row_count < 1 || row_count > config.height ||
+        first_row > config.height - row_count || display.GetHeight() < row_count ||
+        display.GetWidth() < config.width ||
+        (row_count != config.height &&
+         (config.orbit_cache || config.frame_timing || on_completed_tile)))
+        return Fail(ErrorDomain::kConfiguration, "render Vulkan frame",
+                    "invalid exposure row range");
     const auto start = std::chrono::steady_clock::now();
 
     if (auto compatible = ValidateVulkanRenderConfig(config); !compatible) {
@@ -1109,8 +1125,9 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(
             AcquireRetainedOwner(config, *devices, *device_index, *rung, bool(on_completed_tile));
         if (!owner) return std::unexpected(owner.error());
         bool clean_cancellation = false;
-        auto result = RenderRetained(config, display, **owner, on_tile, should_cancel,
-                                     on_completed_tile, clean_cancellation, std::move(texture));
+        auto result =
+            RenderRetained(config, display, **owner, first_row, row_count, on_tile, should_cancel,
+                           on_completed_tile, clean_cancellation, std::move(texture));
         // RenderRetained has destroyed and joined its fresh session/executor.
         // Failed or unconfirmed work still retires the complete owner.
         if (result) result->device_index = *device_index;
@@ -1346,13 +1363,12 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(
     FillSceneParams(params, config, *scene, use_starfield, sf_w, sf_h);
 
     const int tiles_x = (config.width + edge - 1) / edge;
-    const int tiles_y = (config.height + edge - 1) / edge;
+    const int tiles_y = (row_count + edge - 1) / edge;
     const int tiles_total = tiles_x * tiles_y;
     std::vector<float> tile_pixels(static_cast<std::size_t>(edge) * edge * 4, 0.0f);
     // Transactional host staging: cancellation or a late device error must not
     // leave a partial frame in the caller's display buffer.
-    std::vector<float> frame_pixels(static_cast<std::size_t>(config.width) * config.height * 4,
-                                    0.0f);
+    std::vector<float> frame_pixels(static_cast<std::size_t>(config.width) * row_count * 4, 0.0f);
 
     int tiles_done = 0;
     bool preview_failure_reported = false;
@@ -1410,7 +1426,7 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(
             const int ox = ti * edge;
             const int oy = tj * edge;
             const int tw = std::min(edge, config.width - ox);
-            const int th = std::min(edge, config.height - oy);
+            const int th = std::min(edge, row_count - oy);
             // Keep the residency tile independent from submission shape. Strict
             // profiles limit active rays independently of adaptive feedback.
             for (int bx = 0; bx < tw; bx += dispatch_limits.max_band_width) {
@@ -1429,7 +1445,7 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(
                     const int bh = bands.NextRows(th - by, bw);
                     const bool was_fallback = bands.SafetyFallback();
                     auto dispatched = ExecuteDispatchRegions(
-                        {ox + bx, oy + by, bw, bh}, config.samples_per_pixel, bands,
+                        {ox + bx, first_row + oy + by, bw, bh}, config.samples_per_pixel, bands,
                         kRenderTraceMaximumAttempts + 2,
                         [&](const DispatchRegion& region, const CameraSample& sample,
                             int sample_index,
@@ -1547,7 +1563,8 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(
                                 const auto destination =
                                     frame_pixels.begin() +
                                     static_cast<std::ptrdiff_t>(
-                                        ((region.y + row) * config.width + region.x) * 4);
+                                        ((region.y - first_row + row) * config.width + region.x) *
+                                        4);
                                 std::copy_n(source, static_cast<std::size_t>(region.width) * 4,
                                             destination);
                             }
@@ -1597,7 +1614,7 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(
                     std::format("non-finite sample at channel {}",
                                 std::distance(frame_pixels.begin(), bad)));
     }
-    display.UpdateTile(0, 0, config.width, config.height, frame_pixels.data());
+    display.UpdateTile(0, 0, config.width, row_count, frame_pixels.data());
 
     VulkanRenderStats stats;
     stats.device_name = info.name;

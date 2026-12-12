@@ -595,6 +595,24 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     EXPECT_EQ(cut.at("camera_poses"), 2);
     EXPECT_EQ(cut.at("orbit_cache").at("builds_if_enabled"), 1);
 
+    // An uncached readout shades only its own rows. Each distinct field of
+    // view would instead need an entire map if caching were enabled.
+    std::ofstream(program) << R"({"fps":24,"frames":3,
+        "shutter":{"angle":90,"samples":2,"bands":3,"readoutFrames":-0.75},
+        "tracks":{"fov":[[0,40],[2,65]]}})";
+    const auto scan = plan({"--frames", "1", "2", "--pose-runs"});
+    EXPECT_EQ(scan.at("rolling_shutter_frames"), 1);
+    EXPECT_EQ(scan.at("camera_poses"), 6);
+    EXPECT_EQ(scan.at("shutter_accumulator_bytes"), 1920 * 360 * 24);
+    EXPECT_EQ(scan.at("pose_runs"), nlohmann::json::parse("[[1,6]]"));
+    EXPECT_EQ(scan.at("row_pose_runs"), nlohmann::json::parse("[[1,2]]"));
+    EXPECT_EQ(scan.at("total_samples_per_pixel"), 8);
+    EXPECT_EQ(scan.at("orbit_cache").at("traced_samples_per_pixel_if_enabled"), 24);
+    std::ofstream(program) << R"({"fps":24,"frames":3,
+        "shutter":{"angle":0,"samples":1,"bands":1081,"readoutFrames":1},
+        "tracks":{"fov":[[0,40],[2,65]]}})";
+    EXPECT_FALSE(plan({}).at("success").get<bool>());
+
     std::ofstream(program) << R"({"fps":24,"frames":5,"shutter":{"angle":90,"samples":8},
         "tracks":{"azimuth":[[0,0],[4,40]],"shutterAngle":[[0,0],[2,360],[4,0]],
                   "shutterSamples":[[0,2],[2,4]]}})";

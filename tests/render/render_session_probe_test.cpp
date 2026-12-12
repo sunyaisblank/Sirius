@@ -630,6 +630,54 @@ TEST(RenderSessionProbe, DiskSpotRetardedRadianceMatchesIndependentEventsAndCach
     }
 }
 
+TEST(RenderSessionProbe, RollingShutterVulkanMatchesFullRetainedFrames) {
+#ifdef SIRIUS_HAS_VULKAN_BACKEND
+    using namespace sirius::render;
+    const auto devices = sirius::backend::EnumerateVulkanDevices();
+    ASSERT_TRUE(devices);
+    if (devices->empty()) GTEST_SKIP() << "no Vulkan device";
+    const sirius::test::ScopedEnvironmentVariable precision("SIRIUS_PRECISION", "fp32");
+    const ScopedTemporaryDirectory directory("sirius-vulkan-scan");
+    auto texture = std::make_shared<StarfieldTexture>();
+    int index = 0;
+    const auto render = [&](SessionConfig shot) {
+        shot.write_output = true;
+        shot.output_path = (directory.path() / (std::to_string(++index) + ".exr")).string();
+        RenderSession session(texture);
+        EXPECT_TRUE(session.Configure(shot));
+        EXPECT_EQ(session.Execute(), SessionState::Complete) << session.GetErrorMessage();
+        return session.GetDisplayBuffer().SnapshotFloatData();
+    };
+    SessionConfig scene;
+    scene.backend = RenderBackend::Vulkan;
+    scene.metric_id = sirius::core::MetricId::Minkowski;
+    scene.black_hole_mass = 0;
+    scene.enable_disk = false;
+    scene.width = 9;
+    scene.height = 11;
+    scene.samples_per_pixel = 3;
+    scene.observer_distance = 30;
+    auto moved = scene;
+    moved.camera_roll_degrees = 45;
+    moved.camera_fov = 48;
+    moved.sky.gain = .5;
+    auto expected = render(scene);
+    const auto middle = render(moved);
+    ASSERT_EQ(expected.size(), 9u * 11 * 4);
+    ASSERT_EQ(middle.size(), expected.size());
+    // Three bands span rows [0,4), [4,8), [8,11).
+    auto before = expected;
+    std::copy(middle.begin() + 4 * 9 * 4, middle.begin() + 8 * 9 * 4, expected.begin() + 4 * 9 * 4);
+    ASSERT_NE(before, expected);
+    scene.frame_timing = {1, 24, 0, {scene, moved, scene}};
+    scene.frame_timing->bands = 3;
+    scene.frame_timing->readout_frames = -.8;
+    EXPECT_EQ(render(scene), expected);
+#else
+    GTEST_SKIP() << "no Vulkan backend";
+#endif
+}
+
 TEST(RenderSessionProbe, DiskSpotVulkanRetainsEmissionTimeOnMapHits) {
 #ifdef SIRIUS_HAS_VULKAN_BACKEND
     using namespace sirius::render;
@@ -878,6 +926,14 @@ TEST(RenderSessionProbe, PhysicalPointRollPreservesQuarterTurnAndShutterRadiance
                 motion += std::abs(double(before[i]) - after[i]);
                 EXPECT_EQ(mean[i], static_cast<float>((before[i] + 3. * after[i]) / 4));
             }
+    // All three bands cut through a canonical detector block. Preserve its
+    // full-frame anchor even when the worker stores only two or three rows.
+    config.frame_timing = {1, 24, 0, {config, turned, config}};
+    config.frame_timing->bands = 3;
+    config.frame_timing->readout_frames = .8;
+    auto expected = before;
+    std::copy(after.begin() + 3 * 8 * 4, after.begin() + 6 * 8 * 4, expected.begin() + 3 * 8 * 4);
+    EXPECT_EQ(render(config), expected);
     ASSERT_GT(signal, 0);
     EXPECT_GT(motion / signal, .1);
     EXPECT_LT(error / signal, 1e-4);
@@ -1427,6 +1483,10 @@ TEST(DisplayBuffer, NonFiniteRadianceIsIdentifiedBeforeEncoding) {
     display.UpdateTile(0, 0, 1, 1, invalid);
     const auto bad = display.FirstNonFiniteIndex();
     ASSERT_TRUE(bad.has_value());
+    EXPECT_TRUE(display.AdoptFiniteFrame(1, 1, {1, 2, 3, 1}));
+    EXPECT_FALSE(display.AdoptFiniteFrame(1, 2, {0, 0, 0, 1}));
+    EXPECT_FALSE(display.AdoptFiniteFrame(1, 1, {0, 0, std::numeric_limits<float>::infinity(), 1}));
+    EXPECT_EQ(display.SnapshotFloatData(), (std::vector<float>{1, 2, 3, 1}));
     EXPECT_EQ(*bad, 1u);
 }
 
@@ -1975,6 +2035,19 @@ TEST(RenderSessionProbe, CameraShutterResolvesLinearStillsBeforeDisplayAndCancel
     });
     EXPECT_EQ(cancelled.Execute(), SessionState::Cancelled);
     EXPECT_FALSE(std::filesystem::exists(config.output_path));
+    auto scan = config;
+    scan.frame_timing->bands = 2;
+    scan.frame_timing->readout_frames = .75;
+    RenderSession partial;
+    ASSERT_TRUE(partial.Configure(scan));
+    partial.SetProgressCallback([&](float, int done, int, double) {
+        if (done == 2) {
+            EXPECT_TRUE(partial.Cancel());
+        }
+    });
+    EXPECT_EQ(partial.Execute(), SessionState::Cancelled);
+    EXPECT_TRUE(partial.GetDisplayBuffer().SnapshotFloatData().empty());
+    EXPECT_FALSE(std::filesystem::exists(scan.output_path));
     config.color_mode = SessionConfig::ColorMode::TemperatureMap;
     EXPECT_TRUE(SessionConfigIssue(config).has_value());
     config.color_mode = SessionConfig::ColorMode::TrueColor;

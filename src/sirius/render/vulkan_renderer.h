@@ -175,4 +175,13 @@ struct VulkanRenderStats {
     const CompletedTileCallback& on_completed_tile = {},
     std::shared_ptr<StarfieldTexture> texture = {});
 
+namespace detail {
+// Exposure workers use band-local storage with a full-frame projection.
+// Cached maps always require a complete frame.
+[[nodiscard]] base::Expected<VulkanRenderStats> RenderVulkanRows(
+    const SessionConfig& config, DisplayBuffer& display, int first_row, int row_count,
+    const std::function<void(int, int)>& on_tile, const std::function<bool()>& should_cancel,
+    const CompletedTileCallback& on_completed_tile, std::shared_ptr<StarfieldTexture> texture);
+}  // namespace detail
+
 }  // namespace sirius::render

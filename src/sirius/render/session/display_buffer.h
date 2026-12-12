@@ -37,6 +37,21 @@ class DisplayBuffer {
         update_counter_ = 0;
     }
 
+    // Transfer a privately assembled exposure in one update. Until this
+    // point no intermediate bands are observable through the display.
+    [[nodiscard]] bool AdoptFiniteFrame(int width, int height, std::vector<float>&& rgba) {
+        if (width < 1 || width > 8192 || height < 1 || height > 8192 ||
+            rgba.size() != static_cast<std::size_t>(width) * height * 4 ||
+            !std::ranges::all_of(rgba, [](float value) { return std::isfinite(value); }))
+            return false;
+        std::lock_guard<std::mutex> lock(mutex_);
+        width_ = width;
+        height_ = height;
+        pixel_data_.swap(rgba);
+        ++update_counter_;
+        return true;
+    }
+
     // Copy a tile region into the buffer (called from a render thread).
     void UpdateTile(int tile_x, int tile_y, int tile_width, int tile_height,
                     const float* tile_data) {

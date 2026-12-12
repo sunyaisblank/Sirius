@@ -1018,9 +1018,8 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
     const int edge = UsesPhysicalPointDetector() ? kPointDetectorBlockEdge : 1;
     // Walk block intersections rather than image rows so the bounded cache is
     // sufficient even at high SPP. Anchors always refer to the complete frame.
-    const int first = std::max(tile.y, first_row_);
-    const int end = end_row_ ? std::min(tile.y + tile.height, end_row_) : tile.y + tile.height;
-    if (first >= end) return pixels;
+    const int first = first_row_ + tile.y;
+    const int end = first + tile.height;
     for (int y = (first / edge) * edge; y < end; y += edge) {
         for (int x = (tile.x / edge) * edge; x < tile.x + tile.width; x += edge) {
             if (IsStopping())
@@ -1035,7 +1034,7 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
                      ++px) {
                     const auto& pixel = cache.pixels[(py - y) * cache.width + px - x];
                     const auto index =
-                        (static_cast<std::size_t>(py - tile.y) * tile.width + px - tile.x) * 4;
+                        (static_cast<std::size_t>(py - first) * tile.width + px - tile.x) * 4;
                     pixels[index] = pixel.r;
                     pixels[index + 1] = pixel.g;
                     pixels[index + 2] = pixel.b;

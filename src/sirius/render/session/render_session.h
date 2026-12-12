@@ -511,7 +511,8 @@ class RenderSession {
     // returns linear radiance to the owning renderer's publication boundary.
     RenderSession(backend::TraceStepExecutor& executor, int workers, int tile_edge,
                   std::shared_ptr<StarfieldTexture> texture = {},
-                  std::optional<OrbitCache::Device> device = {}, bool replay_only = false)
+                  std::optional<OrbitCache::Device> device = {}, bool replay_only = false,
+                  int first_row = 0, int row_count = 0)
         : fsm_(kSessionConfig),
           external_step_executor_(&executor),
           device_workers_(workers),
@@ -519,6 +520,8 @@ class RenderSession {
         starfield_ = std::move(texture);
         orbit_device_ = std::move(device);
         replay_only_ = replay_only;
+        first_row_ = first_row;
+        row_count_ = row_count;
         SetupActions();
     }
     ~RenderSession();
@@ -588,8 +591,10 @@ class RenderSession {
     void ScheduleNextTile();
     void RenderExposure();
     bool linear_only_ = false;
-    // Only an uncached CPU exposure child may omit rows.
-    int first_row_ = 0, end_row_ = 0;
+    // An uncached exposure child stores only its band. Camera coordinates
+    // and detector block anchors always refer to the full image.
+    int first_row_ = 0, row_count_ = 0;
+    int RenderHeight() const { return row_count_ ? row_count_ : config_.height; }
     std::atomic<std::shared_ptr<RenderSession>> active_sample_;
     void RenderTile(Tile* tile);
     void PublishCompletedTile(int x, int y, int width, int height, std::span<const float> rgba);

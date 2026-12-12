@@ -1697,6 +1697,7 @@ set_tests_properties(
     RenderSessionProbe.PolarisedRequestsDeclineAndTwoSheetIsRepresented
     RenderSessionProbe.RetardedRingsMatchIndependentDiskTransferAndCachedShutter
     RenderSessionProbe.RollingShutterMatchesIndividualExposuresAcrossUnevenBands
+    RenderSessionProbe.RollingShutterVulkanMatchesFullRetainedFrames
     RenderSessionProbe.SceneEvidenceBindsCanonicalTypedConfiguration
     RenderSessionProbe.SequenceCatalogueSharesImmutableSnapshotsAndRejectsInvalidRequests
     RenderSessionProbe.SharedCpuRowsPublishWholeClippedTilesOnce

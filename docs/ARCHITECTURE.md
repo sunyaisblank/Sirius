@@ -532,9 +532,15 @@ belongs to band `b = floor(y * bands / height)`. The centre offset in
 playback frames is `((b + 0.5) / bands - 0.5) * readoutFrames`. Each phase
 adds its exposure offset before camera retiming and disk clock evaluation.
 Coalescing and linear weight normalisation restart at each band boundary.
-The shared orbit path selects a pose span by row. Separate CPU exposures
-without a cache restrict shading to intersecting detector blocks and
-accumulate only the band's rows. Postprocessing sees the assembled frame.
+The shared orbit path selects a pose span by row. Uncached exposures
+schedule tiles and allocate linear image storage in band coordinates.
+CPU and retained Vulkan workers translate back to full-frame rows before
+anchoring detector blocks. Direct Vulkan dispatch uses the absolute row
+origin and translates readback into the band's local buffer. Projection,
+spatial samples and detector neighbours always use the complete image
+geometry. Only the assembled frame enters postprocessing. The log prefixes
+partial records with their inclusive exposure rows, keeping them separate
+from full-frame qualification records.
 
 Each shutter state includes disk temperature scale and the atmospheric
 height ratio, flaring exponent and reference optical depth. EXR sequence
@@ -558,7 +564,10 @@ default uses interval midpoints with unit weights. Both paths sum the
 weights of consecutive identical poses and divide the resulting linear
 exposure by the total weight across all pose groups. Cache hits count
 distinct pose runs served without a trace. Progress and preview callbacks operate on finished exposure tiles.
-Other shutters use separate linear renders and a full-frame accumulator.
+Other shutters use separate linear renders and reuse one double-precision
+RGB accumulator sized to the tallest band. Each normalised band enters a
+private RGBA32F image. Only a completed finite image transfers into the
+display buffer, so cancellation cannot expose the partially integrated shot.
 
 Each process keeps maps keyed by the reference camera, scene, sample
 count, dimensions and backend. The reference drops arrival time and
