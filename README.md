@@ -253,6 +253,49 @@ For flat-space texture previews without ray bundles, both backends compute
 one observer frame per camera pose. The lens still projects every sample,
 and the constant ray direction gives the exact escape direction.
 
+#### Resuming a sequence or sharing it across workers
+
+Use [render-sequence.py](scripts/render-sequence.py) for PNG or EXR jobs
+on a filesystem that supports hard links. Run the following command
+again after interruption. It checks completed frames and renders gaps.
+Use a dedicated output directory for each job.
+
+```bash
+python3 scripts/render-sequence.py --sequence scripts/scenes/orbit.json \
+  -o renders/flat-job --chunk-size 12 -- -m Minkowski --no-disk -w 640 -h 360 -s 4
+python3 scripts/render-sequence.py --sequence scripts/scenes/orbit.json \
+  -o renders/flat-job --verify-only -- -m Minkowski --no-disk -w 640 -h 360 -s 4
+python3 scripts/assemble-sequence.py 'renders/flat-job/frame-{frame}.png' \
+  --frames 0 96 --fps 24 -o renders/flat-job/preview.png
+```
+
+For two workers on shared storage, add `--worker 0 2` on the first and
+`--worker 1 2` on the second before the `--` separator. Workers take
+alternating chunks. Keep the same chunk size across simultaneous workers.
+After they stop, you can change worker count and chunk size. Omit
+`--worker` when verifying the entire job. Standard output reports the
+number of frames rendered and the number verified from previous runs.
+
+The launcher defaults to CPU and PNG. Put `--backend vulkan`,
+`--format exr`, `--frames FIRST END`, `--settings FILE` and
+`--orbit-map-in FILE` before the separator as needed. Put native scene
+options including `--orbit-cache-mib` after it. A new Sirius process
+starts for each missing range within a chunk. For expensive orbits,
+build a compatible map once as described below and share it across
+workers. Larger chunks amortize startup and map loading. A stop during
+rendering can cost up to one chunk of work per worker.
+
+The launcher uses explicit settings or built-in defaults and ignores
+ambient Sirius overrides except `SIRIUS_THREADS`, `SIRIUS_MEMORY_BUDGET_MB`
+and `SIRIUS_VULKAN_DEVICE`. Budget each worker separately. Keep hardware,
+driver and precision profiles consistent across machines. SHA-256 checks
+bind the job to the executable, sky texture, sequence, explicit settings,
+optional map, Vulkan kernels when selected, and render arguments. They
+cannot establish hardware equivalence. Keep `job.json` and `checksums/`
+with the frames. A conflicting job or damaged frame stops the worker
+without replacing existing output. Preserve the damaged copy elsewhere
+before rerunning to regenerate a missing frame against its checksum.
+
 #### Reusing Kerr-Schild and wormhole orbits
 
 The [two-second Kerr orbit](scripts/scenes/kerr-orbit.json) rotates the

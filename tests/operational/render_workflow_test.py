@@ -51,6 +51,113 @@ class RenderWorkflowTest(unittest.TestCase):
         self.stack.enter_context(contextlib.redirect_stdout(self.output))
         self.stack.enter_context(contextlib.redirect_stderr(self.output))
 
+    def sequence_fixture(self):
+        spec = importlib.util.spec_from_file_location("sequence_job", ROOT / "scripts/render-sequence.py")
+        job = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(job)
+        binary = self.root / "sirius"
+        binary.write_bytes(b"renderer")
+        sky = self.root / "resources/assets/Starfield.png"
+        sky.parent.mkdir(parents=True)
+        sky.write_bytes(b"texture")
+        program = self.root / "scene.json"
+        program.write_text("{}")
+        output = self.root / "render"
+        args = argparse.Namespace(binary=binary, output=output, sequence=program, backend="cpu",
+                                  chunk_size=3, worker=(1, 2), frames=(5, 13), options=["--", "-w", "128"],
+                                  format="exr", settings=None, orbit_map_in=None, verify_only=False)
+        return job, args
+
+    def test_restartable_sequence_workers_verify_and_repartition(self):
+        job, args = self.sequence_fixture()
+        output = args.output
+        calls = []
+
+        def render(command, env):
+            if "--plan-sequence" in command:
+                return {"state": "Planned", "first": 5, "end": 13, "fps": 24}
+            offset = command.index("--frames")
+            first, end = map(int, command[offset + 1:offset + 3])
+            calls.append((first, end))
+            pattern = command[command.index("-o") + 1]
+            for index in range(first, end):
+                Path(pattern.replace("{frame}", f"{index:08}")).write_bytes(bytes([index]))
+            return {"sequence": {"first": first, "end": end, "completed": end - first}}
+
+        with patch.object(job, "invoke", render):
+            self.assertEqual(job.run(args)["rendered"], 3)
+            self.assertEqual(calls, [(8, 11)])
+            args.worker = (0, 1)
+            args.verify_only = True
+            with self.assertRaisesRegex(ValueError, "missing frame 5"):
+                job.run(args)
+            args.verify_only = False
+            args.chunk_size = 8
+            self.assertEqual(job.run(args)["verified"], 3)
+            self.assertEqual(calls[1:], [(5, 8), (11, 13)])
+            # A receipt may survive a crash between the two hard links.
+            image, stamp = job.frame_paths(output, 6, "exr")
+            image.unlink()
+            self.assertEqual(job.run(args)["rendered"], 1)
+            self.assertEqual(calls[-1], (6, 7))
+            args.verify_only = True
+            self.assertEqual(job.run(args)["verified"], 8)
+            args.verify_only = False
+            image.write_bytes(b"damaged")
+            with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                job.run(args)
+            self.assertEqual(image.read_bytes(), b"damaged")
+            image.write_bytes(bytes([6]))
+            stamp.unlink()
+            with self.assertRaisesRegex(ValueError, "unverified output"):
+                job.run(args)
+            (self.root / "resources/assets/Starfield.png").write_bytes(b"other")
+            with self.assertRaisesRegex(ValueError, "conflicting output"):
+                job.run(args)
+            self.assertEqual(len(calls), 4)
+            self.assertFalse(list(output.glob(".sirius-*")))
+
+    def test_sequence_worker_failure_never_promotes_partial_results(self):
+        job, args = self.sequence_fixture()
+        output = args.output
+        args.worker, args.frames, args.format = (0, 1), None, "png"
+
+        def interrupt(command, env):
+            if "--plan-sequence" in command:
+                return {"state": "Planned", "first": 0, "end": 2, "fps": 24}
+            pattern = command[command.index("-o") + 1]
+            Path(pattern.replace("{frame}", "00000000")).write_bytes(b"partial")
+            raise KeyboardInterrupt
+
+        with patch.object(job, "invoke", interrupt), self.assertRaises(KeyboardInterrupt):
+            job.run(args)
+        self.assertFalse(list(output.glob("frame-*")))
+        self.assertFalse(list(output.glob(".sirius-*")))
+        self.assertFalse(list((output / "checksums").iterdir()))
+
+    def test_sequence_worker_rejects_moving_inputs_and_conflicting_publication(self):
+        job, args = self.sequence_fixture()
+
+        def mutate(command, env):
+            if "--plan-sequence" in command:
+                return {"state": "Planned", "first": 5, "end": 13, "fps": 24}
+            args.sequence.write_bytes(b"changed during rendering")
+            return {"sequence": {"first": 8, "end": 11, "completed": 3}}
+
+        with patch.object(job, "invoke", mutate), self.assertRaisesRegex(ValueError, "inputs changed"):
+            job.run(args)
+        self.assertFalse(list(args.output.glob("frame-*")))
+        a, b = self.root / "first", self.root / "second"
+        target = args.output / "published"
+        a.write_bytes(b"first")
+        b.write_bytes(b"first")
+        job.publish(a, target, job.digest(a))
+        job.publish(b, target, job.digest(b))
+        b.write_bytes(b"second")
+        with self.assertRaisesRegex(ValueError, "conflicting output"):
+            job.publish(b, target, job.digest(b))
+        self.assertEqual(target.read_bytes(), b"first")
+
     def test_animation_preserves_compressed_frames_and_fractional_timing(self):
         def chunk(tag, payload):
             return (struct.pack(">I", len(payload)) + tag + payload +
