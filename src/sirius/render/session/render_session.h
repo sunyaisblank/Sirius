@@ -235,7 +235,8 @@ class OrbitCache {
 #endif
     bool CanReplay(const SessionConfig& config, const Device& device);
     static std::uint64_t RequiredBytes(int width, int height, int spp, bool volume = false) {
-        return static_cast<std::uint64_t>(width) * height * spp * sizeof(Sample) * (volume ? 2 : 1);
+        return static_cast<std::uint64_t>(width) * height * spp *
+               (sizeof(Sample) + (volume ? sizeof(Foreground) : 0));
     }
     std::size_t Budget() const { return budget_; }
     std::uint64_t Hits() const { return hits_.load(); }
@@ -265,6 +266,13 @@ class OrbitCache {
             DiskEvent disk;
         };
     };
+    // Depth and emission are binary32 in TraceResult. Keep the original
+    // values, including depth, for lossless import and export of v1 maps.
+    struct Foreground {
+        float depth{};
+        std::array<float, 3> rgb{};
+    };
+    static_assert(sizeof(Foreground) == 16);
     struct Volume {
         float height, power, tau;
         int samples;
@@ -281,20 +289,31 @@ class OrbitCache {
         float temperature;
         std::optional<Volume> volume;
         std::size_t PlaneSize() const { return static_cast<std::size_t>(width) * height * spp; }
-        std::size_t RecordCount() const { return PlaneSize() * (volume ? 2 : 1); }
+        std::uint64_t ResidentBytes() const {
+            return RequiredBytes(width, height, spp, volume.has_value());
+        }
+        std::size_t WireCount() const { return PlaneSize() * (volume ? 2 : 1); }
         std::optional<Device> device;
         bool operator==(const Key&) const = default;
+    };
+    struct Storage {
+        std::unique_ptr<Sample[]> samples;
+        std::unique_ptr<Foreground[]> foreground;
+        static Storage Allocate(const Key& key) {
+            return {std::make_unique<Sample[]>(key.PlaneSize()),
+                    key.volume ? std::make_unique<Foreground[]>(key.PlaneSize()) : nullptr};
+        }
     };
     using Record = std::array<std::uint8_t, 40>;
     using RecordBatch = std::array<Record, 1024>;
     static_assert(sizeof(RecordBatch) == 40 * 1024);
-    static bool TransferRecord(Sample&, Record&, bool reading, const Key& key, std::size_t index);
+    static bool TransferRecord(Storage&, Record&, bool reading, const Key& key, std::size_t index);
     static Key MakeKey(const SessionConfig& config, std::optional<Device> device = {});
     static std::string MapHeader(const Key& key);
     const std::size_t budget_;
     std::atomic_flag busy_{};
     std::atomic<std::uint64_t> hits_{0}, builds_{0};
-    OrbitMapSet<Key, std::unique_ptr<Sample[]>> maps_{budget_};
+    OrbitMapSet<Key, Storage> maps_{budget_};
     bool imported_ = false;
     bool pending_ = false;
     bool exportable_ = false;
@@ -619,6 +638,7 @@ class RenderSession {
     std::optional<OrbitCache::Key> orbit_key_;
     OrbitCache* orbit_ = nullptr;
     std::span<OrbitCache::Sample> orbit_samples_;
+    std::span<OrbitCache::Foreground> orbit_foreground_;
     bool reuse_orbit_ = false;
     bool replay_only_ = false;
     std::vector<double> spot_frequencies_;

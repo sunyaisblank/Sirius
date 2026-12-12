@@ -696,13 +696,13 @@ std::pair<std::string, std::uint64_t> OrbitCache::FileIdentity(
     const SessionConfig& config, const std::optional<Device>& device) {
     const auto key = MakeKey(config, device);
     const auto header = MapHeader(key);
-    const auto count = key.RecordCount();
+    const auto count = key.WireCount();
     return {base::Sha256Hex(header).value(), header.size() + count * sizeof(Record) + 32};
 }
 
 // Transfer only active fields, with deterministic zero padding. In particular,
 // never write the inactive tail of the sample union or a compiler's struct layout.
-bool OrbitCache::TransferRecord(Sample& sample, Record& record, bool reading, const Key& key,
+bool OrbitCache::TransferRecord(Storage& storage, Record& record, bool reading, const Key& key,
                                 std::size_t index) {
     static_assert(sizeof(double) == 8 && sizeof(float) == 4 &&
                   std::numeric_limits<double>::is_iec559 && std::numeric_limits<float>::is_iec559);
@@ -722,14 +722,27 @@ bool OrbitCache::TransferRecord(Sample& sample, Record& record, bool reading, co
         if (reading) value = std::bit_cast<T>(bits);
         return std::isfinite(value);
     };
+    // Verification uses scratch records without allocating a resident map.
+    const bool layer = key.volume && index >= key.PlaneSize();
+    Sample scratch;
+    auto& sample = !layer && storage.samples ? storage.samples[index] : scratch;
+    if (layer && !reading) {
+        const auto& fg = storage.foreground[index - key.PlaneSize()];
+        sample.scale = fg.depth;
+        sample.rgb = fg.rgb;
+    }
     if (!field(sample.scale)) return false;
-    if (key.volume && index >= key.PlaneSize()) {
+    if (layer) {
         // The second plane stores optical depth and premultiplied
         // foreground emission. Never interpret it as sky geometry.
         if (sample.scale < 0 || sample.scale > TracerConfig{}.volumetric_tau_max) return false;
         if (reading) std::construct_at(&sample.rgb);
         for (auto& channel : sample.rgb)
             if (!field(channel)) return false;
+        const float depth = static_cast<float>(sample.scale);
+        if (depth != sample.scale) return false;
+        if (reading && storage.foreground)
+            storage.foreground[index - key.PlaneSize()] = {depth, sample.rgb};
     } else if (sample.scale == Sample::kDisk && key.evolving) {
         if (reading) std::construct_at(&sample.disk);
         auto& d = sample.disk;
@@ -787,7 +800,7 @@ std::optional<std::string> OrbitCache::Load(const SessionConfig& config, const s
     }
     const auto key = MakeKey(config, std::move(device));
     const auto header = MapHeader(key);
-    const auto count = key.RecordCount();
+    const auto count = key.WireCount();
     std::error_code ec;
     const auto size = std::filesystem::file_size(path, ec);
     if (ec || size != header.size() + count * sizeof(Record) + 32)
@@ -798,13 +811,13 @@ std::optional<std::string> OrbitCache::Load(const SessionConfig& config, const s
         return "incompatible orbit map header";
     base::detail::Sha256Accumulator hash;
     hash.Update({reinterpret_cast<const std::uint8_t*>(header.data()), header.size()});
-    std::unique_ptr<Sample[]> loaded;
+    Storage loaded;
     if (!verify_only) {
         maps_.Clear();
         exportable_ = false;
         imported_ = false;
         try {
-            loaded = std::make_unique<Sample[]>(count);
+            loaded = Storage::Allocate(key);
         } catch (const std::bad_alloc&) {
             return "insufficient host memory for orbit map";
         }
@@ -818,8 +831,7 @@ std::optional<std::string> OrbitCache::Load(const SessionConfig& config, const s
         if (!in.read(reinterpret_cast<char*>(&batch), static_cast<std::streamsize>(bytes)))
             return "invalid orbit map sample";
         for (std::size_t j = 0; j < n; ++j) {
-            Sample scratch;
-            if (!TransferRecord(verify_only ? scratch : loaded[i + j], batch[j], true, key, i + j))
+            if (!TransferRecord(loaded, batch[j], true, key, i + j))
                 return "invalid orbit map sample";
         }
         hash.Update({reinterpret_cast<const std::uint8_t*>(&batch), bytes});
@@ -830,7 +842,7 @@ std::optional<std::string> OrbitCache::Load(const SessionConfig& config, const s
         digest != hash.Finalize() || in.peek() != std::char_traits<char>::eof() || in.bad())
         return "invalid orbit map checksum or trailing data";
     if (!verify_only) {
-        maps_.Select(key, count * sizeof(Sample));
+        maps_.Select(key, key.ResidentBytes());
         maps_.Current() = std::move(loaded);
         imported_ = true;
         exportable_ = true;
@@ -843,7 +855,8 @@ std::optional<std::string> OrbitCache::Save(const std::string& path) {
     OrbitLease lease{busy_};
     if (!exportable_ || maps_.Empty()) return "saving requires a complete orbit map";
     const auto& key = maps_.CurrentKey();
-    const auto samples = std::span(maps_.Current().get(), key.RecordCount());
+    auto& storage = maps_.Current();
+    const auto count = key.WireCount();
     if (key.device && !key.device->unique_identity)
         return "saving requires an unambiguous Vulkan device and driver";
     const auto temporary = path + ".partial";
@@ -855,12 +868,12 @@ std::optional<std::string> OrbitCache::Save(const std::string& path) {
     out.write(header.data(), header.size());
     hash.Update({reinterpret_cast<const std::uint8_t*>(header.data()), header.size()});
     RecordBatch batch;
-    for (std::size_t i = 0; i < samples.size();) {
-        const auto n = std::min(batch.size(), samples.size() - i);
+    for (std::size_t i = 0; i < count;) {
+        const auto n = std::min(batch.size(), count - i);
         const auto bytes = n * sizeof(Record);
         for (std::size_t j = 0; j < n; ++j) {
             batch[j] = {};  // Clear unused wire fields on each reuse.
-            if (!TransferRecord(samples[i + j], batch[j], false, key, i + j))
+            if (!TransferRecord(storage, batch[j], false, key, i + j))
                 return "invalid orbit map sample";
         }
         hash.Update({reinterpret_cast<const std::uint8_t*>(&batch), bytes});
@@ -970,12 +983,12 @@ base::Expected<void> RenderSession::PrepareOrbit() {
     if ((replay_only_ || cache.imported_) && !cache.maps_.Contains(*orbit_key_))
         return base::Fail(base::ErrorDomain::kConfiguration, "prepare orbit cache",
                           "orbit map no longer matches the requested scene or backend");
-    const auto count = orbit_key_->RecordCount();
-    reuse_orbit_ = cache.maps_.Select(*orbit_key_, count * sizeof(OrbitCache::Sample));
+    reuse_orbit_ = cache.maps_.Select(*orbit_key_, orbit_key_->ResidentBytes());
     cache.pending_ = !reuse_orbit_;
     auto& storage = cache.maps_.Current();
-    if (!reuse_orbit_) storage = std::make_unique<OrbitCache::Sample[]>(count);
-    orbit_samples_ = {storage.get(), count};
+    if (!reuse_orbit_) storage = OrbitCache::Storage::Allocate(*orbit_key_);
+    orbit_samples_ = {storage.samples.get(), orbit_key_->PlaneSize()};
+    if (storage.foreground) orbit_foreground_ = {storage.foreground.get(), orbit_samples_.size()};
     std::clog << "[Session] Orbit cache " << (reuse_orbit_ ? "hit" : "build") << " at azimuth "
               << config_.observer_azimuth << " rad" << std::endl;
     return {};
@@ -1747,6 +1760,7 @@ void RenderSession::OnSessionEnd(SessionState state) {
             orbit_->maps_.DiscardCurrent();
         }
         orbit_samples_ = {};
+        orbit_foreground_ = {};
         orbit_->pending_ = false;
         orbit_->busy_.clear();
         orbit_ = nullptr;

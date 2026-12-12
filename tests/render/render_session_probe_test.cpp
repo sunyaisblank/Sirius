@@ -2652,7 +2652,8 @@ TEST(RenderSessionProbe, OrbitCacheVolumePreservesForegroundAndRejectsChangedAtm
         return data;
     };
     const auto budget = OrbitCache::RequiredBytes(8, 6, 2, true);
-    ASSERT_EQ(budget, 8u * 6 * 2 * 80);
+    ASSERT_EQ(budget, 8u * 6 * 2 * 56);
+    EXPECT_EQ(OrbitCache::RequiredBytes(3840, 2160, 4, true), 1857945600u);
     config.orbit_cache = std::make_shared<OrbitCache>(budget - 1);
     EXPECT_TRUE(SessionConfigIssue(config));
     config.orbit_cache = std::make_shared<OrbitCache>(budget);
@@ -2683,6 +2684,33 @@ TEST(RenderSessionProbe, OrbitCacheVolumePreservesForegroundAndRejectsChangedAtm
     ASSERT_FALSE(config.orbit_cache->Load(config, file, true));
     ASSERT_FALSE(config.orbit_cache->Load(config, file));
     EXPECT_EQ(render(config), replay);
+    // A v1 file still has two padded 40-byte records per spatial sample.
+    // Re-exporting the resident 56-byte representation must reproduce every bit.
+    const auto copy = file + ".copy";
+    ASSERT_FALSE(config.orbit_cache->Save(copy));
+    const auto contents = [](const std::string& path) {
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    const auto original = contents(file);
+    ASSERT_EQ(original.size(), original.find('\n') + 1 + 8u * 6 * 2 * 80 + 32);
+    EXPECT_EQ(original, contents(copy));
+    // The LRU charges resident bytes even when a thin map and an
+    // atmosphere share one cache. One byte less must evict the first.
+    const auto combined = budget + OrbitCache::RequiredBytes(8, 6, 2);
+    for (auto limit : {combined, combined - 1}) {
+        auto atmosphere = config;
+        atmosphere.orbit_cache = std::make_shared<OrbitCache>(limit);
+        auto thin = atmosphere;
+        thin.enable_volumetric_disk = false;
+        thin.volumetric_samples = SessionConfig{}.volumetric_samples;
+        thin.volumetric_tau_midplane = SessionConfig{}.volumetric_tau_midplane;
+        EXPECT_EQ(render(atmosphere), replay);
+        EXPECT_NE(render(thin), replay);
+        EXPECT_EQ(render(atmosphere), replay);
+        EXPECT_EQ(atmosphere.orbit_cache->Builds(), limit == combined ? 2u : 3u);
+        EXPECT_EQ(atmosphere.orbit_cache->Hits(), limit == combined ? 1u : 0u);
+    }
     for (int change = 0; change < 4; ++change) {
         auto other = config;
         if (change == 0) other.volumetric_samples++;

@@ -215,9 +215,8 @@ bool RenderSession::ResolveOrbitSample(const OrbitCache::Sample& sample, const O
     const auto& sky = opposite ? pose.opposite_sky : pose.sky;
     SampleStarfield(sky, *direction, pixel.r, pixel.g, pixel.b);
     if (orbit_key_->volume) {
-        const auto& layer =
-            orbit_samples_[orbit_key_->PlaneSize() + (&sample - orbit_samples_.data())];
-        const float transmission = std::exp(-static_cast<float>(layer.scale));
+        const auto& layer = orbit_foreground_[&sample - orbit_samples_.data()];
+        const float transmission = std::exp(-layer.depth);
         pixel.r = pixel.r * transmission + layer.rgb[0];
         pixel.g = pixel.g * transmission + layer.rgb[1];
         pixel.b = pixel.b * transmission + layer.rgb[2];
@@ -822,9 +821,8 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                                         return fail_sample("invalid orbit sky frame");
                                     if (orbit_key_->volume && trace_result.volumetric_hit) {
                                         auto& layer =
-                                            orbit_samples_[orbit_key_->PlaneSize() +
-                                                           (slot - orbit_samples_.data())];
-                                        layer.scale = trace_result.optical_depth;
+                                            orbit_foreground_[slot - orbit_samples_.data()];
+                                        layer.depth = trace_result.optical_depth;
                                         for (int i = 0; i < 3; ++i)
                                             layer.rgb[i] = trace_result.volumetric_emission[i];
                                     }

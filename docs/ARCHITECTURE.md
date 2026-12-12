@@ -503,9 +503,13 @@ Saving requires a successful selection, so it cannot accidentally export
 an older survivor of a failed build. Import replaces the cache with one
 locked map. Verification alone leaves the resident set unchanged.
 
-A stationary CPU volume adds a second 40-byte record plane for optical
-depth and foreground radiance. This lets the sky rotate or change gain
-behind the absorbing material. Height, flare power, midplane optical depth
+A stationary CPU volume adds 16 resident bytes per spatial sample for
+optical depth and foreground radiance. Both remain in the tracer's binary32
+precision. Version 1 files retain a second 40-byte record plane, widening
+depth to binary64 on export. Import checks that the depth round-trips
+exactly. The loader and writer convert one bounded batch at a time.
+Keeping the foreground separate lets the sky rotate or change gain behind
+the absorbing material. Height, flare power, midplane optical depth
 and integration sample count enter the map identity. Turbulence breaks
 axial symmetry and disables map reuse.
 

@@ -583,9 +583,11 @@ to the render buffers and any shutter accumulator. The render declines
 before starting if the budget is insufficient. CLI JSON reports builds and
 hits. EXR records the reference meridian and the requested observer pose.
 Use TrueColor with a sky texture. CPU Kerr and Schwarzschild shots can
-also cache stationary volumetric disks at 80 bytes per spatial sample
-(633 MiB at 1920 × 1080 and 4 spp). Point catalogues, bundles, turbulence
-and Vulkan volume transfer require independent rays. The cache is off by default.
+also cache stationary volumetric disks at 56 bytes per spatial sample
+(443 MiB at 1920 × 1080 or 1,772 MiB at 3840 × 2160 with 4 spp).
+Saved volume maps retain the original 80-byte format. Point catalogues,
+bundles, turbulence and Vulkan volume transfer require independent rays.
+The cache is off by default.
 Independent integrations at other angles can differ numerically,
 particularly near critical rays.
 
@@ -600,11 +602,17 @@ mkdir -p renders/atmosphere
 sirius render --cpu -m Kerr -a 0.84 --disk-temperature 4900 \
   --bloom 0.15 --exposure 0.7 --volumetric --h-over-r 0.12 --tau 3 \
   --vol-samples 32 -w 640 -h 360 -s 4 --tile-size 16 \
-  --sequence scripts/scenes/kerr-atmosphere.json --orbit-cache-mib 72 \
+  --sequence scripts/scenes/kerr-atmosphere.json --orbit-cache-mib 50 \
   -o 'renders/atmosphere/cloud-{frame}.png'
 python3 scripts/assemble-sequence.py 'renders/atmosphere/cloud-{frame}.png' \
   --frames 0 96 --fps 24 -o renders/atmosphere/preview.png
 ```
+
+For a 1080p motion preview, use `-w 1920 -h 1080 -s 1 --orbit-cache-mib 111`
+and a fresh output directory. This keeps all four shutter samples. For
+a more finely sampled image, raise the spatial count to `-s 4` and the map
+budget to `--orbit-cache-mib 443`. A different spatial count requires a new
+map. Use `--plan-sequence` to check the budget before rendering.
 
 #### Sharing an orbit map across runs
 
