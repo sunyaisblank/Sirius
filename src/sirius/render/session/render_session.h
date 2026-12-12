@@ -370,6 +370,8 @@ struct SessionConfig : SessionCamera {
     std::optional<FrameTiming> frame_timing;
     std::shared_ptr<OrbitCache> orbit_cache;
     std::vector<core::OrbitingSpot> disk_spots;
+    std::optional<core::DiskEmission> disk_emission;
+    bool HasDiskClock() const { return disk_emission.has_value() || !disk_spots.empty(); }
     bool cache_disk_events = false;
 
     // Spacetime identity and parameters; the id comes from the core registry.
@@ -668,8 +670,9 @@ class RenderSession {
         float temperature = -1, redshift = 0, scale = 0;
         PixelResult rgb;
     };
-    std::optional<PixelResult> ShadeSpot(const OrbitCache::DiskEvent& event, const OrbitPose& pose,
-                                         SpotColour* previous = nullptr) const;
+    std::optional<PixelResult> ShadeDiskEvent(const OrbitCache::DiskEvent& event,
+                                              const OrbitPose& pose,
+                                              SpotColour* previous = nullptr) const;
     [[nodiscard]] bool ResolveOrbitSample(const OrbitCache::Sample& sample, const OrbitPose& pose,
                                           PixelResult& pixel, SpotColour* previous = nullptr) const;
     PixelBlock pixel_block_;

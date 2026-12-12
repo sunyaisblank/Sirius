@@ -118,14 +118,17 @@ RenderSession::PixelResult RenderSession::ShadeDiskHit(const TraceResult& result
     return px;
 }
 
-std::optional<RenderSession::PixelResult> RenderSession::ShadeSpot(
+std::optional<RenderSession::PixelResult> RenderSession::ShadeDiskEvent(
     const OrbitCache::DiskEvent& event, const OrbitPose& pose, SpotColour* previous) const {
     const double mass = config_.black_hole_mass;
     const double phi = event.azimuth + pose.azimuth;
     const double factor =
         core::DiskTemperatureFactor(config_.disk_spots, spot_frequencies_, config_.black_hole_spin,
                                     pose.time, event.time / mass, event.radius / mass, phi);
-    const double emitted = event.temperature * factor;
+    double emitted = event.temperature * factor;
+    if (config_.disk_emission)
+        emitted *= config_.disk_emission->TemperatureFactor(pose.time + event.time / mass,
+                                                            event.radius / mass);
     if (!std::isfinite(emitted) || emitted < 0 || emitted > std::numeric_limits<float>::max())
         return std::nullopt;
     const float temperature = static_cast<float>(emitted);
@@ -186,7 +189,7 @@ bool RenderSession::StoreOrbitSky(OrbitCache::Sample& sample, const TraceResult&
 bool RenderSession::ResolveOrbitSample(const OrbitCache::Sample& sample, const OrbitPose& pose,
                                        PixelResult& pixel, SpotColour* previous) const {
     if (sample.scale == OrbitCache::Sample::kDisk) {
-        const auto spot = ShadeSpot(sample.disk, pose, previous);
+        const auto spot = ShadeDiskEvent(sample.disk, pose, previous);
         if (!spot) return false;
         pixel = *spot;
         return true;
@@ -596,7 +599,7 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                         slot = &orbit_samples_[pixel * config_.samples_per_pixel + current_sample];
                     }
                     const bool timed_disk =
-                        !config_.disk_spots.empty() || (slot && config_.cache_disk_events);
+                        config_.HasDiskClock() || (slot && config_.cache_disk_events);
                     const auto projection = camera_->ProjectFilmForObserver(
                         static_cast<double>(px_coord) + sample.image_u,
                         static_cast<double>(py_coord) + sample.image_v, sample.pupil_u,
@@ -798,7 +801,7 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                                 const OrbitCache::DiskEvent event{x(0), std::atan2(x(2), x(1)),
                                                                   hit.r, hit.temperature,
                                                                   hit.redshift};
-                                const auto value = ShadeSpot(
+                                const auto value = ShadeDiskEvent(
                                     event, orbit_ ? orbit_poses_.front()
                                                   : OrbitPose{.azimuth = 0,
                                                               .time = config_.observer_time_m,

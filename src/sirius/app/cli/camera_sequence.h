@@ -21,6 +21,8 @@ class CameraSequence {
     bool AnimatesAtmosphere() const { return atmosphere_; }
     int Frames() const { return frames_; }
     const std::vector<core::OrbitingSpot>& DiskSpots() const { return spots_; }
+    const std::optional<core::DiskEmission>& DiskEmission() const { return emission_; }
+    bool HasDiskClock() const { return emission_.has_value() || !spots_.empty(); }
     double SceneFrame(int frame, int sample = -1) const;
     double ObserverTime(int frame, int sample = -1) const;
     double Fps() const { return fps_; }
@@ -78,6 +80,10 @@ class CameraSequence {
     const Shot& FindShot(double frame) const;
     std::vector<Shot> shots_;
     std::vector<core::OrbitingSpot> spots_;
+    std::optional<core::DiskEmission> emission_;
+    double DiskTimeStep() const {
+        return emission_ ? emission_->time_per_frame_m : spots_.front().time_per_frame_m;
+    }
     bool temperature_ = false, atmosphere_ = false;
     int frames_ = 0;
     double fps_ = 0;

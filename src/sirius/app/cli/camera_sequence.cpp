@@ -65,6 +65,51 @@ int Index(const Json& value) {
     return value.get<int>();
 }
 
+std::vector<core::EmissionCurve::Key> ParseEmissionKeys(const Json& keys,
+                                                        const std::string& field) {
+    using Curve = core::EmissionCurve;
+    if (!keys.is_array() || keys.empty())
+        throw std::invalid_argument(field + " requires emission-time keys");
+    std::vector<Curve::Key> result;
+    for (const auto& key : keys) {
+        if (!key.is_array() || (key.size() != 2 && key.size() != 3) || !key[0].is_number() ||
+            !key[1].is_number())
+            throw std::invalid_argument(field + " expects [timeM, value, optional curve]");
+        Curve::Key parsed{key[0].get<double>(), key[1].get<double>()};
+        if (key.size() == 3) {
+            if (key[2] == "smooth")
+                parsed.outgoing = Curve::Curve::Smooth;
+            else if (key[2] == "hold")
+                parsed.outgoing = Curve::Curve::Hold;
+            else if (key[2] != "linear")
+                throw std::invalid_argument(field + " expects linear, smooth or hold");
+        }
+        result.push_back(parsed);
+    }
+    return result;
+}
+
+core::DiskEmission ParseDiskEmission(const Json& value) {
+    if (!value.is_object() || value.size() != 2 || !value.contains("timePerFrameM") ||
+        !value.at("timePerFrameM").is_number() || !value.contains("rings") ||
+        !value.at("rings").is_array())
+        throw std::invalid_argument("diskEmission requires timePerFrameM and rings");
+    core::DiskEmission emission{value.at("timePerFrameM").get<double>(), {}};
+    for (const auto& ring : value.at("rings")) {
+        if (!ring.is_object() || ring.size() != 2 || !ring.contains("radiusM") ||
+            !ring.at("radiusM").is_number() || !ring.contains("temperatureRatioM"))
+            throw std::invalid_argument("diskEmission ring requires radiusM and temperatureRatioM");
+        emission.rings.push_back(
+            {ring.at("radiusM").get<double>(),
+             ParseEmissionKeys(ring.at("temperatureRatioM"), "diskEmission.temperatureRatioM")});
+    }
+    if (!emission.Valid())
+        throw std::invalid_argument(
+            "diskEmission requires a positive clock, increasing radii in (0,20], increasing times "
+            "and nonnegative ratios");
+    return emission;
+}
+
 core::OrbitingSpot ParseSpot(const Json& value) {
     using Spot = core::OrbitingSpot;
     if (!value.is_object() || value.size() != 6u + value.contains("rotation") +
@@ -91,31 +136,8 @@ core::OrbitingSpot ParseSpot(const Json& value) {
         else if (rotation != "rigid")
             throw std::invalid_argument("diskSpot.rotation must be rigid or keplerian");
     }
-    if (value.contains("envelopeM")) {
-        const auto& keys = value.at("envelopeM");
-        if (!keys.is_array() || keys.empty())
-            throw std::invalid_argument("diskSpot.envelopeM requires emission-time keys");
-        for (const auto& key : keys) {
-            if (!key.is_array() || (key.size() != 2 && key.size() != 3) || !key[0].is_number() ||
-                !key[1].is_number())
-                throw std::invalid_argument("expected [timeM, strength, optional curve]");
-            Spot::Key parsed{key[0].get<double>(), key[1].get<double>()};
-            if (key.size() == 3) {
-                if (key[2] == "smooth")
-                    parsed.outgoing = Spot::Curve::Smooth;
-                else if (key[2] == "hold")
-                    parsed.outgoing = Spot::Curve::Hold;
-                else if (key[2] != "linear")
-                    throw std::invalid_argument(
-                        "expected linear, smooth or hold in diskSpot.envelopeM");
-            }
-            if (!(parsed.strength >= 0 && parsed.strength <= 1) ||
-                (!spot.envelope.empty() && parsed.time_m <= spot.envelope.back().time_m))
-                throw std::invalid_argument(
-                    "diskSpot.envelopeM requires increasing times and strengths in [0,1]");
-            spot.envelope.push_back(parsed);
-        }
-    }
+    if (value.contains("envelopeM"))
+        spot.envelope = ParseEmissionKeys(value.at("envelopeM"), "diskSpot.envelopeM");
     if (!spot.ValidShape()) throw std::invalid_argument("invalid diskSpot");
     return spot;
 }
@@ -174,11 +196,13 @@ std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& in
         if (root.contains("diskSpot") && root.contains("diskSpots"))
             return std::unexpected("choose diskSpot or diskSpots");
         const auto fields = (timeline ? 2u : 3u) + root.contains("shutter") +
-                            root.contains("diskSpot") + root.contains("diskSpots");
+                            root.contains("diskSpot") + root.contains("diskSpots") +
+                            root.contains("diskEmission");
         if (root.size() != fields ||
             (!timeline && (!root.contains("frames") || !root.contains("tracks"))))
             return std::unexpected(
-                "expected fps, optional shutter and diskSpot or diskSpots, and either shots or "
+                "expected fps, optional shutter, diskEmission and diskSpot or diskSpots, and "
+                "either shots or "
                 "frames and tracks");
 
         CameraSequence sequence;
@@ -199,6 +223,12 @@ std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& in
                                            "]: " + error.what());
                 }
             }
+        }
+        if (root.contains("diskEmission")) {
+            sequence.emission_ = ParseDiskEmission(root.at("diskEmission"));
+            if (!sequence.spots_.empty() &&
+                sequence.DiskTimeStep() != sequence.spots_.front().time_per_frame_m)
+                return std::unexpected("diskEmission and spots must share timePerFrameM");
         }
         sequence.fps_ = root.at("fps").get<double>();
         const auto shutter =
@@ -234,9 +264,9 @@ std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& in
                     "shot duration must be positive and timeline at most 100000000 frames");
             sequence.ParseTracks(shot, entry.at("tracks"));
             sequence.frames_ += shot.info.frames;
-            if (!shot.disk_frame && !shot.scene_frame && !sequence.spots_.empty() &&
-                !std::isfinite(sequence.frames_ * sequence.spots_.front().time_per_frame_m))
-                throw std::invalid_argument("diskSpot time exceeds the represented range");
+            if (!shot.disk_frame && !shot.scene_frame && sequence.HasDiskClock() &&
+                !std::isfinite(sequence.frames_ * sequence.DiskTimeStep()))
+                throw std::invalid_argument("disk time exceeds the represented range");
             sequence.shots_.push_back(std::move(shot));
         };
         if (timeline) {
@@ -323,8 +353,8 @@ void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) {
                     if (!core::ValidSceneFrame(value))
                         throw std::invalid_argument(
                             "sceneFrame keys and controls must be in [0,99999999]");
-                    if (!tracks.contains("diskFrame") && !spots_.empty() &&
-                        !std::isfinite((shot.info.first + value) * spots_.front().time_per_frame_m))
+                    if (!tracks.contains("diskFrame") && HasDiskClock() &&
+                        !std::isfinite((shot.info.first + value) * DiskTimeStep()))
                         throw std::invalid_argument(
                             "sceneFrame exceeds the represented disk time range");
                 }
@@ -343,10 +373,11 @@ void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) {
         } else if (spatial) {
             shot.spatial_samples = std::move(track);
         } else if (name == "diskFrame") {
-            if (spots_.empty())
-                throw std::invalid_argument("diskFrame requires diskSpot or diskSpots");
+            if (!HasDiskClock())
+                throw std::invalid_argument(
+                    "diskFrame requires diskEmission, diskSpot or diskSpots");
             // All supported curves stay within the convex hull of their keys and controls.
-            const double step = spots_.front().time_per_frame_m;
+            const double step = DiskTimeStep();
             for (const auto& key : track.keys)
                 for (double value : {key.value, key.control1, key.control2})
                     if (!std::isfinite(value * step))
@@ -373,7 +404,7 @@ double CameraSequence::SceneFrame(int frame, int sample) const {
 }
 
 double CameraSequence::ObserverTime(int frame, int sample) const {
-    if (spots_.empty()) return 0;
+    if (!HasDiskClock()) return 0;
     const auto& shot = FindShot(frame);
     const double offset = sample < 0 ? 0 : shot.ShutterAt(frame - shot.info.first).Offset(sample);
     const double scene = shot.SceneFrame((frame - shot.info.first) + offset);
@@ -381,7 +412,7 @@ double CameraSequence::ObserverTime(int frame, int sample) const {
     const double source = shot.disk_frame    ? shot.disk_frame->Evaluate(scene)
                           : shot.scene_frame ? shot.info.first + scene
                                              : frame + offset;
-    return source * spots_.front().time_per_frame_m;
+    return source * DiskTimeStep();
 }
 
 double CameraSequence::Shutter::Offset(int sample) const {

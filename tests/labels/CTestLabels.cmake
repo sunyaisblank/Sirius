@@ -158,6 +158,7 @@ set_tests_properties(
     CameraSequence.IndependentSkyTracksKeepTurnsAndResetAtCuts
     CameraSequence.DirectVulkanAcceptsFilmAndSkyTracksWithinSceneLimits
     CameraSequence.SkyOrientationPullsBackFixedCartesianAxesInReverseOrder
+    CameraSequence.EmissionRingsShareRetimedShutterClockAndInterpolateAfterTimeSampling
     CameraSequence.DiskSpotClockSpansCutsAndShutterSubframes
     CameraSequence.SceneClockRetimesEveryPhaseButLeavesSamplingOnPlaybackTime
     CameraSequence.RetimeDiskIndependentlyAtEachShutterSample
@@ -1693,6 +1694,7 @@ set_tests_properties(
     RenderSessionProbe.PhysicalPointRollPreservesQuarterTurnAndShutterRadiance
     RenderSessionProbe.PointStarfieldRejectsValuesItsGeneratorWouldClamp
     RenderSessionProbe.PolarisedRequestsDeclineAndTwoSheetIsRepresented
+    RenderSessionProbe.RetardedRingsMatchIndependentDiskTransferAndCachedShutter
     RenderSessionProbe.SceneEvidenceBindsCanonicalTypedConfiguration
     RenderSessionProbe.SequenceCatalogueSharesImmutableSnapshotsAndRejectsInvalidRequests
     RenderSessionProbe.SharedCpuRowsPublishWholeClippedTilesOnce

@@ -106,10 +106,31 @@ std::string SessionSceneEvidenceJson(const SessionConfig& config, std::size_t po
              << ",\"focal_length\":" << static_cast<double>(config.camera_focal_length)
              << ",\"aperture\":" << static_cast<double>(config.camera_aperture)
              << ",\"focus_distance\":" << static_cast<double>(config.camera_focus_distance) << '}';
-    if (config.camera_roll_degrees != 0 || !config.disk_spots.empty() || config.sky.Active() ||
+    if (config.camera_roll_degrees != 0 || config.HasDiskClock() || config.sky.Active() ||
         config.opposite_sky.Active()) {
         auto scene = nlohmann::json::parse(evidence.str());
         RecordCameraControls(scene, config);
+        const auto keys = [](const std::vector<core::EmissionCurve::Key>& envelope) {
+            auto values = nlohmann::json::array();
+            for (const auto& key : envelope) {
+                using Curve = core::EmissionCurve::Curve;
+                const auto curve = key.outgoing == Curve::Smooth ? "smooth"
+                                   : key.outgoing == Curve::Hold ? "hold"
+                                                                 : "linear";
+                values.push_back({key.time_m, key.strength, curve});
+            }
+            return values;
+        };
+        if (config.disk_emission) {
+            auto& emission = scene["disk_emission"];
+            emission["model"] = "retarded_radial_temperature_ratio_v1";
+            emission["observer_time_m"] = config.observer_time_m;
+            emission["time_per_frame_m"] = config.disk_emission->time_per_frame_m;
+            for (const auto& ring : config.disk_emission->rings)
+                emission["rings"].push_back(
+                    {{"radius_m", ring.radius_m},
+                     {"temperature_ratio_m", keys(ring.temperature_ratio)}});
+        }
         if (config.disk_spots.empty()) return scene.dump();
         const auto describe = [&](const core::OrbitingSpot& spot) {
             nlohmann::json profile = {{"model", "rigid_gaussian_temperature_v1"},
@@ -124,12 +145,7 @@ std::string SessionSceneEvidenceJson(const SessionConfig& config, std::size_t po
             if (spot.rotation == Spot::Rotation::Keplerian)
                 profile["model"] = "keplerian_gaussian_temperature_v1";
             if (spot.epoch_m != 0) profile["epoch_m"] = spot.epoch_m;
-            for (const auto& key : spot.envelope) {
-                const auto curve = key.outgoing == Spot::Curve::Smooth ? "smooth"
-                                   : key.outgoing == Spot::Curve::Hold ? "hold"
-                                                                       : "linear";
-                profile["envelope_m"].push_back({key.time_m, key.strength, curve});
-            }
+            if (!spot.envelope.empty()) profile["envelope_m"] = keys(spot.envelope);
             return profile;
         };
         if (config.disk_spots.size() == 1) {
@@ -206,7 +222,7 @@ std::string SequenceFrameJson(const SessionConfig& config) {
                 shutter["poses"].back()["scene_frame"] = timing.scene_samples.at(i);
             RecordCameraControls(shutter["poses"].back(), pose);
             record_disk(shutter["poses"].back(), pose);
-            if (!config.disk_spots.empty())
+            if (config.HasDiskClock())
                 shutter["poses"].back()["observer_time_m"] = pose.observer_time_m;
         }
     }

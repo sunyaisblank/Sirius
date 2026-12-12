@@ -193,6 +193,15 @@ DiskCompositionExpected IndependentDiskPixel(const SessionConfig& config,
         total_flux += std::pow(ratio, 4) - 1;
     }
     temperature *= std::pow(total_flux, .25L);
+    if (config.disk_emission) {
+        // Independent analytic evaluation of EmissionRings at the
+        // separated reference event. Times and radii scale with mass.
+        const long double u =
+            std::clamp((config.observer_time_m + event.x[0] / mass + 100) / 200, 0.L, 1.L);
+        const long double inner_ratio = .5L + 3 * u * u - 2 * u * u * u;
+        const long double outer_ratio = 1.5L - .5L * u;
+        temperature *= inner_ratio + (outer_ratio - inner_ratio) * (r / mass - 2) / 18;
+    }
     // The represented thin-disk colour is relative hue (brightest channel one)
     // times observed bolometric intensity, not an absolute visible-band flux.
     auto rgb = disk_band_reference::Rgb(disk_band_reference::Integrate(
@@ -400,6 +409,73 @@ static void SetShearingSpot(SessionConfig& config) {
     config.disk_spots.front().envelope = {{-100, 0, Spot::Curve::Smooth}, {100, 1}};
 }
 
+static sirius::core::DiskEmission EmissionRings() {
+    using Curve = sirius::core::EmissionCurve::Curve;
+    return {2, {{2, {{-100, .5, Curve::Smooth}, {100, 1.5}}}, {20, {{-100, 1.5}, {100, 1}}}}};
+}
+
+TEST(RenderSessionProbe, RetardedRingsMatchIndependentDiskTransferAndCachedShutter) {
+    using namespace sirius::render;
+    auto texture = std::make_shared<StarfieldTexture>();
+    const auto render = [&](const SessionConfig& shot) {
+        RenderSession session(texture);
+        EXPECT_TRUE(session.Configure(shot));
+        std::vector<float> pixels;
+        session.SetCompletedTileCallback([&](int, int, int, int, std::span<const float> rgba) {
+            pixels.assign(rgba.begin(), rgba.end());
+        });
+        EXPECT_EQ(session.Execute(), SessionState::Complete) << session.GetErrorMessage();
+        return pixels;
+    };
+    for (double spin : {0., .7}) {
+        auto config = DiskCompositionConfig(spin);
+        config.black_hole_mass = 2;
+        config.observer_distance = 100;
+        // Compare identical launch coordinates at the map's reference
+        // meridian. A rotated launch has its own rounding at the pupil.
+        config.observer_azimuth = 0;
+        config.observer_time_m = 8;
+        config.disk_emission = EmissionRings();
+        const auto direct = render(config);
+        ASSERT_NO_FATAL_FAILURE(
+            CheckDiskComposition(config, direct, DiskCompositionWitnesses(config), "rings_direct"));
+        config.orbit_cache = std::make_shared<OrbitCache>(OrbitCache::RequiredBytes(3, 3, 1));
+        EXPECT_EQ(direct, render(config));
+        auto later = config;
+        later.observer_time_m = 100;
+        const auto replay = render(later);
+        EXPECT_NE(direct, replay);
+        ASSERT_NO_FATAL_FAILURE(
+            CheckDiskComposition(later, replay, DiskCompositionWitnesses(later), "rings_replay"));
+        auto mixed = later;
+        mixed.observer_azimuth = .31;
+        mixed.disk_spots = {{11, 5, 1.3, 1.8, 1.6, 2}};
+        ASSERT_NO_FATAL_FAILURE(CheckDiskComposition(
+            mixed, render(mixed), DiskCompositionWitnesses(mixed), "rings_mixed"));
+        mixed.disk_spots.front().time_per_frame_m = 1;
+        EXPECT_TRUE(SessionConfigIssue(mixed));
+        config.frame_timing = {27, 24, 180, {config, later}};
+        const auto meta = nlohmann::json::parse(SequenceFrameJson(config));
+        EXPECT_EQ(meta["scene"]["disk_emission"]["rings"][0]["temperature_ratio_m"][0][2],
+                  "smooth");
+        EXPECT_EQ(meta["shutter"]["poses"][1]["observer_time_m"], 100);
+        // Request the scene-linear publication before display shadow lift.
+        const ScopedTemporaryDirectory directory("sirius-ring-shutter");
+        config.write_output = true;
+        config.output_path = (directory.path() / "exposure.exr").string();
+        RenderSession shutter(texture);
+        ASSERT_TRUE(shutter.Configure(config));
+        ASSERT_EQ(shutter.Execute(), SessionState::Complete);
+        const auto linear = shutter.GetDisplayBuffer().SnapshotFloatData();
+        ASSERT_EQ(linear.size(), direct.size());
+        for (std::size_t i = 0; i < linear.size(); ++i)
+            EXPECT_EQ(linear[i],
+                      static_cast<float>((static_cast<double>(direct[i]) + replay[i]) / 2));
+        EXPECT_EQ(config.orbit_cache->Builds(), 1u);
+        EXPECT_GE(config.orbit_cache->Hits(), 3u);
+    }
+}
+
 TEST(RenderSessionProbe, DiskSpotRetardedRadianceMatchesIndependentEventsAndCachedShutter) {
     using namespace sirius::render;
     auto texture = std::make_shared<StarfieldTexture>();
@@ -527,8 +603,9 @@ TEST(RenderSessionProbe, DiskSpotVulkanRetainsEmissionTimeOnMapHits) {
     DisplayBuffer display;
     display.Initialise(3, 3);
     auto texture = std::make_shared<StarfieldTexture>();
-    for (double t : {8., 100., 65., 66.}) {
+    for (double t : {8., 100., 65., 66., 67.}) {
         if (t == 66) config.disk_spots.push_back({8, 4, 1.7, -.3, 2.1, 2});
+        if (t == 67) config.disk_emission = EmissionRings();
         if (t == 65) {
             SetShearingSpot(config);
             config.observer_azimuth += .55;
@@ -542,10 +619,11 @@ TEST(RenderSessionProbe, DiskSpotVulkanRetainsEmissionTimeOnMapHits) {
                                                      t == 8     ? "spot_vk_build"
                                                      : t == 100 ? "spot_vk_hit"
                                                      : t == 65  ? "spot_vk_shear"
-                                                                : "spot_vk_mixed"));
+                                                     : t == 66  ? "spot_vk_mixed"
+                                                                : "spot_vk_rings"));
     }
     EXPECT_EQ(config.orbit_cache->Builds(), 1u);
-    EXPECT_EQ(config.orbit_cache->Hits(), 3u);
+    EXPECT_EQ(config.orbit_cache->Hits(), 4u);
     if (OrbitCache::ResolveVulkanDevice()) {
         const ScopedTemporaryDirectory directory("sirius-vulkan-disk");
         const auto file = (directory.path() / "events.map").string();

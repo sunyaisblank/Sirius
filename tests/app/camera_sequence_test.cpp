@@ -146,6 +146,54 @@ TEST(CameraSequence, SkyOrientationPullsBackFixedCartesianAxesInReverseOrder) {
     for (int i = 0; i < 4; ++i) EXPECT_EQ(v(i), identity(i));
 }
 
+TEST(CameraSequence, EmissionRingsShareRetimedShutterClockAndInterpolateAfterTimeSampling) {
+    auto json = nlohmann::json::parse(R"({"fps":24,"frames":3,
+        "diskEmission":{"timePerFrameM":4,"rings":[
+          {"radiusM":4,"temperatureRatioM":[[-4,0,"smooth"],[4,2]]},
+          {"radiusM":16,"temperatureRatioM":[[-4,1,"hold"],[0,3],[4,2]]}]},
+        "shutter":{"angle":360,"samples":2},"tracks":{"diskFrame":[[0,2],[2,0]]}})");
+    const auto parse = [](const nlohmann::json& source) {
+        std::istringstream input(source.dump());
+        return CameraSequence::Read(input);
+    };
+    const auto seq = parse(json);
+    ASSERT_TRUE(seq) << seq.error();
+    EXPECT_TRUE(seq->HasDiskClock());
+    EXPECT_TRUE(seq->DiskSpots().empty());
+    EXPECT_EQ(seq->ObserverTime(1, 0), 5.);
+    EXPECT_EQ(seq->ObserverTime(1, 1), 3.);
+    const auto& emission = *seq->DiskEmission();
+    EXPECT_EQ(emission.TemperatureFactor(-5, 1), 0.);
+    EXPECT_EQ(emission.TemperatureFactor(-2, 4), .3125);
+    EXPECT_EQ(emission.TemperatureFactor(-2, 10), .65625);
+    EXPECT_EQ(emission.TemperatureFactor(0, 10), 2.);
+    EXPECT_EQ(emission.TemperatureFactor(2, 18), 2.5);
+    EXPECT_EQ(emission.TemperatureFactor(5, 16), 2.);
+    for (const auto& bad : {"[]", "[[0,-1]]", "[[0,1],[0,2]]", "[[1,2],[-1,1]]",
+                            "[[0,1,\"bezier\"]]", "[[0,true]]"}) {
+        auto changed = json;
+        changed["diskEmission"]["rings"][0]["temperatureRatioM"] = nlohmann::json::parse(bad);
+        EXPECT_FALSE(parse(changed)) << bad;
+    }
+    for (double radius : {0., 4., 21.}) {
+        auto changed = json;
+        changed["diskEmission"]["rings"][1]["radiusM"] = radius;
+        EXPECT_FALSE(parse(changed));
+    }
+    auto invalid = json;
+    invalid["diskEmission"]["rings"] = nlohmann::json::array();
+    EXPECT_FALSE(parse(invalid));
+    invalid = json;
+    invalid["diskEmission"]["timePerFrameM"] = 0;
+    EXPECT_FALSE(parse(invalid));
+    json["diskSpot"] =
+        nlohmann::json::parse(R"({"radiusM":8,"radialSigmaM":1,"angularSigmaDegrees":30,
+                   "initialAzimuthDegrees":90,"temperatureRatio":2,"timePerFrameM":2})");
+    EXPECT_FALSE(parse(json));
+    json["diskSpot"]["timePerFrameM"] = 4;
+    EXPECT_TRUE(parse(json));
+}
+
 TEST(CameraSequence, DiskSpotClockSpansCutsAndShutterSubframes) {
     const std::string program = R"({"fps":24,
       "diskSpot":{"radiusM":8,"radialSigmaM":1,"angularSigmaDegrees":30,

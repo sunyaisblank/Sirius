@@ -458,8 +458,9 @@ reuses the stationary disk radiance and transforms each escaped ray into
 the new local observer frame before filtering the sky texture. This
 preserves the individual spatial and shutter samples. Changing distance,
 optics, velocity, sampling, transfer or metric settings selects a different
-map. A Kerr or Schwarzschild thin disk with a `diskTemperature` track
-reuses the crossing and evaluates its spectrum at each new temperature.
+map. A Kerr or Schwarzschild thin disk with a `diskTemperature` track,
+`diskEmission` profile or orbiting spots reuses the crossing and evaluates
+its spectrum at each new temperature.
 Returning to a previous configuration reuses its map if still resident.
 Display exposure can vary freely. Each process owns its own cache.
 
@@ -780,6 +781,56 @@ python3 scripts/assemble-sequence.py 'renders/kerr-focus/shot-{frame}.png' \
   --frames 0 72 --fps 24 -o renders/kerr-focus/preview.png
 ```
 
+#### A travelling temperature pulse
+
+The [Kerr ring sequence](scripts/scenes/kerr-rings.json) prescribes a
+pulse at seven radii. The near and far sides reach the camera at different
+times. This four-second shot reuses one 11.25 MiB map for 384 shutter poses.
+
+```bash
+mkdir -p renders/kerr-rings
+sirius render --cpu -m Kerr -a 0.9 --bloom 0.11 --exposure 0.68 \
+  -w 384 -h 192 -s 4 --tile-size 16 --orbit-cache-mib 16 \
+  --sequence scripts/scenes/kerr-rings.json -o 'renders/kerr-rings/ring-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/kerr-rings/ring-{frame}.png' \
+  --frames 0 96 --fps 24 -o renders/kerr-rings/preview.png
+```
+
+For 1920 × 960 use `-w 1920 -h 960 --orbit-cache-mib 282`. The budget
+covers the map alone. Use a fresh output directory for each resolution.
+
+Add a top-level `diskEmission` object to either a track program or a shot
+timeline. This example heats the entire disk and then returns it to steady
+emission.
+
+```json
+{
+  "timePerFrameM": 1.25,
+  "rings": [
+    {"radiusM": 8, "temperatureRatioM": [[-20, 1, "smooth"], [0, 1.4, "smooth"], [20, 1]]}
+  ]
+}
+```
+
+Use one or more rings with strictly increasing `radiusM` in (0, 20].
+Each `temperatureRatioM` key is `[emissionTimeM, ratio, optionalCurve]`.
+Use increasing times and finite nonnegative ratios. A ratio of 1 preserves
+the local temperature. A ratio of 0 makes the opaque disk dark.
+Choose `linear` (default), `smooth` or `hold`. Each ray evaluates the
+neighbouring rings at its emission time and interpolates their ratios
+linearly in radius. Beyond the keyed times or radii the nearest value
+holds. A single ring applies everywhere.
+
+The ratio multiplies the disk temperature including any hot spots.
+It changes both spectral colour and relative bolometric brightness.
+The existing `diskTemperature` camera track still sets the colour scale
+at each shutter phase. All rings and spots must use the same positive
+`timePerFrameM`. The profiles prescribe emission in ingoing Kerr-Schild
+time. They do not simulate fluid dynamics. Both CPU and Vulkan use this
+model on Kerr and Schwarzschild TrueColor thin disks with texture skies.
+
+#### Orbiting hot spots
+
 The [Kerr hot spot](scripts/scenes/kerr-hotspot.json) follows one orbit in
 four seconds at 24 fps. The camera is fixed. The image changes because
 each ray samples a moving temperature enhancement at its emission time.
@@ -882,7 +933,7 @@ python3 scripts/assemble-sequence.py 'renders/parts/back-{frame}.png' \
   --frames 0 144 --fps 24 -o renders/parts/back.png
 ```
 
-Add `diskFrame` to the `tracks` of a shot with `diskSpot` or `diskSpots`.
+Add `diskFrame` to the `tracks` of a shot with `diskEmission`, `diskSpot` or `diskSpots`.
 Each key pairs a local playback frame with an absolute source frame.
 Source frames can be fractional or negative. All camera curves work here,
 including Bézier controls in source frames. Equal values joined linearly

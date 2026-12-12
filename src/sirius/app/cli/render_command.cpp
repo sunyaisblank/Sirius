@@ -721,10 +721,11 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             return fail("orbit map requires an existing destination directory and filename");
         destination = parent / path.filename();
     }
-    if (orbit_budget_ || plan_sequence_ || !sequence->DiskSpots().empty()) {
+    if (orbit_budget_ || plan_sequence_ || sequence->HasDiskClock()) {
         auto session = MakeSessionConfig(sample(first));
         if (!session) return fail(session.error().Description());
         session->disk_spots = sequence->DiskSpots();
+        session->disk_emission = sequence->DiskEmission();
         thermal = sequence->AnimatesTemperature() && !session->enable_volumetric_disk &&
                   (session->metric_id == core::MetricId::Kerr ||
                    session->metric_id == core::MetricId::Schwarzschild);
@@ -869,6 +870,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         if (!session) return fail(session.error().Description());
         static_cast<render::SessionCamera&>(*session) = maps.CurrentKey().first;
         session->disk_spots = sequence->DiskSpots();
+        session->disk_emission = sequence->DiskEmission();
         session->cache_disk_events = thermal;
         session->orbit_cache = orbit_cache;
         if (auto issue = orbit_cache->Load(*session, *map_path_, plan_sequence_))
@@ -959,6 +961,7 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
         session_config.cache_disk_events = frame->thermal;
         const auto& program = frame->program;
         session_config.disk_spots = program.DiskSpots();
+        session_config.disk_emission = program.DiskEmission();
         session_config.observer_time_m = program.ObserverTime(frame->index);
         auto& timing = session_config.frame_timing.emplace();
         timing.index = frame->index;

@@ -12,6 +12,87 @@
 
 namespace sirius::core {
 
+// Absolute ingoing emission times in units of M. Both spot envelopes
+// and disk-wide temperature ratios use the same endpoint and cut rules.
+struct EmissionCurve {
+    enum class Curve { Linear, Smooth, Hold };
+    struct Key {
+        double time_m;
+        double strength;
+        Curve outgoing = Curve::Linear;
+    };
+
+    static bool Valid(std::span<const Key> envelope, double maximum) {
+        for (std::size_t i = 0; i < envelope.size(); ++i) {
+            const auto& key = envelope[i];
+            if (!std::isfinite(key.time_m) || !(key.strength >= 0 && key.strength <= maximum) ||
+                (key.outgoing != Curve::Linear && key.outgoing != Curve::Smooth &&
+                 key.outgoing != Curve::Hold))
+                return false;
+            if (i > 0) {
+                const double duration = key.time_m - envelope[i - 1].time_m;
+                if (!(duration > 0) || !std::isfinite(duration)) return false;
+            }
+        }
+        return true;
+    }
+
+    static double Sample(std::span<const Key> envelope, double time_m) {
+        if (envelope.empty()) return 1;
+        const auto right =
+            std::upper_bound(envelope.begin(), envelope.end(), time_m,
+                             [](double t, const Key& key) { return t < key.time_m; });
+        if (right == envelope.begin()) return right->strength;
+        const auto& left = *(right - 1);
+        if (right == envelope.end() || left.outgoing == Curve::Hold) return left.strength;
+        double t = (time_m - left.time_m) / (right->time_m - left.time_m);
+        if (left.outgoing == Curve::Smooth) t = t * t * (3 - 2 * t);
+        return std::lerp(left.strength, right->strength, t);
+    }
+};
+
+// Prescribed radial temperature field, sampled at the ray's first opaque
+// crossing. Interpolate the two neighbouring rings at the same emission
+// time before applying local spot heating and the bolometric fourth power.
+struct DiskEmission {
+    struct Ring {
+        double radius_m;
+        std::vector<EmissionCurve::Key> temperature_ratio;
+    };
+    double time_per_frame_m;
+    std::vector<Ring> rings;
+
+    bool Valid() const {
+        if (!(time_per_frame_m > 0 && std::isfinite(time_per_frame_m)) || rings.empty())
+            return false;
+        double previous = 0;
+        for (const auto& ring : rings) {
+            if (!(ring.radius_m > previous && ring.radius_m <= 20) ||
+                ring.temperature_ratio.empty() ||
+                !EmissionCurve::Valid(ring.temperature_ratio, std::numeric_limits<double>::max()))
+                return false;
+            previous = ring.radius_m;
+        }
+        return true;
+    }
+
+    double TemperatureFactor(double time_m, double radius_m) const {
+        if (!std::isfinite(time_m) || !std::isfinite(radius_m) || rings.empty())
+            return std::numeric_limits<double>::quiet_NaN();
+        const auto right =
+            std::upper_bound(rings.begin(), rings.end(), radius_m,
+                             [](double r, const Ring& ring) { return r < ring.radius_m; });
+        const auto sample = [time_m](const Ring& ring) {
+            return EmissionCurve::Sample(ring.temperature_ratio, time_m);
+        };
+        if (right == rings.begin()) return sample(*right);
+        const auto& left = *(right - 1);
+        if (right == rings.end()) return sample(left);
+        return std::lerp(sample(left), sample(*right),
+                         (radius_m - left.radius_m) / (right->radius_m - left.radius_m));
+    }
+};
+
 // Prescribed Gaussian temperature perturbation on an opaque thin disk.
 // Time and azimuth use ingoing Kerr-Schild t and atan2(y,x). The pattern
 // can rotate rigidly or advect with each annulus. Matter always retains
@@ -25,12 +106,8 @@ struct OrbitingSpot {
     double time_per_frame_m;
 
     enum class Rotation { Rigid, Keplerian };
-    enum class Curve { Linear, Smooth, Hold };
-    struct Key {
-        double time_m;
-        double strength;
-        Curve outgoing = Curve::Linear;
-    };
+    using Curve = EmissionCurve::Curve;
+    using Key = EmissionCurve::Key;
     Rotation rotation = Rotation::Rigid;
     double epoch_m = 0;
     std::vector<Key> envelope{};
@@ -39,17 +116,7 @@ struct OrbitingSpot {
         if ((rotation != Rotation::Rigid && rotation != Rotation::Keplerian) ||
             !std::isfinite(epoch_m))
             return false;
-        for (std::size_t i = 0; i < envelope.size(); ++i) {
-            const auto& key = envelope[i];
-            if (!std::isfinite(key.time_m) || !(key.strength >= 0 && key.strength <= 1) ||
-                (key.outgoing != Curve::Linear && key.outgoing != Curve::Smooth &&
-                 key.outgoing != Curve::Hold))
-                return false;
-            if (i > 0) {
-                const double duration = key.time_m - envelope[i - 1].time_m;
-                if (!(duration > 0) || !std::isfinite(duration)) return false;
-            }
-        }
+        if (!EmissionCurve::Valid(envelope, 1)) return false;
         return std::isfinite(radius_m) && radius_m > 0 && radius_m < 20 &&
                std::isfinite(radial_sigma_m) && radial_sigma_m > 0 && angular_sigma > 0 &&
                angular_sigma <= std::numbers::pi && std::isfinite(initial_azimuth) &&
@@ -66,18 +133,7 @@ struct OrbitingSpot {
 
     // Keys are in absolute emission time, independent of camera cuts and
     // the epoch at which the annuli have equal azimuth.
-    double Strength(double time_m) const {
-        if (envelope.empty()) return 1;
-        const auto right =
-            std::upper_bound(envelope.begin(), envelope.end(), time_m,
-                             [](double t, const Key& key) { return t < key.time_m; });
-        if (right == envelope.begin()) return right->strength;
-        const auto& left = *(right - 1);
-        if (right == envelope.end() || left.outgoing == Curve::Hold) return left.strength;
-        double t = (time_m - left.time_m) / (right->time_m - left.time_m);
-        if (left.outgoing == Curve::Smooth) t = t * t * (3 - 2 * t);
-        return std::lerp(left.strength, right->strength, t);
-    }
+    double Strength(double time_m) const { return EmissionCurve::Sample(envelope, time_m); }
 
     // The terminal event belongs to a trace launched at central time zero.
     // Translate it by the absolute shutter time, preserving the signed delay.

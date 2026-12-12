@@ -261,12 +261,18 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
         (!config.enable_disk || config.enable_volumetric_disk ||
          (config.metric_id != MetricId::Kerr && config.metric_id != MetricId::Schwarzschild)))
         return "thermal event maps require a Kerr or Schwarzschild thin disk";
-    if (!config.disk_spots.empty()) {
+    if (config.HasDiskClock()) {
         if ((config.metric_id != MetricId::Kerr && config.metric_id != MetricId::Schwarzschild) ||
             !config.enable_disk || config.enable_volumetric_disk || config.enable_turbulence ||
             config.color_mode != core::color_modes::Mode::TrueColor || config.point_starfield ||
             config.ray_bundles)
-            return "diskSpot requires a Kerr or Schwarzschild TrueColor thin disk with texture sky";
+            return "timed disk emission requires a Kerr or Schwarzschild TrueColor thin disk with "
+                   "texture sky";
+        if (config.disk_emission && !config.disk_emission->Valid())
+            return "invalid diskEmission clock or ring profiles";
+        if (config.disk_emission && !config.disk_spots.empty() &&
+            config.disk_emission->time_per_frame_m != config.disk_spots.front().time_per_frame_m)
+            return "diskEmission and spots must share timePerFrameM";
         for (const auto& spot : config.disk_spots) {
             if (!spot.Frequency(config.black_hole_spin))
                 return "diskSpot requires a valid profile centred between the ISCO and 20 M";
@@ -928,7 +934,7 @@ OrbitCache::Key OrbitCache::MakeKey(const SessionConfig& config, std::optional<D
         config.wormhole_topology,
         config.enable_disk,
         config.doppler_beaming,
-        config.cache_disk_events || !config.disk_spots.empty(),
+        config.cache_disk_events || config.HasDiskClock(),
         Spherical(config),
         config.temperature_model,
         config.enable_volumetric_disk

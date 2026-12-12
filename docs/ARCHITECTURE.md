@@ -454,10 +454,10 @@ Little-endian hosts upload RGBA directly from the decoder. The first sample
 overwrites radiance. Only successful renders return the owner to the
 sequence, which releases it when the last texture reference goes away.
 
-For a prescribed orbiting hot spot, a disk slot instead retains the
+For prescribed disk emission or orbiting spots, a disk slot retains the
 nearest opaque intersection's ingoing time, Cartesian azimuth, radius,
-baseline temperature and frequency transfer. The spot and stationary disk
-use distinct map keys. A pure camera orbit adds its azimuth to the stored
+baseline temperature and frequency transfer. Timed and stationary disk maps
+use distinct keys. A pure camera orbit adds its azimuth to the stored
 event angle. At absolute frame f and shutter offset u the source frame
 defaults to f + u. A diskFrame curve instead maps the fractional shot-local
 playback frame to an absolute source frame. Emission time in units of M
@@ -489,6 +489,17 @@ Profiles share the same frequency transfer and one spectral evaluation.
 The event map identifies an evolving disk independently of profile count.
 Multi-profile scene evidence records `additive_excess_flux_v1` and the
 ordered profiles. Single-profile evidence retains its original shape.
+
+The radial temperature profile uses the same absolute emission clock and
+the same linear, smooth and hold rules. Evaluate the two bounding ring
+curves at the event time, then interpolate the temperature ratio in r/M.
+Clamp each coordinate to its nearest endpoint outside the keyed range.
+Multiply the combined spot and steady temperature by this ratio before
+computing the spectrum and fourth power. Zero leaves an opaque dark hit.
+A timed map stores the unmodulated crossing, so changing ring curves,
+radii or spot count reuses its geometry. CPU and Vulkan apply the same
+host function. Scene evidence records `retarded_radial_temperature_ratio_v1`,
+the ordered ring keys and the arrival time for each shutter pose.
 
 The visible-band blackbody integral shares immutable wavelength factors
 and CIE matching values across temperatures. The same 32 midpoints use
