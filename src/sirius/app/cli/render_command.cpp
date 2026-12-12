@@ -85,6 +85,7 @@ Sequence Options:
   --pose-runs               Include pose and spatial sample runs in a JSON sequence plan
   --orbit-map-in <file>     Verify and load a saved backend-specific map for the selected range
   --orbit-map-out <file>    Save the first completed map without overwriting
+  --adaptive-orbit-mib <MiB> Reuse maps that fit, trace larger or changing exposures directly
   --orbit-cache-mib <MiB>   Reuse Kerr-Schild or CPU Ellis rays across compatible rotations
   --shot <name>             Render one named shot using global frame numbers
   --frames <first> <end>    Zero-based range with exclusive end (default: whole sequence)
@@ -198,6 +199,7 @@ int RenderCommand::Execute(const std::vector<std::string>& args, const GlobalOpt
     map_path_.reset();
     load_map_ = false;
     orbit_budget_ = 0;
+    adaptive_orbit_ = false;
     plan_sequence_ = false;
     pose_runs_ = false;
     map_runs_ = false;
@@ -220,11 +222,15 @@ int RenderCommand::Execute(const std::vector<std::string>& args, const GlobalOpt
     if (auto parsed = ParseArgs(args, config); !parsed)
         return cli::CommandFailure(globals.json_output, "arguments", parsed.error());
 
+    if (adaptive_orbit_ && (map_path_ || !sequence_path_))
+        return cli::CommandFailure(globals.json_output, "arguments",
+                                   "--adaptive-orbit-mib needs a sequence without map files");
     if (map_runs_ && (!plan_sequence_ || !globals.json_output || !orbit_budget_ || map_path_ ||
                       (config.backend.preferred != "cpu" && !gpu_backend_requested_)))
-        return cli::CommandFailure(globals.json_output, "arguments",
-                                   "--map-runs requires --json --plan-sequence, --orbit-cache-mib, "
-                                   "an explicit backend and no map file");
+        return cli::CommandFailure(
+            globals.json_output, "arguments",
+            "--map-runs requires --json --plan-sequence, an orbit cache budget, "
+            "an explicit backend and no map file");
     if (pose_runs_ && (!plan_sequence_ || !globals.json_output))
         return cli::CommandFailure(globals.json_output, "arguments",
                                    "--pose-runs requires --json and --plan-sequence");
@@ -330,8 +336,10 @@ std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std:
                 load_map_ = arg == "--orbit-map-in";
                 map_path_ = args[++i];
                 if (map_path_->empty()) return std::unexpected("empty orbit map path");
-            } else if (arg == "--orbit-cache-mib" && i + 1 < args.size()) {
-                if (orbit_budget_) return std::unexpected("duplicate --orbit-cache-mib");
+            } else if ((arg == "--orbit-cache-mib" || arg == "--adaptive-orbit-mib") &&
+                       i + 1 < args.size()) {
+                if (orbit_budget_) return std::unexpected("choose one orbit cache budget");
+                adaptive_orbit_ = arg == "--adaptive-orbit-mib";
                 const int mib = ParseInteger(args[++i]);
                 constexpr std::size_t unit = 1024 * 1024;
                 if (mib < 1 ||
@@ -715,7 +723,11 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
 
     std::shared_ptr<render::OrbitCache> orbit_cache;
     std::uint64_t map_bytes = 0, poses = 0, builds = 0, samples = 0;
-    std::uint64_t map_samples = 0;
+    std::uint64_t map_samples = 0, direct_samples = 0, direct_poses = 0;
+    int direct_frames = 0;
+    // Store only one routing bit per requested frame for adaptive execution.
+    std::vector<bool> direct;
+    if (adaptive_orbit_ && !plan_sequence_) direct.reserve(end - first);
     // Dimensions, disk model and backend are fixed across this program. Use
     // the renderer's eviction order without allocating any ray records.
     using FileIdentity = std::pair<std::string, std::uint64_t>;
@@ -768,7 +780,11 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         // A plan can price an optional map without allocating it.
         orbit_cache = std::make_shared<render::OrbitCache>(
             orbit_budget_ ? orbit_budget_ : std::numeric_limits<std::size_t>::max());
-        session->orbit_cache = orbit_cache;
+        // Validate scene eligibility separately from the per-frame size check.
+        session->orbit_cache =
+            adaptive_orbit_
+                ? std::make_shared<render::OrbitCache>(std::numeric_limits<std::size_t>::max())
+                : orbit_cache;
         cache_issue = render::SessionConfigIssue(*session);
         if (cache_issue && orbit_budget_) return fail(*cache_issue);
         if (!orbit_budget_) orbit_cache.reset();
@@ -794,7 +810,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         const auto bytes = render::OrbitCache::RequiredBytes(shot.render.width, shot.render.height,
                                                              spp, shot.volumetric.enabled);
         if (orbit_budget_ || plan_sequence_) {
-            if (orbit_budget_ && bytes > orbit_budget_)
+            if (orbit_budget_ && !adaptive_orbit_ && bytes > orbit_budget_)
                 return fail("frame " + std::to_string(index) + ": orbit cache requires " +
                             std::to_string(bytes) + " bytes");
             map_bytes = std::max(map_bytes, bytes);
@@ -819,6 +835,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         int band_poses = 0, max_row_poses = 0;
         // A persisted map must cover every shutter pose of its frame.
         bool single_map = true;
+        std::optional<render::SessionCamera> first_reference;
         std::optional<render::SessionCamera> previous;
         std::optional<render::SessionCamera> shutter_reference;
         if (plan_sequence_ && info.shutter.PoseCount() > 1) {
@@ -830,8 +847,9 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
                     render::OrbitCache::ReferenceCamera(*centre, spherical, thermal);
             }
         }
+        const bool inspect = plan_sequence_ || map_path_ || adaptive_orbit_;
         for (int i = 0; i < info.shutter.PoseCount(); ++i) {
-            if (info.shutter.PoseCount() == 1 && !plan_sequence_ && !map_path_) break;
+            if (info.shutter.PoseCount() == 1 && !inspect) break;
             CameraSequence::PoseTiming times;
             const auto pose = info.shutter.PoseCount() > 1
                                   ? sequence->SampleShutter(shot, index, i, &times)
@@ -842,7 +860,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
                     return fail("frame " + std::to_string(index) + " shutter sample " +
                                 std::to_string(i) + ": " + issues.front());
             }
-            if (!plan_sequence_ && !map_path_) continue;
+            if (!inspect) continue;
             auto camera = MakeSessionCamera(pose);
             if (!camera) return fail(camera.error().Description());
             camera->observer_time_m = info.shutter.PoseCount() > 1 ? times.observer_time_m
@@ -859,9 +877,28 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             // A different spatial pattern invalidates the ray map even at a fixed pose.
             const auto reference = render::OrbitCache::ReferenceCamera(*camera, spherical, thermal);
             if (shutter_reference != reference) shutter_reference.reset();
-            if (map_runs_ && poses > before + 1 && maps.CurrentKey().first != reference)
-                single_map = false;
-            if (!maps.Select({reference, spp}, bytes)) {
+            if (map_runs_ || adaptive_orbit_) {
+                if (!first_reference)
+                    first_reference = reference;
+                else if (*first_reference != reference)
+                    single_map = false;
+            }
+            if (!adaptive_orbit_ && !maps.Select({reference, spp}, bytes)) {
+                ++builds;
+                map_samples += spp;
+            }
+        }
+        // Decide only after the entire shutter has been inspected. A direct
+        // exposure must never insert an entry or evict a previous reusable view.
+        const bool bypass = adaptive_orbit_ && (!single_map || bytes > orbit_budget_);
+        if (adaptive_orbit_) {
+            if (!plan_sequence_) direct.push_back(bypass);
+            if (bypass) {
+                shutter_reference.reset();
+                ++direct_frames;
+                direct_poses += poses - before;
+                direct_samples += static_cast<std::uint64_t>(max_row_poses) * spp;
+            } else if (plan_sequence_ && !maps.Select({*first_reference, spp}, bytes)) {
                 ++builds;
                 map_samples += spp;
             }
@@ -875,14 +912,14 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             append_run(row_pose_runs, max_row_poses);
         }
         if (map_runs_) {
-            auto& file = maps.Current().file;
-            if (single_map && file.first.empty()) {
+            FileIdentity unavailable{};
+            auto& file = single_map && !bypass ? maps.Current().file : unavailable;
+            if (single_map && !bypass && file.first.empty()) {
                 static_cast<render::SessionCamera&>(*map_scene) = maps.CurrentKey().first;
                 map_scene->samples_per_pixel = spp;
                 file = render::OrbitCache::FileIdentity(*map_scene, map_device);
             }
-            const FileIdentity unavailable{};
-            const auto& [id, size] = single_map ? file : unavailable;
+            const auto& [id, size] = file;
             if (map_runs.empty() || std::get<1>(map_runs.back()) != id)
                 map_runs.emplace_back(1, id, size);
             else
@@ -942,8 +979,15 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             cache["minimum_mib"] = mib;
             cache["peak_map_bytes_if_enabled"] = maps.PeakBytes();
             cache["builds_if_enabled"] = builds;
-            cache["traced_samples_per_pixel_if_enabled"] = map_samples;
-            cache["hits_if_enabled"] = poses - builds;
+            cache["traced_samples_per_pixel_if_enabled"] = map_samples + direct_samples;
+            cache["hits_if_enabled"] = poses - direct_poses - builds;
+            if (adaptive_orbit_) {
+                cache["adaptive"] = true;
+                cache["budget_bytes"] = orbit_budget_;
+                cache["direct_frames"] = direct_frames;
+                cache["direct_poses"] = direct_poses;
+                cache["direct_samples_per_pixel"] = direct_samples;
+            }
         }
         if (globals.json_output) {
             nlohmann::json plan = {{"success", true},
@@ -974,7 +1018,12 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
                 std::cout << "Batched " << batched_frames << " of " << shutter_frames
                           << " shutter frames, " << accumulator_bytes
                           << " peak bytes of shutter accumulation\n";
-            if (cache_issue)
+            if (adaptive_orbit_)
+                std::cout << "Adaptive orbit cache, " << direct_frames << " direct frames, "
+                          << maps.PeakBytes() << " peak map bytes, " << builds << " builds and "
+                          << poses - direct_poses - builds << " hits, "
+                          << map_samples + direct_samples << " traced samples per pixel\n";
+            else if (cache_issue)
                 std::cout << "Orbit cache unavailable. " << *cache_issue << '\n';
             else
                 std::cout << "Orbit cache " << (orbit_budget_ ? "enabled" : "optional") << ", "
@@ -990,9 +1039,9 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     for (int index = first; index < end; ++index) {
         const auto shot = sample(index);
         if (!globals.json_output) PrintConfig(shot, globals.verbose);
-        const int result =
-            ExecuteSession(shot, globals, gpu_backend_requested_,
-                           Frame{index, first, end, *sequence, texture, orbit_cache, thermal});
+        const int result = ExecuteSession(shot, globals, gpu_backend_requested_,
+                                          Frame{index, first, end, *sequence, texture, orbit_cache,
+                                                thermal, adaptive_orbit_ && direct[index - first]});
         if (result != 0) return result;
     }
     return 0;
@@ -1008,7 +1057,7 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
     auto session_config = std::move(*adapted);
     session_config.verbose_diagnostics = globals.verbose;
     if (frame) {
-        session_config.orbit_cache = frame->orbit_cache;
+        if (!frame->direct) session_config.orbit_cache = frame->orbit_cache;
         session_config.cache_disk_events = frame->thermal;
         const auto& program = frame->program;
         session_config.disk_spots = program.DiskSpots();
@@ -1104,6 +1153,7 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
                 j["sequence"]["orbit_cache"] = {{"builds", cache->Builds()},
                                                 {"hits", cache->Hits()},
                                                 {"budget_bytes", cache->Budget()}};
+            if (adaptive_orbit_) j["sequence"]["orbit_cache"]["direct"] = frame->direct;
             const auto& info = frame->program.ShotAt(frame->index);
             if (info.scene_frame) j["sequence"]["scene_frame"] = *info.scene_frame;
             if (info.camera_frame) j["sequence"]["camera_frame"] = *info.camera_frame;

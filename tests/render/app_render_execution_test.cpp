@@ -675,6 +675,32 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     EXPECT_FALSE(plan({"--map-runs"}).at("success").get<bool>());
     EXPECT_FALSE(
         plan({"--map-runs", "--orbit-cache-mib", "317", "--map-runs"}).at("success").get<bool>());
+    const auto adaptive = plan({"--map-runs", "--adaptive-orbit-mib", "80"});
+    const auto& limited = adaptive.at("orbit_cache");
+    EXPECT_EQ(limited.at("direct_frames"), 2);
+    EXPECT_EQ(limited.at("direct_poses"), 4);
+    EXPECT_EQ(limited.at("direct_samples_per_pixel"), 16);
+    EXPECT_EQ(limited.at("traced_samples_per_pixel_if_enabled"), 17);
+    EXPECT_EQ(limited.at("peak_map_bytes_if_enabled"), 82944000);
+    EXPECT_EQ(limited.at("builds_if_enabled"), 1);
+    EXPECT_EQ(limited.at("hits_if_enabled"), 3);
+    EXPECT_EQ(adaptive.at("batched_shutter_frames"), 2);
+    EXPECT_EQ(adaptive.at("shutter_accumulator_bytes"), 49766400);
+    const auto& routes = adaptive.at("map_runs");
+    ASSERT_EQ(routes.size(), 3u);
+    EXPECT_EQ(routes[0], files[0]);
+    EXPECT_EQ(routes[1], nlohmann::json::parse(R"([2,"",0])"));
+    EXPECT_EQ(routes[2], files[2]);
+    // A selected range may begin with an oversized exposure.
+    const auto direct = plan({"--adaptive-orbit-mib", "80", "--frames", "1", "3", "--map-runs"});
+    EXPECT_EQ(direct.at("orbit_cache").at("builds_if_enabled"), 0);
+    EXPECT_EQ(direct.at("orbit_cache").at("peak_map_bytes_if_enabled"), 0);
+    EXPECT_EQ(direct.at("orbit_cache").at("hits_if_enabled"), 0);
+    EXPECT_EQ(direct.at("map_runs"), nlohmann::json::parse(R"([[2,"",0]])"));
+    EXPECT_FALSE(plan({"--adaptive-orbit-mib", "80", "--orbit-map-out", file})
+                     .at("success").get<bool>());
+    EXPECT_FALSE(plan({"--adaptive-orbit-mib", "80", "--orbit-cache-mib", "317"})
+                     .at("success").get<bool>());
     const auto roomy = plan({"--orbit-cache-mib", "396"});
     EXPECT_EQ(roomy.at("orbit_cache").at("minimum_mib"), 317);
     EXPECT_EQ(roomy.at("orbit_cache").at("peak_map_bytes_if_enabled"), 414720000);
@@ -728,6 +754,11 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     const auto zoom = plan({"--orbit-cache-mib", "317"});
     EXPECT_EQ(plan({"--map-runs", "--orbit-cache-mib", "317"}).at("map_runs"),
               nlohmann::json::parse(R"([[3,"",0]])"));
+    const auto moving = plan({"--adaptive-orbit-mib", "317", "--map-runs"});
+    EXPECT_EQ(moving.at("orbit_cache").at("direct_frames"), 3);
+    EXPECT_EQ(moving.at("orbit_cache").at("builds_if_enabled"), 0);
+    EXPECT_EQ(moving.at("orbit_cache").at("traced_samples_per_pixel_if_enabled"),
+              moving.at("total_samples_per_pixel"));
     EXPECT_EQ(zoom.at("batched_shutter_frames"), 0);
     EXPECT_EQ(zoom.at("shutter_accumulator_bytes"), 49766400);
 

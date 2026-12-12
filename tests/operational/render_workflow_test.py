@@ -596,9 +596,9 @@ class RenderWorkflowTest(unittest.TestCase):
             if "--plan-sequence" in command:
                 self.assertIn("--pose-runs", command)
                 self.assertIn("--map-runs", command)
-                self.assertEqual(command[command.index("--orbit-cache-mib") + 1], str(args.adaptive_orbit_mib))
+                self.assertEqual(command[command.index("--adaptive-orbit-mib") + 1], str(args.adaptive_orbit_mib))
                 return plan
-            cached.append("--orbit-cache-mib" in command)
+            cached.append("--adaptive-orbit-mib" in command)
             return render(command, env)
 
         with patch.object(job, "invoke", renderer):
@@ -608,21 +608,21 @@ class RenderWorkflowTest(unittest.TestCase):
             self.assertEqual(preview["primary"], dict(first=8, end=13, poses=30))
             self.assertEqual(preview["allocations"], [
                 dict(first=5, end=8, poses=18, worker=0, weight=1, work=60),
-                dict(first=8, end=13, poses=30, worker=1, weight=1, work=68)])
+                dict(first=8, end=13, poses=30, worker=1, weight=1, work=52)])
             self.assertFalse(list(args.output.iterdir()))
             self.assertFalse(calls)
             args.plan_only = False
             result = job.run(args)
             self.assertEqual(result["job"], preview["job"])
-            self.assertEqual(calls, [(8, 9), (9, 13)])
-            self.assertEqual(cached, [False, True])
+            self.assertEqual(calls, [(8, 13)])
+            self.assertEqual(cached, [True])
             self.assertFalse((args.output / "maps").exists())
             args.trace_weight, args.worker = 1, (0, 2)
             remaining = job.run(args)
             self.assertEqual(remaining["primary"], dict(first=5, end=9, poses=24))
             self.assertEqual(remaining["job"], preview["job"])
-            self.assertEqual(calls[2:], [(5, 7), (7, 8)])
-            self.assertEqual(cached[2:], [True, False])
+            self.assertEqual(calls[1:], [(5, 8)])
+            self.assertEqual(cached[1:], [True])
             args.worker, args.verify_only = (0, 1), True
             self.assertEqual(job.run(args)["verified"], 8)
             args.adaptive_orbit_mib = 8
@@ -650,7 +650,11 @@ class RenderWorkflowTest(unittest.TestCase):
                             map_runs=[[n, key, 4]] if first == 5 else [[1, "", 0], [2, key, 4]])
             if "--orbit-map-out" in command:
                 Path(command[command.index("--orbit-map-out") + 1]).write_bytes(b"data")
-            elif "--orbit-map-in" not in command:
+            if "--orbit-map-in" in command or "--orbit-map-out" in command:
+                self.assertIn("--orbit-cache-mib", command)
+                self.assertNotIn("--adaptive-orbit-mib", command)
+            else:
+                self.assertIn("--adaptive-orbit-mib", command)
                 self.assertNotIn("--orbit-cache-mib", command)
             return render(command, env)
 
@@ -669,7 +673,11 @@ class RenderWorkflowTest(unittest.TestCase):
                     map_runs=[[2, key, 4], [3, "", 0], [3, key, 4]])
         priced = list(job.sample_runs(plan, trace_weight=6, shared_keys={key}))
         self.assertEqual(priced, [(1, 2, 21), (1, 2, 6), (2, 2, 36), (1, 2, 24), (3, 2, 4)])
-        self.assertEqual(list(job.sample_runs(plan, trace_weight=6))[-2:], [(1, 2, 14), (2, 2, 4)])
+        self.assertEqual(list(job.sample_runs(plan, trace_weight=6)), priced)
+        # A different private map can evict the old one. Price the return cold.
+        other = "c" * 64
+        changed = dict(plan, map_runs=[[2, key, 4], [3, other, 4], [3, key, 4]])
+        self.assertEqual(list(job.sample_runs(changed, trace_weight=6))[-2:], [(1, 2, 14), (2, 2, 4)])
         size = 100000000
         huge = dict(first=0, end=size, camera_poses=size, pose_runs=[[size, 1]],
                     spatial_runs=[[size, 1]], total_samples_per_pixel=size,
@@ -679,6 +687,7 @@ class RenderWorkflowTest(unittest.TestCase):
     def test_adaptive_planning_rejects_conflicts_before_publication(self):
         job, args = self.sequence_fixture()
         for values in [dict(adaptive_orbit_mib=-1), dict(trace_weight=2),
+                       dict(options=["--", "--adaptive-orbit-mib", "4"]),
                        dict(adaptive_orbit_mib=4, orbit_map_in=Path("map")),
                        dict(adaptive_orbit_mib=4, options=["--", "--orbit-cache-mib", "4"]),
                        dict(adaptive_orbit_mib=4, trace_weight=0),

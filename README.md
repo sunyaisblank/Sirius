@@ -387,18 +387,26 @@ uses the maximum poses per row from `row_pose_runs`. It multiplies the
 temporal and spatial counts per frame. The plan reports their sum as
 `total_samples_per_pixel`.
 This measures requested sampling work before orbit reuse. For eligible
-sequences, `orbit_cache.traced_samples_per_pixel_if_enabled` counts only
-the samples needed to build maps in one invocation. Splitting a sequence
+sequences, `orbit_cache.traced_samples_per_pixel_if_enabled` counts
+samples traced for maps and direct frames in one invocation. Splitting a sequence
 can repeat map builds. If geometry stays fixed, a constant spatial count
 can be faster because it avoids rebuilding expensive maps.
 
 **Combining orbits and moving cameras.** The [Kerr flyby](scripts/scenes/kerr-flyby.json)
 has 48 frames that share one view geometry and 24 rolling-shutter frames
 that change geometry within each exposure. Use `--adaptive-orbit-mib` to
-give single-geometry frames a memory budget and trace multi-geometry frames
-directly. This avoids building a full map for each band during the swing.
-The scene, backend and budget must support the native `--map-runs` plan.
-Omit `--orbit-cache-mib` and `--orbit-map-in` in this mode.
+set a resident map budget in either the launcher or `sirius render`.
+The renderer traces a frame directly if its geometry varies during exposure
+or its map exceeds the budget. Direct frames leave private maps available
+for the return shot within the same invocation. The scene and backend must
+support orbit caching. Omit `--orbit-cache-mib` and native map file options
+in adaptive mode. The launcher can still manage shared files as shown below.
+
+In an adaptive plan, `direct_frames` counts both reasons for bypassing the
+cache. Compare `peak_map_bytes_if_enabled` with the budget. `minimum_mib`
+describes the largest individual map, including skipped maps. Other memory
+such as the shutter accumulator is separate. Keep the same settings for
+reproducibility since direct and cached calculations can round differently.
 
 ```bash
 flyby() {
@@ -419,8 +427,8 @@ worker's primary range and estimated work. It publishes no job files.
 `--trace-weight N` estimates that tracing a fresh sample costs as much as
 replaying N cached samples. Supply a positive integer based on timings
 for your scene and hardware. Here 25 is illustrative. Without explicit
-worker weights the launcher assumes equal capacity. The estimate charges
-one build per uninterrupted view, or one per shared map across revisits.
+worker weights the launcher assumes equal capacity. The estimate remembers
+the last private view across direct frames and charges each shared map once.
 Process restarts, worker boundaries and encoding can change actual times.
 Keep the adaptive budget fixed throughout a job. Weights can change between
 runs without invalidating existing frames.

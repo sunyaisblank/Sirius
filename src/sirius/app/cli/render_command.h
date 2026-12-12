@@ -46,11 +46,13 @@ class RenderCommand : public Command {
         std::shared_ptr<render::StarfieldTexture> texture;
         std::shared_ptr<render::OrbitCache> orbit_cache;
         bool thermal;
+        bool direct;
     };
     int ExecuteSequence(const SiriusConfig& config, const GlobalOptions& globals);
     std::optional<std::string> sequence_path_;
     std::size_t orbit_budget_ = 0;
     std::optional<std::string> map_path_;
+    bool adaptive_orbit_ = false;
     bool load_map_ = false;
     bool plan_sequence_ = false;
     bool pose_runs_ = false;

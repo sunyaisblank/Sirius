@@ -159,6 +159,7 @@ def sample_runs(plan, *, trace_weight=1, shared_keys=()):
     # Charge a persistent map once even when the edit revisits the view.
     geometry = iter(plan["map_runs"]) if trace_weight != 1 else None
     seen = set()
+    private = None
     remaining = row_remaining = map_remaining = 0
     row_stream = iter(rows)
     stream = iter(spatial)
@@ -175,9 +176,14 @@ def sample_runs(plan, *, trace_weight=1, shared_keys=()):
             if geometry is not None:
                 if not map_remaining:
                     map_remaining, key, _ = next(geometry)
-                    cold = bool(key) and key not in seen
+                    # A direct interval leaves the last private view resident.
+                    # A shared file needs a separate process, so reset there.
+                    cold = bool(key) and key != private and key not in seen
                     if key in shared_keys:
                         seen.add(key)
+                        private = None
+                    elif key:
+                        private = key
                 overlap = min(overlap, map_remaining)
                 if not key:
                     cost *= trace_weight
@@ -325,11 +331,10 @@ class SharedMaps:
         self.starts, self.keys = [], []
         frame = plan["first"]
         for length, key, _ in runs:
-            # None keeps a private cache. An empty identity means the
-            # frame itself spans distinct geometries, so bypass it on request.
+            # The native adaptive renderer retains private maps across direct
+            # intervals. Only shared files require separate invocations.
             selected = key if key in self.files else None
             if adaptive and not key:
-                selected = ""
                 self.direct_frames += length
             if not self.keys or selected != self.keys[-1]:
                 self.starts.append(frame)
@@ -533,7 +538,7 @@ def run(args):
     flags = args.options
     if flags and flags[0] == "--":
         flags = flags[1:]
-    reserved = {"--develop", "--frames", "--shot", "--plan-sequence", "--pose-runs", "--map-runs", "--sequence", "--output", "-o",
+    reserved = {"--adaptive-orbit-mib", "--develop", "--frames", "--shot", "--plan-sequence", "--pose-runs", "--map-runs", "--sequence", "--output", "-o",
                 "--config", "--orbit-map-out", "--orbit-map-in", "--cpu", "--gpu", "--backend"}
     if adaptive and "--orbit-cache-mib" in flags:
         raise ValueError("use --adaptive-orbit-mib without --orbit-cache-mib")
@@ -592,7 +597,7 @@ def run(args):
         if source and hashes["exr_job"] != source.job:
             raise ValueError("EXR manifest changed during planning")
 
-        cache_flags = ["--orbit-cache-mib", str(adaptive)] if adaptive else []
+        cache_flags = ["--adaptive-orbit-mib", str(adaptive)] if adaptive else []
 
         def request(interval):
             if source:
@@ -698,7 +703,8 @@ def run(args):
             nonlocal rendered
 
             def execute(low, high, map_args):
-                cache = cache_flags if key != "" else []
+                # Persistent map I/O requires the strict single-map path.
+                cache = ["--orbit-cache-mib", str(adaptive)] if adaptive and key else cache_flags
                 response = invoke([*command, *cache, "--frames", str(low), str(high), *map_args], env)
                 if source:
                     source.check(response, low, high, "Complete")
@@ -780,7 +786,7 @@ def main():
                         help="select output frames of --edit, excluding END")
     parser.add_argument("--orbit-map-in", type=Path)
     parser.add_argument("--adaptive-orbit-mib", type=int, metavar="MIB",
-                        help="use this cache budget only on frames with one orbit geometry")
+                        help="trace directly if a frame changes geometry or its map exceeds this MiB budget")
     parser.add_argument("--trace-weight", type=int, metavar="N",
                         help="cost of tracing a sample relative to replay with --adaptive-orbit-mib")
     parser.add_argument("--plan-only", action="store_true",
