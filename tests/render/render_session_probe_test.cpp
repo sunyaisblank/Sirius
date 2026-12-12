@@ -1513,6 +1513,120 @@ TEST(RenderSessionProbe, CameraShutterResolvesLinearStillsBeforeDisplayAndCancel
     EXPECT_FALSE(invalid.Configure(config));
 }
 
+TEST(RenderSessionProbe, OrbitCacheMatchesIndependentRotatedKerrCameraAndShutter) {
+    using sirius::render::OrbitCache;
+    const ScopedTemporaryDirectory directory("sirius-orbit");
+    auto texture = std::make_shared<sirius::render::StarfieldTexture>();
+    auto cache = std::make_shared<OrbitCache>(OrbitCache::RequiredBytes(5, 4, 3));
+    SessionConfig config;
+    config.width = 5;
+    config.height = 4;
+    config.samples_per_pixel = 3;
+    config.thread_count = 4;
+    config.tile_size = 2;
+    config.metric_id = sirius::core::MetricId::Kerr;
+    config.black_hole_spin = 0.9;
+    config.observer_distance = 30;
+    config.observer_inclination = 1.38;
+    config.camera_beta_up = 0.04;
+    config.camera_beta_right = -0.1;
+    config.lens_type = sirius::core::LensType::ThinLens;
+    config.orbit_cache = cache;
+    const auto render = [&](SessionConfig scene, const char* file) {
+        scene.output_path = (directory.path() / file).string();
+        RenderSession session(texture);
+        if (auto configured = session.Configure(scene); !configured) {
+            ADD_FAILURE() << configured.error().Description();
+            return std::vector<float>{};
+        }
+        EXPECT_EQ(session.Execute(), SessionState::Complete) << session.GetErrorMessage();
+        return session.GetDisplayBuffer().SnapshotFloatData();
+    };
+    const auto centre = render(config, "reference.exr");
+    EXPECT_EQ(cache->Builds(), 1u);
+    EXPECT_EQ(cache->Hits(), 0u);
+    config.observer_azimuth = -0.7;
+    const auto rotated = render(config, "rotated.exr");
+    EXPECT_NE(centre, rotated);
+    EXPECT_EQ(cache->Hits(), 1u);
+    auto direct = config;
+    direct.orbit_cache.reset();
+    const auto independent = render(direct, "independent.exr");
+    ASSERT_EQ(independent.size(), 80u);
+    ASSERT_EQ(rotated.size(), independent.size());
+    for (std::size_t i = 0; i < rotated.size(); ++i)
+        EXPECT_NEAR(rotated[i], independent[i], 1e-5 * std::max(1.0f, independent[i])) << i;
+
+    auto other = config;
+    other.observer_azimuth = 0;
+    config.frame_timing = {1, 24, 180, {config, other}};
+    const auto mean = render(config, "mean.exr");
+    ASSERT_EQ(mean.size(), centre.size());
+    for (std::size_t i = 0; i < mean.size(); ++i)
+        EXPECT_EQ(mean[i], static_cast<float>((static_cast<double>(rotated[i]) + centre[i]) / 2));
+    EXPECT_EQ(cache->Builds(), 1u);
+    EXPECT_EQ(cache->Hits(), 3u);
+    config.frame_timing.reset();
+    config.observer_inclination += 0.05;
+    EXPECT_NE(render(config, "changed.exr"), rotated);
+    EXPECT_EQ(cache->Builds(), 2u);
+    EXPECT_EQ(cache->Hits(), 3u);
+}
+
+TEST(RenderSessionProbe, OrbitCacheRejectsUnsupportedScenesAndDiscardsCancelledMap) {
+    using sirius::render::OrbitCache;
+    SessionConfig config;
+    config.width = config.height = 2;
+    config.tile_size = config.samples_per_pixel = 1;
+    config.enable_parallel_rendering = false;
+    config.write_output = false;
+    const auto bytes = OrbitCache::RequiredBytes(2, 2, 1);
+    config.orbit_cache = std::make_shared<OrbitCache>(bytes - 1);
+    EXPECT_TRUE(SessionConfigIssue(config));
+    const auto cache = std::make_shared<OrbitCache>(bytes);
+    config.orbit_cache = cache;
+    config.point_starfield = true;
+    EXPECT_TRUE(SessionConfigIssue(config));
+    config.point_starfield = false;
+    config.enable_volumetric_disk = true;
+    EXPECT_TRUE(SessionConfigIssue(config));
+    config.enable_volumetric_disk = false;
+    auto texture = std::make_shared<sirius::render::StarfieldTexture>();
+    RenderSession cancelled(texture);
+    ASSERT_TRUE(cancelled.Configure(config));
+    cancelled.SetProgressCallback([&](float, int, int, double) { (void)cancelled.Cancel(); });
+    ASSERT_EQ(cancelled.Execute(), SessionState::Cancelled);
+    EXPECT_EQ(cache->Builds(), 0u);
+    RenderSession next(texture);
+    ASSERT_TRUE(next.Configure(config));
+    ASSERT_EQ(next.Execute(), SessionState::Complete);
+    EXPECT_EQ(cache->Builds(), 1u);
+    EXPECT_EQ(cache->Hits(), 0u);
+    config.observer_azimuth = 1.1;
+    RenderSession rotated(texture);
+    ASSERT_TRUE(rotated.Configure(config));
+    ASSERT_EQ(rotated.Execute(), SessionState::Complete);
+    EXPECT_EQ(cache->Hits(), 1u);
+    auto direct = config;
+    direct.orbit_cache.reset();
+    RenderSession independent(texture);
+    ASSERT_TRUE(independent.Configure(direct));
+    ASSERT_EQ(independent.Execute(), SessionState::Complete);
+    const auto cached = rotated.GetDisplayBuffer().SnapshotFloatData();
+    const auto reference = independent.GetDisplayBuffer().SnapshotFloatData();
+    ASSERT_EQ(reference.size(), 16u);
+    ASSERT_EQ(cached.size(), reference.size());
+    for (std::size_t i = 0; i < cached.size(); ++i)
+        EXPECT_NEAR(cached[i], reference[i], 1e-5 * std::max(1.0f, reference[i])) << i;
+
+    config.disk_temperature_scale *= 0.9f;
+    RenderSession colour(texture);
+    ASSERT_TRUE(colour.Configure(config));
+    ASSERT_EQ(colour.Execute(), SessionState::Complete);
+    EXPECT_EQ(cache->Builds(), 2u);
+    EXPECT_EQ(cache->Hits(), 1u);
+}
+
 TEST(RenderSessionProbe, SharedCpuRowsPublishWholeClippedTilesOnce) {
     const ScopedTemporaryDirectory directory("sirius-shared-rows");
     SessionConfig config;

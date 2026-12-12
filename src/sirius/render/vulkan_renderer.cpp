@@ -617,7 +617,11 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
         const auto threads = std::thread::hardware_concurrency();
         workers = std::min<std::size_t>({owner.plan.work_count, 64, threads > 1 ? threads - 1 : 1});
     }
-    RenderSession session(executor, static_cast<int>(workers), work_edge, std::move(texture));
+    std::optional<OrbitCache::Device> orbit_device;
+    if (config.orbit_cache)
+        orbit_device = OrbitCache::Device{info, owner.device_index, RungName(rung), certified_escape};
+    RenderSession session(executor, static_cast<int>(workers), work_edge, std::move(texture),
+                          std::move(orbit_device));
     auto worker_config = config;
     worker_config.write_output = false;
     worker_config.output_path = SessionConfig{}.output_path;

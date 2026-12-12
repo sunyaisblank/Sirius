@@ -100,6 +100,7 @@ std::string SequenceFrameJson(const SessionConfig& config) {
         {"azimuth_radians", config.observer_azimuth},
         {"display_exposure", config.exposure},
         {"scene", nlohmann::json::parse(SessionSceneEvidenceJson(config, count))}};
+    if (config.orbit_cache) frame["orbit_reference_azimuth_radians"] = 0.0;
     const auto& timing = *config.frame_timing;
     if (timing.shot) {
         const auto& shot = *timing.shot;
@@ -277,6 +278,10 @@ std::string VulkanRenderEvidenceJson(const SessionConfig& config, const VulkanRe
             {"read_buffer_bytes", timing.read_buffer_bytes},
             {"pipeline_creations", timing.pipeline_creations}};
     }
+    if (config.orbit_cache)
+        evidence["orbit_cache"] = {{"reference_azimuth_radians", 0.0},
+                                   {"observer_azimuth_radians", config.observer_azimuth},
+                                   {"reused", stats.camera_batches == 0}};
     return evidence.dump();
 }
 

@@ -545,6 +545,11 @@ TEST(RenderCommandParse, SequenceNamedShotMatchesCrossCutRangeWithoutBleed) {
     EXPECT_NE(run("bad", {"--shot", "missing"}), 0);
     EXPECT_NE(run("bad", {"--shot", "two", "--frames", "2", "3"}), 0);
     EXPECT_NE(run("bad", {"--shot", "one", "--shot", "two"}), 0);
+    EXPECT_NE(run("bad", {"--orbit-cache-mib", "0"}), 0);
+    EXPECT_NE(run("bad", {"--orbit-cache-mib", "1", "--orbit-cache-mib", "2"}), 0);
+    // A valid budget still cannot authorise an unsupported metric.
+    EXPECT_NE(run("bad", {"--orbit-cache-mib", "1"}), 0);
+    EXPECT_FALSE(std::filesystem::exists(dir.path() / "bad-00000000.png"));
     ASSERT_EQ(run("selected", {"--shot", "two"}), 0);
     EXPECT_FALSE(std::filesystem::exists(dir.path() / "selected-00000001.png"));
     ASSERT_EQ(run("range", {"--frames", "1", "3"}), 0);

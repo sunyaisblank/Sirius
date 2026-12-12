@@ -206,6 +206,13 @@ bool SampleSourceSkyMaps(IMetric& metric, const Vec4& position, const Vec4& tang
 
 }  // namespace
 
+std::optional<Vec4> GeodesicTracer::ProjectTerminalSky(IMetric& metric, const Vec4& position,
+                                                       const Vec4& tangent) {
+    const auto sky = SampleEulerianSky(metric, position, tangent);
+    if (!sky) return std::nullopt;
+    return sky->world_direction;
+}
+
 bool GeodesicTracer::FindDiskIntersection(const Vec4& start_position, const Vec4& start_tangent,
                                           const Vec4& end_position, const Vec4& end_tangent,
                                           double d_lambda, float& intersection_r,

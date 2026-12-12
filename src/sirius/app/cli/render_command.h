@@ -10,6 +10,7 @@
 
 namespace sirius::render {
 class StarfieldTexture;
+class OrbitCache;
 }
 
 namespace sirius::app {
@@ -41,9 +42,11 @@ class RenderCommand : public Command {
         int end;
         const CameraSequence& program;
         std::shared_ptr<render::StarfieldTexture> texture;
+        std::shared_ptr<render::OrbitCache> orbit_cache;
     };
     int ExecuteSequence(const SiriusConfig& config, const GlobalOptions& globals);
     std::optional<std::string> sequence_path_;
+    std::size_t orbit_budget_ = 0;
     std::optional<std::string> shot_name_;
     std::optional<std::pair<int, int>> frame_range_;
 

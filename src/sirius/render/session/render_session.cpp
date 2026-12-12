@@ -223,6 +223,17 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
     if (config.samples_per_pixel < 1 || config.samples_per_pixel > 4096) {
         return "samples per pixel must be between 1 and 4096";
     }
+    if (config.orbit_cache) {
+        if ((config.metric_id != MetricId::Kerr && config.metric_id != MetricId::Schwarzschild) ||
+            config.point_starfield || config.ray_bundles || config.enable_volumetric_disk ||
+            config.enable_turbulence || config.color_mode != core::color_modes::Mode::TrueColor)
+            return "orbit cache requires a Kerr or Schwarzschild TrueColor texture scene "
+                   "without bundles, volumetric emission or turbulence";
+        const auto bytes =
+            OrbitCache::RequiredBytes(config.width, config.height, config.samples_per_pixel);
+        if (bytes > config.orbit_cache->Budget())
+            return "orbit cache requires " + std::to_string(bytes) + " bytes";
+    }
     if (config.ray_bundles && config.metric_id != MetricId::Minkowski &&
         config.metric_id != MetricId::Schwarzschild && config.metric_id != MetricId::Kerr) {
         return "ray-bundle curvature transport is represented only for Minkowski, Schwarzschild, "
@@ -551,6 +562,48 @@ void RenderSession::OnEnterState(SessionState state) {
 // =============================================================================
 // Initialisation.
 // =============================================================================
+base::Expected<void> RenderSession::PrepareOrbit() {
+    if (external_step_executor_ && !orbit_device_)
+        return base::Fail(base::ErrorDomain::kConfiguration, "prepare orbit cache",
+                          "device identity is required for retained transport reuse");
+    auto& cache = *config_.orbit_cache;
+    if (cache.busy_.test_and_set())
+        return base::Fail(base::ErrorDomain::kConfiguration, "prepare orbit cache",
+                          "cache already in use by another render");
+    orbit_ = &cache;
+    // Always trace at the same reference meridian, including standalone
+    // ranges. Rotate escape events before projecting onto the fixed sky.
+    SessionCamera camera = config_;
+    camera.observer_azimuth = 0;
+    orbit_key_ = OrbitCache::Key{camera,
+                                 config_.width,
+                                 config_.height,
+                                 config_.samples_per_pixel,
+                                 config_.metric_id,
+                                 config_.black_hole_mass,
+                                 config_.black_hole_spin,
+                                 config_.enable_disk,
+                                 config_.doppler_beaming,
+                                 config_.temperature_model,
+                                 config_.disk_temperature_scale,
+                                 orbit_device_};
+    orbit_cos_ = std::cos(config_.observer_azimuth);
+    orbit_sin_ = std::sin(config_.observer_azimuth);
+    reuse_orbit_ = cache.key_ == orbit_key_;
+    if (!reuse_orbit_) {
+        cache.key_.reset();
+        const auto count =
+            static_cast<std::size_t>(config_.width) * config_.height * config_.samples_per_pixel;
+        // Release the old map before growing to respect the requested limit.
+        if (count > cache.samples_.capacity())
+            std::vector<OrbitCache::Sample>().swap(cache.samples_);
+        cache.samples_.assign(count, {});
+    }
+    std::clog << "[Session] Orbit cache " << (reuse_orbit_ ? "hit" : "build") << " at azimuth "
+              << config_.observer_azimuth << " rad" << std::endl;
+    return {};
+}
+
 base::Expected<void> RenderSession::Initialise() {
     if (progress_.GetCancellationToken().IsCancelled()) {
         fsm_.Process(SessionEvent::Cancel);
@@ -597,6 +650,10 @@ base::Expected<void> RenderSession::Initialise() {
         return {};
     }
 
+    if (config_.orbit_cache) {
+        if (auto prepared = PrepareOrbit(); !prepared) return prepared;
+    }
+
     // Construct through the same authority probed by the non-render backend
     // estate. Charge and spin remain dimensionless at this boundary; the
     // factory performs their one owned conversion to geometric lengths.
@@ -616,7 +673,7 @@ base::Expected<void> RenderSession::Initialise() {
     CameraConfig camera_config;
     camera_config.r = config_.observer_distance;
     camera_config.theta = config_.observer_inclination;
-    camera_config.phi = config_.observer_azimuth;
+    camera_config.phi = orbit_ ? 0.0 : config_.observer_azimuth;
     camera_config.fov = config_.camera_fov;
     camera_config.width = config_.width;
     camera_config.height = config_.height;
@@ -1269,6 +1326,18 @@ void RenderSession::RecordFailure(const base::Error& error) {
 }
 
 void RenderSession::OnSessionEnd(SessionState state) {
+    if (orbit_) {
+        if (state == SessionState::Complete) {
+            if (reuse_orbit_) {
+                ++orbit_->hits_;
+            } else {
+                orbit_->key_ = std::move(orbit_key_);
+                ++orbit_->builds_;
+            }
+        }
+        orbit_->busy_.clear();
+        orbit_ = nullptr;
+    }
     if (!external_step_executor_) {
         std::clog << "\n[Session] Finished with state: " << StateName(state) << std::endl;
     } else if (config_.verbose_diagnostics) {

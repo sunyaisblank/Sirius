@@ -234,6 +234,24 @@ through the coupled path, where exact Minkowski formulas avoid evaluating
 curved-metric expressions without changing the tableau, dense polynomial or
 admission budgets.
 
+For stationary Kerr and Schwarzschild texture sequences the optional orbit
+cache uses the axial isometry. The local camera basis, velocity and pupil
+rotate with the observer. Null geodesics and their disk events therefore
+rotate by the same angle. A stationary axisymmetric disk has invariant
+temperature and frequency transfer at the rotated event. The distant
+texture is fixed in world coordinates, so an escape stores its Cartesian
+position and four-tangent. Each pose rotates both before reconstructing the
+fixed-axis Eulerian frame and sampling the texture. This happens before
+spatial or temporal averaging. No image resampling occurs.
+
+Each process keeps one map keyed by camera parameters other than azimuth,
+scene, sample count, dimensions and backend. The device key also binds the
+selected inventory, precision and spherical continuation policy. A fresh
+range uses the same zero-azimuth trace as a full run. An exclusive session
+owns the map while its workers fill disjoint sample slots. Only completion
+publishes a new key. Changing a key discards the old map before growing the
+buffer. Cancellation and failure cannot publish an incomplete map.
+
 Each coupled CPU RK45 attempt owns a private workspace. The full step
 and the first half start with the same position, tangent and four variation
 columns, so they share the initial geometry and variation derivative. The

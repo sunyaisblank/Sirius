@@ -242,6 +242,39 @@ For flat-space texture previews without ray bundles, both backends compute
 one observer frame per camera pose. The lens still projects every sample,
 and the constant ray direction gives the exact escape direction.
 
+#### Reusing Kerr and Schwarzschild orbits
+
+The [two-second Kerr orbit](scripts/scenes/kerr-orbit.json) rotates the
+observer through 60 degrees at fixed radius and inclination. Use the optional
+orbit cache when azimuth changes but the camera geometry stays fixed.
+
+```bash
+mkdir -p renders/kerr-orbit
+sirius render --cpu -m Kerr -a 0.9 -w 128 -h 128 -s 1 --tile-size 16 \
+  --sequence scripts/scenes/kerr-orbit.json --orbit-cache-mib 1 \
+  -o 'renders/kerr-orbit/kerr-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/kerr-orbit/kerr-{frame}.png' \
+  --frames 0 48 --fps 24 -o renders/kerr-orbit/preview.png
+```
+
+The first pose traces the full scene at azimuth zero. Each subsequent pose
+reuses the stationary disk radiance and rotates each escape position and tangent
+before projecting onto the fixed sky and filtering the texture. This
+preserves the individual spatial and shutter samples. Changes to inclination,
+distance, optics, velocity, sampling, disk or metric settings require a fresh
+map. Display exposure can vary freely. Each process builds its own map,
+so keep a long orbit together on one worker when possible.
+
+`--orbit-cache-mib` limits the host memory for one map. At 64 bytes per
+pixel per spatial sample, 1920 × 1080 at 4 spp needs 507 MiB, in addition
+to the render buffers and any shutter accumulator. The render declines
+before starting if the budget is insufficient. CLI JSON reports builds and
+hits. EXR records the reference meridian and the requested observer pose.
+Use TrueColor with a sky texture and either a stationary thin disk or no
+disk. Point catalogues, bundles and volumetric emission require the full
+path. The cache is off by default. Independent integrations at other
+azimuths can differ numerically, particularly near critical rays.
+
 #### Multi-shot timelines
 
 The [four-second timeline](scripts/scenes/timeline.json) cuts from a wide

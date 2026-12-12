@@ -1341,6 +1341,52 @@ TEST(VulkanRenderSession, CpuVulkanAgreeOnMorrisThorneGeometryWithinStatisticalB
         << "throat-shadow fractions diverge between the backends";
 }
 
+TEST(VulkanRenderSession, OrbitCacheSeparatesDeviceTransportFromCpuAndReusesEscapes) {
+    using namespace sirius::render;
+    const auto devices = EnumerateVulkanDevices();
+    ASSERT_TRUE(devices) << devices.error().Description();
+    if (devices->empty()) GTEST_SKIP() << "no Vulkan device present";
+    SessionConfig config;
+    config.metric_id = sirius::core::MetricId::Kerr;
+    config.black_hole_spin = 0.5;
+    config.enable_disk = false;
+    config.width = 3;
+    config.height = 2;
+    config.samples_per_pixel = 1;
+    config.write_output = false;
+    const auto cache = std::make_shared<OrbitCache>(OrbitCache::RequiredBytes(3, 2, 1));
+    config.orbit_cache = cache;
+    auto texture = std::make_shared<StarfieldTexture>();
+    RenderSession cpu(texture);
+    ASSERT_TRUE(cpu.Configure(config));
+    ASSERT_EQ(cpu.Execute(), SessionState::Complete);
+    ASSERT_EQ(cache->Builds(), 1u);
+    config.backend = RenderBackend::Vulkan;
+    DisplayBuffer display;
+    display.Initialise(config.width, config.height);
+    const auto initial = RenderVulkanToDisplay(config, display, {}, {}, {}, texture);
+    ASSERT_TRUE(initial) << initial.error().Description();
+    EXPECT_GT(initial->camera_batches, 0u);
+    EXPECT_EQ(cache->Builds(), 2u);
+    const auto first = display.SnapshotFloatData();
+    config.observer_azimuth = 0.43;
+    const auto reused = RenderVulkanToDisplay(config, display, {}, {}, {}, texture);
+    ASSERT_TRUE(reused) << reused.error().Description();
+    EXPECT_EQ(cache->Hits(), 1u);
+    EXPECT_EQ(reused->camera_batches, 0u);
+    EXPECT_EQ(reused->accepted_intervals, 0u);
+    const auto rotated = display.SnapshotFloatData();
+    EXPECT_NE(first, rotated);
+    config.orbit_cache.reset();
+    const auto direct = RenderVulkanToDisplay(config, display, {}, {}, {}, texture);
+    ASSERT_TRUE(direct) << direct.error().Description();
+    const auto independent = display.SnapshotFloatData();
+    ASSERT_EQ(independent.size(), 24u);
+    ASSERT_EQ(rotated.size(), independent.size());
+    for (std::size_t i = 0; i < rotated.size(); ++i)
+        EXPECT_NEAR(rotated[i], independent[i], 1e-5) << i;
+}
+
 TEST(VulkanRenderSession, FlatTextureUsesDeviceLaunchAndMatchesIntegratedMovingThinLens) {
     using namespace sirius::render;
     const auto devices = EnumerateVulkanDevices();

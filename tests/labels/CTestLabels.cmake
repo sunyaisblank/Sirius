@@ -1620,6 +1620,8 @@ set_tests_properties(
     RenderSessionProbe.LaterGoodCameraSampleCannotEraseCpuNumericalFailure
     RenderSessionProbe.NumericalRayFailureKeepsCpuTilesPrivateAndPreventsOutput
     RenderSessionProbe.OnePointRegionFeedsConcurrentDeviceProbesAndCancelsPrivately
+    RenderSessionProbe.OrbitCacheMatchesIndependentRotatedKerrCameraAndShutter
+    RenderSessionProbe.OrbitCacheRejectsUnsupportedScenesAndDiscardsCancelledMap
     RenderSessionProbe.PhysicalPointBlocksPreservePartialEdgesAndNonSquareSamples
     RenderSessionProbe.PhysicalPointDetectorCompletesAMovingThinLensKerrFrame
     RenderSessionProbe.PointStarfieldRejectsValuesItsGeneratorWouldClamp
@@ -1661,6 +1663,7 @@ set_tests_properties(
     VulkanRenderSession.Kerr160x120CompletesAcrossMultipleGovernedTiles
     VulkanRenderSession.KerrNearExtremalBardeenBoundaryAt1080p
     VulkanRenderSession.NonSquareMultisamplingCameraAndLensReachLiveKernel
+    VulkanRenderSession.OrbitCacheSeparatesDeviceTransportFromCpuAndReusesEscapes
     VulkanRenderSession.ProceduralVolumetricTurbulenceReachesLiveKernel
     VulkanRenderSession.RetainedMovingThinLensKerrDetectorMatchesCpuLinearRadiance
     VulkanRenderSession.ThinAndVolumetricDopplerSuppressionAffectLiveEmission

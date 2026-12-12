@@ -73,6 +73,7 @@ Render a black hole visualization using geodesic ray tracing.
 
 Sequence Options:
   --sequence <file>         Camera tracks or shots in JSON. Use {frame} in the output filename.
+  --orbit-cache-mib <MiB>   Reuse stationary Kerr/Schwarzschild rays across azimuth changes
   --shot <name>             Render one named shot using global frame numbers
   --frames <first> <end>    Zero-based range with exclusive end (default: whole sequence)
   --azimuth <deg>           Observer azimuth (-360 to 360)
@@ -176,6 +177,7 @@ int RenderCommand::Execute(const std::vector<std::string>& args, const GlobalOpt
     // Command objects are reusable through the router/test seam. Backend intent
     // belongs to this invocation and must never leak from an earlier --gpu run.
     sequence_path_.reset();
+    orbit_budget_ = 0;
     frame_range_.reset();
     shot_name_.reset();
     gpu_backend_requested_ = IsGpuBackendName(config.backend.preferred);
@@ -216,6 +218,9 @@ int RenderCommand::Execute(const std::vector<std::string>& args, const GlobalOpt
     }
 
     if (sequence_path_) return ExecuteSequence(config, globals);
+    if (orbit_budget_)
+        return cli::CommandFailure(globals.json_output, "arguments",
+                                   "--orbit-cache-mib requires --sequence");
     if (frame_range_ || shot_name_ ||
         config.render.output_path.find("{frame}") != std::string::npos)
         return cli::CommandFailure(globals.json_output, "arguments",
@@ -244,6 +249,15 @@ std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std:
             } else if (arg == "--sequence" && i + 1 < args.size()) {
                 if (sequence_path_) return std::unexpected("duplicate --sequence");
                 sequence_path_ = args[++i];
+            } else if (arg == "--orbit-cache-mib" && i + 1 < args.size()) {
+                if (orbit_budget_) return std::unexpected("duplicate --orbit-cache-mib");
+                const int mib = ParseInteger(args[++i]);
+                constexpr std::size_t unit = 1024 * 1024;
+                if (mib < 1 ||
+                    static_cast<std::size_t>(mib) > std::numeric_limits<std::size_t>::max() / unit)
+                    return std::unexpected(
+                        "expected a positive representable orbit cache size in MiB");
+                orbit_budget_ = static_cast<std::size_t>(mib) * unit;
             } else if (arg == "--shot" && i + 1 < args.size()) {
                 if (shot_name_) return std::unexpected("duplicate --shot");
                 shot_name_ = args[++i];
@@ -595,6 +609,15 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         return shot;
     };
 
+    std::shared_ptr<render::OrbitCache> orbit_cache;
+    if (orbit_budget_) {
+        orbit_cache = std::make_shared<render::OrbitCache>(orbit_budget_);
+        auto session = MakeSessionConfig(sample(first));
+        if (!session) return fail(session.error().Description());
+        session->orbit_cache = orbit_cache;
+        if (auto issue = render::SessionConfigIssue(*session)) return fail(*issue);
+    }
+
     // Check every requested sample, including coupled intermediate lens and speed
     // constraints, before spending any render work. Keep only one frame in memory.
     for (int index = first; index < end; ++index) {
@@ -635,7 +658,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         const auto shot = sample(index);
         if (!globals.json_output) PrintConfig(shot, globals.verbose);
         const int result = ExecuteSession(shot, globals, gpu_backend_requested_,
-                                          Frame{index, first, end, *sequence, texture});
+                                          Frame{index, first, end, *sequence, texture, orbit_cache});
         if (result != 0) return result;
     }
     return 0;
@@ -651,6 +674,7 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
     auto session_config = std::move(*adapted);
     session_config.verbose_diagnostics = globals.verbose;
     if (frame) {
+        session_config.orbit_cache = frame->orbit_cache;
         const auto& program = frame->program;
         auto& timing = session_config.frame_timing.emplace();
         timing.index = frame->index;
@@ -721,6 +745,10 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
                              {"fps", frame->program.Fps()},
                              {"completed", frame->index - frame->first +
                                                (result == render::SessionState::Complete ? 1 : 0)}};
+            if (const auto& cache = frame->orbit_cache)
+                j["sequence"]["orbit_cache"] = {{"builds", cache->Builds()},
+                                                {"hits", cache->Hits()},
+                                                {"budget_bytes", cache->Budget()}};
             const auto& info = frame->program.ShotAt(frame->index);
             if (!info.name.empty())
                 j["sequence"]["shot"] = {{"name", info.name},

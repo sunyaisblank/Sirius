@@ -109,6 +109,33 @@ RenderSession::PixelResult RenderSession::ShadeDiskHit(const TraceResult& result
     return px;
 }
 
+std::optional<RenderSession::PixelResult> RenderSession::ResolveOrbitSample(
+    const OrbitCache::Sample& sample) const {
+    const auto& v = sample.values;
+    if (!sample.sky)
+        return PixelResult{static_cast<float>(v[0]), static_cast<float>(v[1]),
+                           static_cast<float>(v[2])};
+
+    // The observer tetrad is orthonormalized from fixed Cartesian seeds.
+    // Rotate the native event before projecting, never the local components.
+    // The admitted metrics are stationary, so the event time can be zero.
+    const auto rotate = [&](double time, double x, double y, double z) {
+        core::Vec4 vector;
+        vector(0) = time;
+        vector(1) = orbit_cos_ * x - orbit_sin_ * y;
+        vector(2) = orbit_sin_ * x + orbit_cos_ * y;
+        vector(3) = z;
+        return vector;
+    };
+    const auto& k = sample.tangent;
+    const auto direction = GeodesicTracer::ProjectTerminalSky(*metric_, rotate(0, v[0], v[1], v[2]),
+                                                              rotate(k[0], k[1], k[2], k[3]));
+    if (!direction) return std::nullopt;
+    PixelResult pixel;
+    SampleStarfield(*direction, pixel.r, pixel.g, pixel.b);
+    return pixel;
+}
+
 RenderSession::PixelResult RenderSession::ShadeEscaped(const TraceResult& result) const {
     PixelResult px;
     if (config_.point_starfield && star_index_ && star_index_->Size() > 0) {
@@ -471,6 +498,33 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                         fail_sample("render cancelled");
                         return;
                     }
+                    const auto accumulate = [&](float sr, float sg, float sb) {
+                        if (!std::isfinite(sr) || !std::isfinite(sg) || !std::isfinite(sb)) {
+                            fail_sample("non-finite sample radiance");
+                            return;
+                        }
+                        auto& accumulated = result.pixels[pixel_index];
+                        accumulated.r += sr;
+                        accumulated.g += sg;
+                        accumulated.b += sb;
+                        if (!std::isfinite(accumulated.r) || !std::isfinite(accumulated.g) ||
+                            !std::isfinite(accumulated.b)) {
+                            fail_sample("non-finite accumulated radiance");
+                        }
+                    };
+                    OrbitCache::Sample* slot = nullptr;
+                    if (orbit_) {
+                        const auto pixel =
+                            static_cast<std::size_t>(py_coord) * config_.width + px_coord;
+                        slot =
+                            &orbit_->samples_[pixel * config_.samples_per_pixel + current_sample];
+                        if (reuse_orbit_) {
+                            const auto value = ResolveOrbitSample(*slot);
+                            if (!value) return fail_sample("invalid cached sky projection");
+                            accumulate(value->r, value->g, value->b);
+                            return;
+                        }
+                    }
                     const auto projection = camera_->ProjectFilmForObserver(
                         static_cast<double>(px_coord) + sample.image_u,
                         static_cast<double>(py_coord) + sample.image_v, sample.pupil_u,
@@ -568,7 +622,21 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
 
                         case TraceResult::Outcome::Escaped: {
                             if (!physical_point_detector) {
-                                PixelResult esc = ShadeEscaped(trace_result);
+                                PixelResult esc;
+                                if (slot) {
+                                    if (!trace_result.final_tangent ||
+                                        trace_result.terminal_chart !=
+                                            TraceResult::TerminalChart::MetricNative)
+                                        return fail_sample("invalid orbit escape event");
+                                    const auto& x = trace_result.final_position;
+                                    const auto& k = *trace_result.final_tangent;
+                                    *slot = {{x(1), x(2), x(3)}, {k(0), k(1), k(2), k(3)}, true};
+                                    const auto value = ResolveOrbitSample(*slot);
+                                    if (!value) return fail_sample("invalid orbit sky projection");
+                                    esc = *value;
+                                } else {
+                                    esc = ShadeEscaped(trace_result);
+                                }
                                 sr = esc.r;
                                 sg = esc.g;
                                 sb = esc.b;
@@ -608,18 +676,8 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                         sb += static_cast<float>(shared->samples[pixel_index].rgb[2]);
                     }
 
-                    if (!std::isfinite(sr) || !std::isfinite(sg) || !std::isfinite(sb)) {
-                        fail_sample("non-finite sample radiance");
-                        return;
-                    }
-                    auto& accumulated = result.pixels[pixel_index];
-                    accumulated.r += sr;
-                    accumulated.g += sg;
-                    accumulated.b += sb;
-                    if (!std::isfinite(accumulated.r) || !std::isfinite(accumulated.g) ||
-                        !std::isfinite(accumulated.b)) {
-                        fail_sample("non-finite accumulated radiance");
-                    }
+                    if (slot && !slot->sky) slot->values = {sr, sg, sb};
+                    accumulate(sr, sg, sb);
                 };
                 shade_sample();
                 if (sample_error) return;

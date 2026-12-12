@@ -22,6 +22,7 @@
 
 // Physics integration.
 #include "sirius/backend/cpu/geodesic_tracer.h"
+#include "sirius/backend/device.h"
 #include "sirius/core/camera.h"
 #include "sirius/core/observer_frame.h"
 #include "sirius/core/disk/disk_defaults.h"
@@ -122,6 +123,51 @@ struct SessionCamera {
         core::kDefaultCameraFocusDistance;  // Geometric coordinate length from the camera.
 };
 
+// One sequence-local transfer map. Its exclusive owner writes disjoint
+// sample slots and only a completed render makes the map reusable.
+class OrbitCache {
+  public:
+    explicit OrbitCache(std::size_t bytes) : budget_(bytes) {}
+    struct Device {
+        backend::DeviceInfo info;
+        std::size_t index;
+        std::string precision;
+        bool certified_escape;
+        bool operator==(const Device&) const = default;
+    };
+    static std::uint64_t RequiredBytes(int width, int height, int spp) {
+        return static_cast<std::uint64_t>(width) * height * spp * sizeof(Sample);
+    }
+    std::size_t Budget() const { return budget_; }
+    std::uint64_t Hits() const { return hits_.load(); }
+    std::uint64_t Builds() const { return builds_.load(); }
+
+  private:
+    friend class RenderSession;
+    struct Sample {
+        // Cartesian escape position, or linear RGB for a terminal surface.
+        std::array<double, 3> values{};
+        std::array<double, 4> tangent{};
+        bool sky = false;
+    };
+    struct Key {
+        SessionCamera camera;
+        int width, height, spp;
+        core::MetricId metric;
+        double mass, spin;
+        bool disk, beaming;
+        DiskTemperatureModel model;
+        float temperature;
+        std::optional<Device> device;
+        bool operator==(const Key&) const = default;
+    };
+    const std::size_t budget_;
+    std::atomic_flag busy_{};
+    std::atomic<std::uint64_t> hits_{0}, builds_{0};
+    std::optional<Key> key_;
+    std::vector<Sample> samples_;
+};
+
 // Configuration consumed by the render session.
 struct SessionConfig : SessionCamera {
     int width = 1920;
@@ -152,6 +198,7 @@ struct SessionConfig : SessionCamera {
         std::optional<Shot> shot{};
     };
     std::optional<FrameTiming> frame_timing;
+    std::shared_ptr<OrbitCache> orbit_cache;
 
     // Spacetime identity and parameters; the id comes from the core registry.
     core::MetricId metric_id = core::MetricId::Schwarzschild;
@@ -274,12 +321,14 @@ class RenderSession {
     // Internal device-worker session. It retains Vulkan scene identity and
     // returns linear radiance to the owning renderer's publication boundary.
     RenderSession(backend::TraceStepExecutor& executor, int workers, int tile_edge,
-                  std::shared_ptr<StarfieldTexture> texture = {})
+                  std::shared_ptr<StarfieldTexture> texture = {},
+                  std::optional<OrbitCache::Device> device = {})
         : fsm_(kSessionConfig),
           external_step_executor_(&executor),
           device_workers_(workers),
           device_tile_edge_(tile_edge) {
         starfield_ = std::move(texture);
+        orbit_device_ = std::move(device);
         SetupActions();
     }
     ~RenderSession();
@@ -408,6 +457,13 @@ class RenderSession {
     std::unique_ptr<backend::GeodesicTracer> tracer_;
     std::unique_ptr<core::ICamera> camera_;
     std::optional<core::relativity::ObserverFrame> flat_texture_frame_;
+    std::optional<OrbitCache::Device> orbit_device_;
+    std::optional<OrbitCache::Key> orbit_key_;
+    OrbitCache* orbit_ = nullptr;
+    bool reuse_orbit_ = false;
+    double orbit_cos_ = 1, orbit_sin_ = 0;
+    [[nodiscard]] base::Expected<void> PrepareOrbit();
+    std::optional<PixelResult> ResolveOrbitSample(const OrbitCache::Sample& sample) const;
     PixelBlock pixel_block_;
 
     // Starfield background texture (equirectangular RGBA).

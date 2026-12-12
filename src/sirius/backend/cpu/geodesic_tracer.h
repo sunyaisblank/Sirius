@@ -395,6 +395,11 @@ class GeodesicTracer {
 
     ~GeodesicTracer() = default;
 
+    // Project a metric-native escape event onto the same fixed-axis sky as Trace.
+    static std::optional<sirius::core::Vec4> ProjectTerminalSky(
+        sirius::core::IMetric& metric, const sirius::core::Vec4& position,
+        const sirius::core::Vec4& tangent);
+
     // Trace one camera ray (BL origin, BL-basis direction). Postcondition:
     // result.outcome describes the termination condition.
     TraceResult Trace(const sirius::core::CameraRay& camera_ray);
