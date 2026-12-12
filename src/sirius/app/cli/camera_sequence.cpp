@@ -260,11 +260,12 @@ void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) const {
     for (const auto& [name, keys] : tracks.items()) {
         auto channel = kChannels.find(name);
         const bool angle = name == "shutterAngle", count = name == "shutterSamples";
+        const bool spatial = name == "samplesPerPixel";
         if ((angle || count) && shot.info.shutter.samples == 1)
             throw std::invalid_argument(name + " requires a shutter");
         if (count && shot.info.shutter.profile)
             throw std::invalid_argument("shutterSamples cannot resize a weighted shutter profile");
-        if (!angle && !count && name != "diskFrame" && channel == kChannels.end())
+        if (!angle && !count && !spatial && name != "diskFrame" && channel == kChannels.end())
             throw std::invalid_argument("unknown track " + name);
         if (!keys.is_array() || keys.empty())
             throw std::invalid_argument(name + " requires at least one key");
@@ -277,11 +278,13 @@ void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) const {
                 (!track.keys.empty() && frame <= track.keys.back().frame))
                 throw std::invalid_argument(name + " key indices must increase within the shot");
             Key parsed{frame, key[1].get<double>()};
-            if (count) {
-                if (!key[1].is_number_unsigned() || parsed.value < 2 || parsed.value > 4096 ||
+            if (count || spatial) {
+                const int minimum = spatial ? 1 : 2;
+                if (!key[1].is_number_unsigned() || parsed.value < minimum || parsed.value > 4096 ||
                     (key.size() == 3 && key[2] != "hold"))
-                    throw std::invalid_argument(
-                        "shutterSamples expects integer counts in [2,4096] and hold interpolation");
+                    throw std::invalid_argument(name + " expects integer counts in [" +
+                                                std::to_string(minimum) +
+                                                ",4096] and hold interpolation");
                 parsed.outgoing = Curve::Hold;
             } else if (key.size() == 3) {
                 const auto& curve = key[2];
@@ -314,6 +317,8 @@ void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) const {
             shot.shutter_angle = std::move(track);
         } else if (count) {
             shot.shutter_samples = std::move(track);
+        } else if (spatial) {
+            shot.spatial_samples = std::move(track);
         } else if (name == "diskFrame") {
             if (spots_.empty())
                 throw std::invalid_argument("diskFrame requires diskSpot or diskSpots");
@@ -439,17 +444,23 @@ SiriusConfig CameraSequence::SampleShutter(const SiriusConfig& base, int frame, 
     const auto& shot = FindShot(frame);
     // Subtract the integer offset before adding fractional time, so even late
     // shots reproduce the same floating-point poses as a standalone render.
-    return shot.Evaluate(
-        base, (frame - shot.info.first) + shot.ShutterAt(frame - shot.info.first).Offset(sample));
+    const int local = frame - shot.info.first;
+    return shot.Evaluate(base, local, shot.ShutterAt(local).Offset(sample));
 }
 
-SiriusConfig CameraSequence::Shot::Evaluate(const SiriusConfig& base, double local_frame) const {
+SiriusConfig CameraSequence::Shot::Evaluate(const SiriusConfig& base, double local_frame,
+                                            double offset) const {
     SiriusConfig config = base;
     if (!lens.empty()) {
         config.observer.lens_model = lens;
         ApplyCompatibleLensDefaults(config.observer);
     }
-    for (const auto& track : tracks) track.apply(config, track.curve.Evaluate(local_frame));
+    // One spatial sampling pattern covers the complete exposure, even when
+    // early phases precede a sample-count key.
+    if (spatial_samples)
+        config.render.samples_per_pixel = static_cast<int>(spatial_samples->Evaluate(local_frame));
+    for (const auto& track : tracks)
+        track.apply(config, track.curve.Evaluate(local_frame + offset));
     return config;
 }
 

@@ -10,6 +10,31 @@
 
 namespace sirius::app::test {
 
+TEST(CameraSequence, SpatialSamplingUsesFrameCentreAndResetsAtCuts) {
+    std::istringstream source(R"({"fps":24,"shutter":{"angle":360,"profile":[[0.1,1],[0.9,3]]},
+        "shots":[{"name":"move","frames":3,"tracks":{"samplesPerPixel":[[0,1],[1,7,"hold"],[2,4096]],
+        "azimuth":[[0,0],[2,20]]}},{"name":"cut","frames":1,"shutter":null,"tracks":{"fov":[[0,50]]}}]})");
+    const auto seq = CameraSequence::Read(source);
+    ASSERT_TRUE(seq) << seq.error();
+    auto base = SiriusConfig::Defaults();
+    base.render.samples_per_pixel = 5;
+    EXPECT_EQ(seq->Sample(base, 0).render.samples_per_pixel, 1);
+    EXPECT_EQ(seq->Sample(base, 1).render.samples_per_pixel, 7);
+    EXPECT_EQ(seq->Sample(base, 2).render.samples_per_pixel, 4096);
+    EXPECT_EQ(seq->Sample(base, 3).render.samples_per_pixel, 5);
+    for (int i = 0; i < 2; ++i) {
+        const auto pose = seq->SampleShutter(base, 1, i);
+        EXPECT_EQ(pose.render.samples_per_pixel, 7);
+        EXPECT_NEAR(pose.observer.azimuth, i ? 14 : 6, 1e-6);
+    }
+    for (const auto* keys : {"[[0,0]]", "[[0,4097]]", "[[0,1.5]]", "[[0,true]]",
+                             R"([[0,3,"linear"],[1,5]])", R"([[0,3,"smooth"],[1,5]])"}) {
+        std::istringstream bad(std::string(R"({"fps":24,"frames":2,"tracks":{"samplesPerPixel":)") +
+                               keys + "}}");
+        EXPECT_FALSE(CameraSequence::Read(bad)) << keys;
+    }
+}
+
 TEST(CameraSequence, UnwrappedFilmRollSamplesShutterAndResetsAtCuts) {
     std::istringstream source(R"({"fps":24,"shutter":{"angle":360,"samples":2},"shots":[
         {"name":"turn","frames":3,"tracks":{"cameraRoll":[[0,0],[2,720]]}},

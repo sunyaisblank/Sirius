@@ -1,0 +1,13 @@
+{
+  "frames": 96,
+  "fps": 24,
+  "shutter": {"angle": 180, "samples": 4},
+  "tracks": {
+    "distance": [[0, 30]],
+    "fov": [[0, 43]],
+    "cameraRoll": [[0, -30, "hold"], [16, -30, "smooth"], [79, 150, "hold"], [95, 150]],
+    "shutterAngle": [[0, 0, "hold"], [16, 90, "smooth"], [32, 180, "hold"], [63, 180, "smooth"], [79, 90, "hold"], [80, 0]],
+    "shutterSamples": [[0, 4], [32, 8], [64, 4]],
+    "samplesPerPixel": [[0, 16], [16, 4], [32, 2], [64, 4], [80, 16]]
+  }
+}

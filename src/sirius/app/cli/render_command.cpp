@@ -74,7 +74,7 @@ Render a black hole visualization using geodesic ray tracing.
 Sequence Options:
   --sequence <file>         Camera tracks or shots in JSON. Use {frame} in the output filename.
   --plan-sequence           Check the selected range and estimate orbit reuse without rendering
-  --pose-runs               Include [frame count, poses per frame] runs in a JSON sequence plan
+  --pose-runs               Include pose and spatial sample runs in a JSON sequence plan
   --orbit-map-in <file>     Verify and load a saved backend-specific map for the selected range
   --orbit-map-out <file>    Save the first completed map without overwriting
   --orbit-cache-mib <MiB>   Reuse Kerr-Schild or CPU Ellis rays across compatible rotations
@@ -668,12 +668,20 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     };
 
     std::shared_ptr<render::OrbitCache> orbit_cache;
-    std::uint64_t map_bytes = 0, poses = 0, builds = 0;
+    std::uint64_t map_bytes = 0, poses = 0, builds = 0, samples = 0;
+    std::uint64_t map_samples = 0;
+    int last_map_spp = 0;
     std::optional<std::string> cache_issue;
     std::optional<render::SessionCamera> last_map;
     bool spherical = false;
     int shutter_frames = 0, batched_frames = 0;
-    std::vector<std::pair<int, int>> pose_runs;
+    std::vector<std::pair<int, int>> pose_runs, spatial_runs;
+    const auto append_run = [](auto& runs, int value) {
+        if (runs.empty() || runs.back().second != value)
+            runs.emplace_back(1, value);
+        else
+            ++runs.back().first;
+    };
     std::optional<std::filesystem::path> destination;
     if (map_path_ && !load_map_) {
         std::error_code ec;
@@ -696,8 +704,6 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         session->disk_spots = sequence->DiskSpots();
         if (auto issue = render::SessionConfigIssue(*session)) return fail(*issue);
         spherical = render::OrbitCache::Spherical(*session);
-        map_bytes = render::OrbitCache::RequiredBytes(session->width, session->height,
-                                                      session->samples_per_pixel);
         // A plan can price an optional map without allocating it.
         orbit_cache = std::make_shared<render::OrbitCache>(
             orbit_budget_ ? orbit_budget_ : std::numeric_limits<std::size_t>::max());
@@ -713,6 +719,15 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         const auto shot = sample(index);
         const auto errors = ConfigLoader::Validate(shot);
         if (!errors.empty()) return fail("frame " + std::to_string(index) + ": " + errors.front());
+        const int spp = shot.render.samples_per_pixel;
+        if (orbit_budget_ || plan_sequence_) {
+            const auto bytes =
+                render::OrbitCache::RequiredBytes(shot.render.width, shot.render.height, spp);
+            if (orbit_budget_ && bytes > orbit_budget_)
+                return fail("frame " + std::to_string(index) + ": orbit cache requires " +
+                            std::to_string(bytes) + " bytes");
+            map_bytes = std::max(map_bytes, static_cast<std::uint64_t>(bytes));
+        }
         const auto& info = sequence->ShotAt(index);
 #ifdef SIRIUS_HAS_VULKAN_BACKEND
         // Lens capability can change at a cut. Check each selected shot before writing any frame.
@@ -755,19 +770,22 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             if (previous == *camera) continue;
             previous = *camera;
             ++poses;
-            // Scene, dimensions and sampling are fixed across the program.
+            // A different spatial pattern invalidates the ray map even at a fixed pose.
             const auto reference = render::OrbitCache::ReferenceCamera(*camera, spherical);
             if (shutter_reference != reference) shutter_reference.reset();
-            if (last_map != reference) ++builds;
+            if (last_map != reference || last_map_spp != spp) {
+                ++builds;
+                map_samples += spp;
+            }
+            last_map_spp = spp;
             last_map = reference;
         }
+        // Count adjacent equal shutter poses just once. The full sequence
+        // fits in 64 bits per pixel even with 4096 x 4096 samples per frame.
+        samples += (poses - before) * spp;
         if (pose_runs_) {
-            // Count only the distinct adjacent poses that RenderExposure will visit.
-            const int cost = static_cast<int>(poses - before);
-            if (pose_runs.empty() || pose_runs.back().second != cost)
-                pose_runs.emplace_back(1, cost);
-            else
-                ++pose_runs.back().first;
+            append_run(pose_runs, static_cast<int>(poses - before));
+            append_run(spatial_runs, spp);
         }
         if (shutter_reference) ++batched_frames;
         std::error_code ec;
@@ -783,7 +801,8 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     }
     if (map_path_ && builds != 1)
         return fail(
-            "orbit map files require one camera geometry across all selected shutter samples");
+            "orbit map files require one camera geometry and spatial sample count across all "
+            "selected shutter samples");
 #ifdef SIRIUS_HAS_VULKAN_BACKEND
     if (map_path_ && !load_map_ && gpu_backend_requested_) {
         if (auto device = render::OrbitCache::ResolveVulkanDevice(); !device)
@@ -799,6 +818,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         if (auto issue = orbit_cache->Load(*session, *map_path_, plan_sequence_))
             return fail(*issue);
         builds = 0;
+        map_samples = 0;
     }
     if (plan_sequence_) {
         const auto mib = (map_bytes + 1048575) / 1048576;
@@ -814,6 +834,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             cache["map_bytes"] = map_bytes;
             cache["minimum_mib"] = mib;
             cache["builds_if_enabled"] = builds;
+            cache["traced_samples_per_pixel_if_enabled"] = map_samples;
             cache["hits_if_enabled"] = poses - builds;
         }
         if (globals.json_output) {
@@ -824,15 +845,20 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
                                    {"frames", end - first},
                                    {"fps", sequence->Fps()},
                                    {"camera_poses", poses},
+                                   {"total_samples_per_pixel", samples},
                                    {"orbit_cache", cache},
                                    {"shutter_frames", shutter_frames},
                                    {"batched_shutter_frames", batched_frames},
                                    {"shutter_accumulator_bytes", accumulator_bytes}};
-            if (pose_runs_) plan["pose_runs"] = pose_runs;
+            if (pose_runs_) {
+                plan["pose_runs"] = pose_runs;
+                plan["spatial_runs"] = spatial_runs;
+            }
             std::cout << plan.dump(2) << '\n';
         } else {
             std::cout << "Planned frames [" << first << ", " << end << ") at " << sequence->Fps()
-                      << " fps, " << poses << " camera poses\n";
+                      << " fps, " << poses << " camera poses, " << samples
+                      << " total samples per pixel\n";
             if (shutter_frames)
                 std::cout << "Batched " << batched_frames << " of " << shutter_frames
                           << " shutter frames, " << accumulator_bytes
@@ -842,7 +868,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             else
                 std::cout << "Orbit cache " << (orbit_budget_ ? "enabled" : "optional") << ", "
                           << mib << " MiB minimum, " << builds << " builds and " << poses - builds
-                          << " hits if enabled\n";
+                          << " hits, " << map_samples << " traced samples per pixel if enabled\n";
         }
         return 0;
     }

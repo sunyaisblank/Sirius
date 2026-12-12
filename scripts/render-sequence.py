@@ -71,36 +71,64 @@ def ranges(first, end, size, worker):
         yield start, min(start + size, end)
 
 
-def pose_boundaries(plan, weights):
-    """Return (absolute frame, cumulative poses) cuts nearest each capacity target."""
-    runs = plan.get("pose_runs")
-    total = plan.get("camera_poses")
-    if (not isinstance(runs, list) or not runs or type(total) is not int
-            or any(not isinstance(run, list) or len(run) != 2
-                   or any(type(n) is not int or n <= 0 for n in run) for run in runs)
-            or sum(n for n, _ in runs) != plan["end"] - plan["first"]
-            or sum(n * cost for n, cost in runs) != total):
+def sample_runs(plan):
+    """Intersect independent spatial and temporal runs without expanding frames."""
+    frames = plan["end"] - plan["first"]
+    poses = plan.get("pose_runs")
+    # Older plans had constant spatial sampling and reported only pose counts.
+    legacy = "spatial_runs" not in plan and "total_samples_per_pixel" not in plan
+    spatial = [[frames, 1]] if legacy else plan.get("spatial_runs")
+    for label, runs in (("pose", poses), ("spatial", spatial)):
+        if (not isinstance(runs, list) or not runs
+                or any(not isinstance(run, list) or len(run) != 2
+                       or any(type(n) is not int or n <= 0 for n in run)
+                       or run[1] > 4096 for run in runs)
+                or sum(n for n, _ in runs) != frames):
+            raise ValueError(f"invalid {label} runs in sequence plan")
+    if (type(plan.get("camera_poses")) is not int
+            or sum(n * count for n, count in poses) != plan["camera_poses"]):
         raise ValueError("invalid pose runs in sequence plan")
 
-    frame, poses, capacity = plan["first"], 0, 0
+    remaining = 0
+    stream = iter(spatial)
+    for length, count in poses:
+        while length:
+            if not remaining:
+                remaining, spp = next(stream)
+            overlap = min(length, remaining)
+            yield overlap, count, count * spp
+            length -= overlap
+            remaining -= overlap
+
+
+def pose_boundaries(plan, weights):
+    """Return frame and cumulative pose cuts nearest each sample capacity target."""
+    total = plan.get("total_samples_per_pixel", plan.get("camera_poses"))
+    planned = sum(length * cost for length, _, cost in sample_runs(plan))
+    if type(total) is not int or total != planned or (
+            "spatial_runs" in plan and "total_samples_per_pixel" not in plan):
+        raise ValueError("invalid spatial sample total in sequence plan")
+
+    frame, poses, samples, capacity = plan["first"], 0, 0, 0
     cuts = [(frame, poses)]
     scale = sum(weights)
-    stream = iter(runs)
-    length, cost = next(stream)
+    stream = sample_runs(plan)
+    length, count, cost = next(stream)
     for weight in weights[:-1]:
         capacity += weight
         target = total * capacity
         # Accumulate complete runs, then round only the offset in this run.
         # Integer comparisons give every host the same cuts, including ties.
-        while (poses + length * cost) * scale < target:
-            poses += length * cost
+        while (samples + length * cost) * scale < target:
+            samples += length * cost
+            poses += length * count
             frame += length
-            length, cost = next(stream)
-        offset, remainder = divmod(target - poses * scale, cost * scale)
+            length, count, cost = next(stream)
+        offset, remainder = divmod(target - samples * scale, cost * scale)
         if 2 * remainder >= cost * scale:
             offset += 1
-        cuts.append((frame + offset, poses + offset * cost))
-    cuts.append((plan["end"], total))
+        cuts.append((frame + offset, poses + offset * count))
+    cuts.append((plan["end"], plan["camera_poses"]))
     return cuts
 
 
@@ -359,7 +387,7 @@ def main():
     parser.add_argument("--chunk-size", type=int, default=24, help="frames per invocation (default 24)")
     parser.add_argument("--worker", type=int, nargs=2, default=(0, 1), metavar=("INDEX", "COUNT"))
     parser.add_argument("--worker-weights", type=int, nargs="+", metavar="WEIGHT",
-                        help="partition planned poses by relative worker speeds, one integer per worker")
+                        help="partition planned samples by relative worker speeds, one integer per worker")
     parser.add_argument("--balance", action="store_true",
                         help="claim missing peer chunks using shared byte-range locks")
     parser.add_argument("--verify-only", action="store_true", help="check all assigned frame hashes without rendering")

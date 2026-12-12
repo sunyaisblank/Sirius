@@ -140,6 +140,24 @@ class RenderWorkflowTest(unittest.TestCase):
         tie = dict(first=5, end=8, pose_runs=[[3, 1]], camera_poses=3)
         self.assertEqual(job.pose_boundaries(tie, [1, 1])[1], (7, 2))
 
+    def test_partition_intersects_spatial_and_pose_runs(self):
+        job, _ = self.sequence_fixture()
+        plan = dict(first=8, end=15, pose_runs=[[3, 1], [4, 3]], camera_poses=15,
+                    spatial_runs=[[1, 16], [3, 2], [3, 1]], total_samples_per_pixel=35)
+        poses = [0, 1, 2, 3, 6, 9, 12, 15]
+        samples = [0, 16, 18, 20, 26, 29, 32, 35]
+        for weights in ([1, 1], [1, 2, 3], [1] * 51, [2**59, 1, 2**60]):
+            for i, cut in enumerate(job.pose_boundaries(plan, weights)):
+                target = sum(weights[:i]) * samples[-1]
+                best = min(range(len(samples)), key=lambda j: (abs(samples[j] * sum(weights) - target), -j))
+                self.assertEqual(cut, (8 + best, poses[best]))
+        for invalid in (None, [], [[6, 1]], [[7, 4097]], [[7, True]], [[7, 1]]):
+            with self.assertRaisesRegex(ValueError, "spatial"):
+                job.pose_boundaries(dict(plan, spatial_runs=invalid), [1, 1])
+        del plan["total_samples_per_pixel"]
+        with self.assertRaisesRegex(ValueError, "spatial"):
+            job.pose_boundaries(plan, [1, 1])
+
     def test_pose_workers_resume_with_different_weights_and_assist(self):
         job, args = self.sequence_fixture()
         calls, render = self.sequence_renderer()

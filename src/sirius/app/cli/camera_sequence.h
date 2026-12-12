@@ -63,9 +63,10 @@ class CameraSequence {
         ShotInfo info;
         std::string lens;
         std::vector<Track> tracks;
-        std::optional<Keyframes> disk_frame, shutter_angle, shutter_samples;
+        std::optional<Keyframes> disk_frame, shutter_angle, shutter_samples, spatial_samples;
         Shutter ShutterAt(int local_frame) const;
-        SiriusConfig Evaluate(const SiriusConfig& base, double local_frame) const;
+        SiriusConfig Evaluate(const SiriusConfig& base, double local_frame,
+                              double offset = 0) const;
     };
     void ParseTracks(Shot& shot, const nlohmann::json& tracks) const;
     const Shot& FindShot(double frame) const;

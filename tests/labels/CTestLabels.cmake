@@ -152,6 +152,7 @@ set_tests_properties(
 )
 
 set_tests_properties(
+    CameraSequence.SpatialSamplingUsesFrameCentreAndResetsAtCuts
     CameraSequence.UnwrappedFilmRollSamplesShutterAndResetsAtCuts
     CameraSequence.IndependentSkyTracksKeepTurnsAndResetAtCuts
     CameraSequence.DirectVulkanAcceptsFilmAndSkyTracksWithinSceneLimits

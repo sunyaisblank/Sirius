@@ -619,6 +619,25 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     EXPECT_EQ(held.at("pose_runs"), nlohmann::json::parse("[[2,1],[1,2],[1,1]]"));
     EXPECT_EQ(held.at("camera_poses"), 5);
 
+    std::ofstream(program) << R"({"fps":24,"frames":4,"shutter":{"angle":180,"samples":2},
+        "tracks":{"azimuth":[[0,0],[3,30]],"samplesPerPixel":[[0,1],[1,4],[3,1]]}})";
+    const auto varying = plan({"--pose-runs", "--orbit-cache-mib", "317"});
+    EXPECT_EQ(varying.at("spatial_runs"), nlohmann::json::parse("[[1,1],[2,4],[1,1]]"));
+    EXPECT_EQ(varying.at("pose_runs"), nlohmann::json::parse("[[4,2]]"));
+    EXPECT_EQ(varying.at("total_samples_per_pixel"), 20);
+    EXPECT_EQ(varying.at("orbit_cache").at("builds_if_enabled"), 3);
+    EXPECT_EQ(varying.at("orbit_cache").at("traced_samples_per_pixel_if_enabled"), 6);
+    EXPECT_EQ(varying.at("orbit_cache").at("hits_if_enabled"), 5);
+    EXPECT_EQ(varying.at("orbit_cache").at("minimum_mib"), 317);
+    EXPECT_FALSE(plan({"--orbit-cache-mib", "80"}).at("success").get<bool>());
+    EXPECT_FALSE(
+        plan({"--orbit-cache-mib", "317", "--orbit-map-out", file}).at("success").get<bool>());
+    const auto slice =
+        plan({"--frames", "3", "4", "--orbit-cache-mib", "80", "--orbit-map-out", file});
+    EXPECT_EQ(slice.at("orbit_cache").at("minimum_mib"), 80);
+    EXPECT_EQ(slice.at("total_samples_per_pixel"), 2);
+    EXPECT_FALSE(slice.contains("spatial_runs"));
+
     std::ofstream(program) << R"({"fps":24,"frames":3,"shutter":{"angle":180,"samples":4},
         "tracks":{"fov":[[0,40],[2,65]]}})";
     const auto zoom = plan({"--orbit-cache-mib", "317"});
@@ -757,7 +776,7 @@ TEST(RenderCommandParse, SequencePreflightsAndReproducesAbsoluteStillFrames) {
     EXPECT_NE(run(range), 0);
     EXPECT_FALSE(std::filesystem::exists(middle));
     std::ofstream(program) << R"({"fps":24,"frames":3,"tracks":{
-        "fov":[[0,40],[2,80]],"azimuth":[[0,-10],[2,40]]}})";
+        "fov":[[0,40],[2,80]],"azimuth":[[0,-10],[2,40]],"samplesPerPixel":[[0,1],[2,3]]}})";
     ASSERT_EQ(run(range), 0);
     EXPECT_FALSE(std::filesystem::exists(dir.path() / "orbit-00000000.png"));
     ASSERT_TRUE(std::filesystem::exists(middle));
@@ -771,9 +790,13 @@ TEST(RenderCommandParse, SequencePreflightsAndReproducesAbsoluteStillFrames) {
     ASSERT_FALSE(bytes(middle).empty());
     EXPECT_EQ(bytes(middle), bytes(still));
     EXPECT_NE(bytes(last), bytes(middle));
+    const auto sampled = dir.path() / "sampled.png";
+    ASSERT_EQ(
+        run({"--azimuth", "40", "--fov", "80", "--samples", "3", "--output", sampled.string()}), 0);
+    EXPECT_EQ(bytes(last), bytes(sampled));
 
     std::ofstream(program) << R"({"fps":24,"frames":3,"shutter":{"angle":180,"samples":2},
-        "tracks":{"fov":[[0,40],[2,80]],"azimuth":[[0,-10],[2,40]]}})";
+        "tracks":{"fov":[[0,40],[2,80]],"azimuth":[[0,-10],[2,40]],"samplesPerPixel":[[0,1],[1,3]]}})";
     const auto exr = (dir.path() / "hdr-00000001.exr").string();
     ASSERT_EQ(run({"--sequence", program.string(), "--frames", "1", "2", "--output",
                    (dir.path() / "hdr-{frame}.exr").string()}), 0);
@@ -800,6 +823,7 @@ TEST(RenderCommandParse, SequencePreflightsAndReproducesAbsoluteStillFrames) {
     EXPECT_EQ(shutter.at("poses").at(1).at("fov"), 62.5);
     EXPECT_NEAR(frame.at("azimuth_radians").get<double>(), 0.2617993877991494, 1e-14);
     EXPECT_EQ(frame.at("scene").at("field_of_view"), 60);
+    EXPECT_EQ(frame.at("scene").at("samples_per_pixel"), 3);
 }
 
 }  // namespace sirius::app::test

@@ -293,27 +293,35 @@ After they stop, you can change worker count and chunk size. Omit
 `--worker` when verifying the entire job. Standard output reports the
 number of frames rendered and the number verified from existing files.
 
-**Allocating work by camera poses.** For a shot with changing shutter
-samples, give every worker the same `--worker-weights` list before the
+**Allocating work by sample count.** For a shot with changing spatial or temporal
+sampling, give every worker the same `--worker-weights` list before the
 `--` separator. Supply one positive integer per worker in index order.
 For example, use `--worker 0 2 --worker-weights 1 5` on the first machine
 and `--worker 1 2 --worker-weights 1 5` on a machine that processes five
-times as many poses per second. Use `1 1` for equal throughput.
+times as many samples per second. Use `1 1` for equal throughput.
 
 Each worker receives a contiguous range. The launcher places each cut
-at the whole frame boundary nearest the cumulative target pose count.
+at the whole frame boundary nearest the cumulative target sample count.
 The `primary` result gives the assigned `first`, exclusive `end` and
 `poses`. Short jobs can leave some workers empty. The chunk size still
 limits frames per invocation. After workers stop, changing weights or
 returning to alternating chunks preserves verified frames.
 
-Pose counts estimate work best when all workers reuse the same orbit
+Sample counts estimate work best when all workers reuse the same orbit
 map. Geometry changes, disk shading and image encoding can change the
 cost per pose. Combine weights with `--balance` to recover idle capacity.
 To inspect the counts, add `--pose-runs` to a native
 `sirius --json render ... --plan-sequence` command. Each `pose_runs`
 pair gives the number of successive frames and poses per frame after
 coalescing adjacent identical poses, starting at the selected first frame.
+Each `spatial_runs` pair gives the number of successive frames and the
+spatial samples per pixel for each pose. The launcher multiplies these
+counts per frame. The plan reports their sum as `total_samples_per_pixel`.
+This measures requested sampling work before orbit reuse. For eligible
+sequences, `orbit_cache.traced_samples_per_pixel_if_enabled` counts only
+the samples needed to build maps in one invocation. Splitting a sequence
+can repeat map builds. If geometry stays fixed, a constant spatial count
+can be faster because it avoids rebuilding expensive maps.
 
 **Balancing unequal workers.** Add `--balance` to every rendering worker
 to let a faster machine take over unstarted chunks. Each worker starts
@@ -729,6 +737,19 @@ must be positive and at most 360. At 24 fps, 180 degrees spans 1/48 second
 of playback time. Sirius samples the midpoints of 2 to 4096 equal intervals
 centered as a group on the absolute frame index. A shutter spanning a
 `hold` jump sees both poses. Use separate shots for a clean cut.
+
+Use a `samplesPerPixel` track to change spatial sampling during a shot.
+For example, `"samplesPerPixel": [[0, 16], [24, 4], [72, 16]]` spends
+16 samples per pixel on the opening and closing frames and four per
+pose through the middle. Each key holds an integer from 1 to 4096.
+The frame centre sets the count for every shutter phase, including those
+before the key. Shots without the track use the configured `-s` value.
+
+The [sampling example](scripts/scenes/ellis-sampling.json) trades spatial
+samples for temporal samples during a camera roll. Changing the spatial
+count rebuilds the orbit map. The plan prices the largest map in the
+selected range and checks the budget before rendering. Select a range
+with a constant count and compatible geometry to import or export one map.
 
 To vary motion blur within one shot, add either of these tracks to a
 sequence with a shutter. Both override the corresponding shutter settings
