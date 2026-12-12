@@ -116,10 +116,11 @@ void RequireKnownConfigShape(const nlohmann::json& source) {
     }
     if (source.contains("observer")) {
         RequireKnownKeys(source.at("observer"), "observer",
-                         {"distance", "inclination", "azimuth", "fov", "skyGain", "oppositeSkyGain",
-                          "skyYaw", "skyPitch", "skyRoll", "oppositeSkyYaw", "oppositeSkyPitch",
-                          "oppositeSkyRoll", "cameraBetaForward", "cameraBetaUp", "cameraBetaRight",
-                          "lensModel", "focalLength", "aperture", "focusDistance"});
+                         {"distance",   "inclination",       "azimuth",          "fov",
+                          "skyGain",    "oppositeSkyGain",   "skyYaw",           "skyPitch",
+                          "skyRoll",    "oppositeSkyYaw",    "oppositeSkyPitch", "oppositeSkyRoll",
+                          "cameraRoll", "cameraBetaForward", "cameraBetaUp",     "cameraBetaRight",
+                          "lensModel",  "focalLength",       "aperture",         "focusDistance"});
     }
     if (source.contains("postprocess")) {
         RequireKnownKeys(source.at("postprocess"), "postprocess",
@@ -571,6 +572,13 @@ std::vector<std::string> ConfigLoader::Validate(const SiriusConfig& config) {
                                        !config.point_starfield && config.color_mode == "TrueColor",
                                        config.backend.preferred == "vulkan"))
             errors.emplace_back(*issue);
+    }
+    if (finite(config.observer.camera_roll, "observer.cameraRoll") &&
+        config.observer.camera_roll != 0) {
+        if (config.point_starfield) errors.emplace_back("camera roll requires a texture sky");
+        if (metric_id && core::SkySettingsNeedCpu(*metric_id) &&
+            config.backend.preferred == "vulkan")
+            errors.emplace_back("camera roll for this metric requires the CPU tracer");
     }
     if (finite(config.observer.azimuth, "observer.azimuth") &&
         (config.observer.azimuth < -360.0 || config.observer.azimuth > 360.0)) {

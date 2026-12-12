@@ -28,10 +28,11 @@ void ReportTilePreviewFailure(TilePreviewFailure failure) {
                  component, stage);
 }
 
-static void RecordSky(nlohmann::json& json, const SessionCamera& camera) {
+static void RecordCameraControls(nlohmann::json& json, const SessionCamera& camera) {
     const auto angles = [](core::SkySettings a) {
         return nlohmann::json::array({a.yaw, a.pitch, a.roll});
     };
+    if (camera.camera_roll_degrees != 0) json["camera_roll_degrees"] = camera.camera_roll_degrees;
     if (camera.sky.gain != 1) json["sky_gain"] = camera.sky.gain;
     if (camera.opposite_sky.gain != 1) json["opposite_sky_gain"] = camera.opposite_sky.gain;
     if (camera.sky.Rotated()) json["sky_yaw_pitch_roll_degrees"] = angles(camera.sky);
@@ -105,9 +106,10 @@ std::string SessionSceneEvidenceJson(const SessionConfig& config, std::size_t po
              << ",\"focal_length\":" << static_cast<double>(config.camera_focal_length)
              << ",\"aperture\":" << static_cast<double>(config.camera_aperture)
              << ",\"focus_distance\":" << static_cast<double>(config.camera_focus_distance) << '}';
-    if (!config.disk_spots.empty() || config.sky.Active() || config.opposite_sky.Active()) {
+    if (config.camera_roll_degrees != 0 || !config.disk_spots.empty() || config.sky.Active() ||
+        config.opposite_sky.Active()) {
         auto scene = nlohmann::json::parse(evidence.str());
-        RecordSky(scene, config);
+        RecordCameraControls(scene, config);
         if (config.disk_spots.empty()) return scene.dump();
         const auto describe = [&](const core::OrbitingSpot& spot) {
             nlohmann::json profile = {{"model", "rigid_gaussian_temperature_v1"},
@@ -156,8 +158,10 @@ std::string SequenceFrameJson(const SessionConfig& config) {
         {"scene", nlohmann::json::parse(SessionSceneEvidenceJson(config, count))}};
     if (config.orbit_cache) {
         frame["orbit_reference_azimuth_radians"] = 0.0;
-        frame["orbit_reference_inclination_radians"] =
-            OrbitCache::ReferenceCamera(config, OrbitCache::Spherical(config)).observer_inclination;
+        const auto reference = OrbitCache::ReferenceCamera(config, OrbitCache::Spherical(config));
+        frame["orbit_reference_inclination_radians"] = reference.observer_inclination;
+        if (config.camera_roll_degrees != 0)
+            frame["orbit_reference_roll_degrees"] = reference.camera_roll_degrees;
     }
     const auto& timing = *config.frame_timing;
     if (timing.shot) {
@@ -186,7 +190,7 @@ std::string SequenceFrameJson(const SessionConfig& config) {
                                         {"aperture", pose.camera_aperture},
                                         {"focus_distance", pose.camera_focus_distance},
                                         {"focal_length", pose.camera_focal_length}});
-            RecordSky(shutter["poses"].back(), pose);
+            RecordCameraControls(shutter["poses"].back(), pose);
             if (!config.disk_spots.empty())
                 shutter["poses"].back()["observer_time_m"] = pose.observer_time_m;
         }

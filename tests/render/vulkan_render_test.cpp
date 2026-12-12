@@ -1373,6 +1373,7 @@ TEST(VulkanRenderSession, OrbitCacheSphericalTiltReplaysWithoutDeviceDispatch) {
     EXPECT_EQ(replay->camera_batches, 0u);
     const auto rotated = display.SnapshotFloatData();
     EXPECT_NE(original, rotated);
+    const auto cache = scene.orbit_cache;
     scene.orbit_cache.reset();
     const auto direct = RenderVulkanToDisplay(scene, display, {}, {}, {}, texture);
     ASSERT_TRUE(direct) << direct.error().Description();
@@ -1381,6 +1382,23 @@ TEST(VulkanRenderSession, OrbitCacheSphericalTiltReplaysWithoutDeviceDispatch) {
     ASSERT_EQ(rotated.size(), independent.size());
     for (std::size_t i = 0; i < rotated.size(); ++i)
         EXPECT_NEAR(rotated[i], independent[i], 1e-5) << i;
+
+    scene.orbit_cache = cache;
+    scene.camera_roll_degrees = -72;
+    const auto turn = RenderVulkanToDisplay(scene, display, {}, {}, {}, texture);
+    ASSERT_TRUE(turn) << turn.error().Description();
+    EXPECT_EQ(turn->queue_submissions, 0u);
+    EXPECT_EQ(turn->camera_batches, 0u);
+    const auto rolled = display.SnapshotFloatData();
+    EXPECT_NE(rolled, rotated);
+    EXPECT_EQ(cache->Builds(), 1u);
+    EXPECT_EQ(cache->Hits(), 2u);
+    scene.orbit_cache.reset();
+    const auto fresh = RenderVulkanToDisplay(scene, display, {}, {}, {}, texture);
+    ASSERT_TRUE(fresh) << fresh.error().Description();
+    const auto traced = display.SnapshotFloatData();
+    ASSERT_EQ(rolled.size(), traced.size());
+    for (std::size_t i = 0; i < rolled.size(); ++i) EXPECT_NEAR(rolled[i], traced[i], 1e-5) << i;
 }
 
 TEST(VulkanRenderSession, OrbitCacheSeparatesDeviceTransportFromCpuAndReusesEscapes) {

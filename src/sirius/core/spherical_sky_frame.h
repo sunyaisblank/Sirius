@@ -1,5 +1,6 @@
 #pragma once
 
+#include "sirius/core/camera.h"
 #include "sirius/core/metrics/kerr_schild_family.h"
 
 #include <array>
@@ -44,16 +45,19 @@ struct SphericalSkyFrame {
         return true;
     }
 
-    // From the equator at longitude zero, rotate about Y by theta - pi/2
+    // From the equator at longitude zero, roll about X, rotate about Y by theta - pi/2
     // and then about Z by phi. Scale of the ray cancels in texture lookup.
-    static Vector RotateVector(Vector v, double cy, double sy, double cz, double sz) {
+    static Vector RotateVector(Vector v, double cy, double sy, double cz, double sz,
+                               const FilmRoll& roll = {}) {
+        roll.Apply(v[1], v[2]);
         const double x = cy * v[0] + sy * v[2];
         return {cz * x - sz * v[1], sz * x + cz * v[1], cy * v[2] - sy * v[0]};
     }
 
-    std::optional<Vec4> Rotate(double cy, double sy, double cz, double sz) const {
-        const auto n = RotateVector(Decode(axes[0], axes[1]), cy, sy, cz, sz);
-        const auto ray = RotateVector(Decode(axes[2], axes[3]), cy, sy, cz, sz);
+    std::optional<Vec4> Rotate(double cy, double sy, double cz, double sz,
+                               const FilmRoll& roll = {}) const {
+        const auto n = RotateVector(Decode(axes[0], axes[1]), cy, sy, cz, sz, roll);
+        const auto ray = RotateVector(Decode(axes[2], axes[3]), cy, sy, cz, sz, roll);
         const auto direction = Frame(n, h).Local(ray);
         Vec4 result;
         for (int i = 0; i < 3; ++i) {

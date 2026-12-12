@@ -184,12 +184,13 @@ std::optional<RenderSession::PixelResult> RenderSession::ResolveOrbitSample(
     std::optional<Vec4> direction;
     if (orbit_key_->metric == core::MetricId::MorrisThorne) {
         const auto v = core::relativity::SphericalSkyFrame::RotateVector(
-            sample.ellis, pose.tilt_cosine, pose.tilt_sine, pose.cosine, pose.sine);
+            sample.ellis, pose.tilt_cosine, pose.tilt_sine, pose.cosine, pose.sine, pose.roll);
         direction.emplace();
         for (int i = 0; i < 3; ++i) (*direction)(i + 1) = v[i];
     } else if (orbit_key_->spherical) {
         const core::relativity::SphericalSkyFrame frame{sample.scale, sample.sphere};
-        direction = frame.Rotate(pose.tilt_cosine, pose.tilt_sine, pose.cosine, pose.sine);
+        direction =
+            frame.Rotate(pose.tilt_cosine, pose.tilt_sine, pose.cosine, pose.sine, pose.roll);
     } else {
         const core::relativity::AxialSkyFrame frame{sample.sky.shear, sample.scale};
         direction = frame.Rotate(sample.sky.direction, pose.cosine, pose.sine);
@@ -578,7 +579,7 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                     const auto projection = camera_->ProjectFilmForObserver(
                         static_cast<double>(px_coord) + sample.image_u,
                         static_cast<double>(py_coord) + sample.image_v, sample.pupil_u,
-                        sample.pupil_v);
+                        sample.pupil_v, film_roll_);
                     if (!projection) {
                         fail_sample("camera projection is not represented");
                         return;

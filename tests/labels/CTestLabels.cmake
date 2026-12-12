@@ -111,6 +111,7 @@ set_tests_properties(
 )
 
 set_tests_properties(
+    CameraContinuousProjection.OpticalRollRotatesPupilAndAllFourColumns
     CameraContinuousProjection.GeometryAndDifferentialAcrossOutputCrop
     CameraContinuousProjection.FixedPupilAndObserverArePreserved
     CameraContinuousProjection.FisheyeCropMaskCentreAndAntipodalRim
@@ -150,6 +151,7 @@ set_tests_properties(
 )
 
 set_tests_properties(
+    CameraSequence.UnwrappedFilmRollSamplesShutterAndResetsAtCuts
     CameraSequence.IndependentSkyTracksKeepTurnsAndResetAtCuts
     CameraSequence.SkyOrientationPullsBackFixedCartesianAxesInReverseOrder
     CameraSequence.DiskSpotClockSpansCutsAndShutterSubframes
@@ -1648,6 +1650,7 @@ set_tests_properties(
     RenderSessionProbe.OrbitCacheFileVerifiesAndReplaysLinearDiskAndSky
     RenderSessionProbe.OrbitCacheMatchesIndependentRotatedKerrCameraAndShutter
     RenderSessionProbe.OrbitCacheRejectsUnsupportedScenesAndDiscardsCancelledMap
+    RenderSessionProbe.OrbitCacheRollReusesOnlySymmetricCameraGeometry
     RenderSessionProbe.OrbitCacheShutterMatchesOrderedSpatialMeansOnBuildAndReplay
     RenderSessionProbe.OrbitCacheSkyFrameMatchesFullEulerianProjection
     RenderSessionProbe.OrbitCacheSkyRotationsAreSheetLocalAndIntegrateBeforeDisplay

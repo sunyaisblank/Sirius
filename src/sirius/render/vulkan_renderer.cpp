@@ -981,9 +981,9 @@ Expected<void> ValidateVulkanRenderConfig(const SessionConfig& config) {
         return Fail(ErrorDomain::kConfiguration, "validate Vulkan render configuration", *issue);
     }
     if (core::SkySettingsNeedCpu(config.metric_id) &&
-        (config.sky.Active() || config.opposite_sky.Active()))
+        (config.sky.Active() || config.opposite_sky.Active() || config.camera_roll_degrees != 0))
         return Fail(ErrorDomain::kConfiguration, "validate Vulkan render configuration",
-                    "sky adjustment for this metric requires the CPU tracer");
+                    "sky adjustment or camera roll for this metric requires the CPU tracer");
     // Direct dispatch returns shaded pixels and cannot populate a host sky map.
     if (config.orbit_cache && config.metric_id == core::MetricId::MorrisThorne)
         return Fail(ErrorDomain::kConfiguration, "validate Vulkan render configuration",

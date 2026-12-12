@@ -220,6 +220,14 @@ its endpoints, so the renderer checks sampled values during preflight.
 
 - `distance` uses geometric coordinates. `inclination`, `azimuth` and `fov`
   use degrees. Azimuth interpolates the angles as written, including sign.
+- `cameraRoll` rotates the film about the optical axis in degrees.
+  A positive quarter-turn sends the right-hand ray toward the original
+  top of the image. Angles interpolate as written, including multiple
+  turns. Set `observer.cameraRoll` in JSON or use `--camera-roll 30`
+  for a still. Roll keeps the observer velocity fixed and rotates the
+  sampled pupil with the film. It supports texture scenes on CPU
+  and retained Vulkan within their existing lens support. Use CPU for
+  Morris-Thorne and Alcubierre. Point catalogues require zero roll.
 - `skyYaw`, `skyPitch` and `skyRoll` rotate the observer-side TrueColor
   texture in degrees. Use `oppositeSkyYaw`, `oppositeSkyPitch` and
   `oppositeSkyRoll` for the far side of a TwoSheet Morris-Thorne scene.
@@ -375,6 +383,12 @@ or nonzero spin fixes an axis and makes each new inclination a fresh
 trace. The JSON plan reports `spherical` or `axial` in `orbit_cache.symmetry`.
 Rebuild older disk-free zero-spin maps that predate this projection.
 
+A spherical map can also replay different camera rolls for a pinhole
+or fisheye lens when both transverse camera velocities are zero.
+Forward motion is allowed. In other cases the roll becomes part of
+the map key. Use `--plan-sequence` to check the number of required
+traces before starting a shot.
+
 ```bash
 mkdir -p renders/schwarzschild-arc
 sirius render --cpu -m Schwarzschild --no-disk -w 128 -h 128 -s 1 --tile-size 16 \
@@ -431,6 +445,21 @@ sirius render --cpu -m Morris-Thorne --no-disk --wormhole-topology TwoSheet \
   --orbit-map-in renders/ellis-orbit/sky.map -o 'renders/ellis-skies/arc-{frame}.png'
 python3 scripts/assemble-sequence.py 'renders/ellis-skies/arc-{frame}.png' \
   --frames 0 144 --fps 24 -o renders/ellis-skies/preview.png
+```
+
+The [six-second camera roll](scripts/scenes/ellis-roll.json) uses this
+same map. The camera turns 90° in place, holds briefly, then finishes
+a full turn while orbiting the throat. The 144° shutter samples 24
+times per exposure to keep star trails continuous near the corners.
+
+```sh
+mkdir -p renders/ellis-roll
+sirius render --cpu -m Morris-Thorne --no-disk --wormhole-topology TwoSheet \
+  --throat-radius 6 -w 640 -h 360 -s 4 --tile-size 16 \
+  --sequence scripts/scenes/ellis-roll.json --orbit-cache-mib 36 \
+  --orbit-map-in renders/ellis-orbit/sky.map -o 'renders/ellis-roll/arc-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/ellis-roll/arc-{frame}.png' \
+  --frames 0 144 --fps 24 -o renders/ellis-roll/preview.png
 ```
 
 For a [fade through the throat](scripts/scenes/ellis-fade.json), use

@@ -268,6 +268,23 @@ from the rotated n and project the rotated v. Texture lookup normalizes
 the result. The shutter can reuse these events across both angles.
 A disk or nonzero spin restricts reuse to axial rotations.
 
+Camera roll rotates the continuous film direction and four derivatives
+in the local (down, right) plane. Apply the same rotation to the (right,
+up) pupil pair and its derivatives before rebuilding the angular Jacobian.
+The velocity components remain in the original observer basis. CPU and
+retained Vulkan consume the resulting camera ray. Point detector bounds
+assume an unrolled screen, so the renderer declines rolled catalogues.
+
+For spherical maps the reference camera sits on the positive X axis.
+With a centred pupil and zero transverse velocity, rotate both escape
+vectors about X by the roll before applying inclination and azimuth.
+For Ellis, rotate the stored direction including any reflection. A
+transverse boost or thin lens keeps the roll in the traced camera.
+Axial maps also keep it there. Nonzero traced rolls add a `roll-deg`
+header field. Zero-roll references retain the original bytes. The
+scene and shutter metadata use `camera_roll_degrees` with zero as
+the default.
+
 Sky orientation acts on the texture in fixed Cartesian axes as
 Rz(yaw) Ry(pitch) Rx(roll). The CPU and retained Vulkan host shading
 paths apply the inverse to the terminal direction after camera replay.

@@ -1922,6 +1922,66 @@ TEST(RenderSessionProbe, OrbitCacheSphericalShutterMatchesIndependentThinLensAnd
     EXPECT_TRUE(loaded->Load(second, path));
 }
 
+TEST(RenderSessionProbe, OrbitCacheRollReusesOnlySymmetricCameraGeometry) {
+    using namespace sirius::render;
+    const ScopedTemporaryDirectory directory("sirius-roll");
+    auto texture = std::make_shared<StarfieldTexture>();
+    SessionConfig scene;
+    scene.width = 5;
+    scene.height = 4;
+    scene.samples_per_pixel = 1;
+    scene.enable_disk = false;
+    scene.black_hole_spin = 0;
+    scene.observer_distance = 30;
+    scene.observer_inclination = 1.2;
+    scene.observer_azimuth = .31;
+    scene.camera_beta_forward = .08;
+    int index = 0;
+    const auto render = [&](SessionConfig config) {
+        config.output_path = (directory.path() / (std::to_string(index++) + ".exr")).string();
+        RenderSession session(texture);
+        EXPECT_TRUE(session.Configure(config));
+        EXPECT_EQ(session.Execute(), SessionState::Complete) << session.GetErrorMessage();
+        return session.GetDisplayBuffer().SnapshotFloatData();
+    };
+    for (const auto metric :
+         {sirius::core::MetricId::Schwarzschild, sirius::core::MetricId::MorrisThorne}) {
+        scene.metric_id = metric;
+        if (metric == sirius::core::MetricId::MorrisThorne) {
+            scene.black_hole_mass = 0;
+            scene.throat_radius = 5;
+            scene.wormhole_topology = WormholeTopology::TwoSheet;
+        }
+        auto turn = scene;
+        turn.camera_roll_degrees = 103;
+        const auto a = render(scene), b = render(turn);
+        ASSERT_EQ(a.size(), 80u);
+        ASSERT_EQ(b.size(), a.size());
+        ASSERT_NE(a, b);
+        auto shutter = turn;
+        shutter.frame_timing = {1, 24, 180, {scene, turn}};
+        shutter.frame_timing->shutter_profile = {{.25, 1}, {.75, 3}};
+        auto cache = std::make_shared<OrbitCache>(OrbitCache::RequiredBytes(5, 4, 1));
+        shutter.orbit_cache = cache;
+        const auto mean = render(shutter);
+        ASSERT_EQ(mean.size(), a.size());
+        for (std::size_t i = 0; i < mean.size(); ++i)
+            EXPECT_NEAR(mean[i], (a[i] + 3. * b[i]) / 4, 1e-5) << i;
+        EXPECT_EQ(cache->Builds(), 1u);
+        EXPECT_EQ(cache->Hits(), 1u);
+        const auto frame = nlohmann::json::parse(SequenceFrameJson(shutter));
+        EXPECT_EQ(frame.at("orbit_reference_roll_degrees"), 0);
+        EXPECT_EQ(frame.at("scene").at("camera_roll_degrees"), 103);
+        EXPECT_EQ(frame.at("shutter").at("poses")[1].at("camera_roll_degrees"), 103);
+        EXPECT_EQ(OrbitCache::ReferenceCamera(turn, false).camera_roll_degrees, 103);
+        turn.camera_beta_up = .1;
+        EXPECT_EQ(OrbitCache::ReferenceCamera(turn, true).camera_roll_degrees, 103);
+        turn.camera_beta_up = 0;
+        turn.lens_type = sirius::core::LensType::ThinLens;
+        EXPECT_EQ(OrbitCache::ReferenceCamera(turn, true).camera_roll_degrees, 103);
+    }
+}
+
 TEST(RenderSessionProbe, OrbitCacheSkyRotationsAreSheetLocalAndIntegrateBeforeDisplay) {
     using namespace sirius::render;
     const ScopedTemporaryDirectory directory("sirius-two-skies");

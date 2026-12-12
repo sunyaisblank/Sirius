@@ -57,6 +57,7 @@ struct ObserverConfig {
     double camera_beta_forward = 0.0;
     double camera_beta_up = 0.0;
     double camera_beta_right = 0.0;
+    double camera_roll = 0.0;
     std::string lens_model = "Pinhole";
     float focal_length = core::kDefaultCameraFocalLength;
     float aperture = core::kDefaultCameraAperture;
@@ -253,6 +254,7 @@ inline void to_json(nlohmann::json& json, const ObserverConfig& config) {
             {"cameraBetaForward", config.camera_beta_forward},
             {"cameraBetaUp", config.camera_beta_up},
             {"cameraBetaRight", config.camera_beta_right},
+            {"cameraRoll", config.camera_roll},
             {"lensModel", config.lens_model},
             {"focalLength", config.focal_length},
             {"aperture", config.aperture},
@@ -276,6 +278,7 @@ inline void from_json(const nlohmann::json& json, ObserverConfig& config) {
     detail::Read(json, "cameraBetaForward", config.camera_beta_forward);
     detail::Read(json, "cameraBetaUp", config.camera_beta_up);
     detail::Read(json, "cameraBetaRight", config.camera_beta_right);
+    detail::Read(json, "cameraRoll", config.camera_roll);
     detail::Read(json, "lensModel", config.lens_model);
     detail::Read(json, "focalLength", config.focal_length);
     detail::Read(json, "aperture", config.aperture);

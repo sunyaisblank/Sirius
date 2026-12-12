@@ -10,6 +10,25 @@
 
 namespace sirius::app::test {
 
+TEST(CameraSequence, UnwrappedFilmRollSamplesShutterAndResetsAtCuts) {
+    std::istringstream source(R"({"fps":24,"shutter":{"angle":360,"samples":2},"shots":[
+        {"name":"turn","frames":3,"tracks":{"cameraRoll":[[0,0],[2,720]]}},
+        {"name":"cut","frames":2,"tracks":{"azimuth":[[0,0]]}}]})");
+    const auto seq = CameraSequence::Read(source);
+    ASSERT_TRUE(seq) << seq.error();
+    auto config = SiriusConfig::Defaults();
+    config.observer.camera_roll = -45;
+    const auto sample = seq->SampleShutter(config, 1, 1);
+    EXPECT_EQ(sample.observer.camera_roll, 450);
+    EXPECT_EQ(seq->SampleShutter(config, 1, 0).observer.camera_roll, 270);
+    EXPECT_EQ(seq->Sample(config, 3).observer.camera_roll, -45);
+    EXPECT_TRUE(seq->ShotAt(1).needs_host_projection);
+    EXPECT_FALSE(seq->ShotAt(3).needs_host_projection);
+    EXPECT_EQ(nlohmann::json(sample).get<SiriusConfig>().observer.camera_roll, 450);
+    config.point_starfield = true;
+    EXPECT_FALSE(ConfigLoader::Validate(config).empty());
+}
+
 TEST(CameraSequence, IndependentSkyTracksKeepTurnsAndResetAtCuts) {
     std::istringstream input(R"({"fps":24,"shutter":{"angle":360,"samples":2},"shots":[
         {"name":"turn","frames":3,"tracks":{"skyYaw":[[0,0],[2,720]],

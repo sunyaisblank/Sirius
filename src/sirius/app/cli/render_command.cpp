@@ -79,6 +79,7 @@ Sequence Options:
   --orbit-cache-mib <MiB>   Reuse Kerr-Schild or CPU Ellis rays across compatible rotations
   --shot <name>             Render one named shot using global frame numbers
   --frames <first> <end>    Zero-based range with exclusive end (default: whole sequence)
+  --camera-roll <deg>       Roll the film and pupil about the optical axis
   --azimuth <deg>           Observer azimuth (-360 to 360)
   --sky-gain N              Linear brightness of the observer sky (default 1)
   --opposite-sky-gain N     Linear brightness of the opposite sky (default 1)
@@ -294,6 +295,8 @@ std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std:
                 if (frame_range_) return std::unexpected("duplicate --frames");
                 const int first = ParseInteger(args[++i]);
                 frame_range_ = std::pair{first, ParseInteger(args[++i])};
+            } else if (arg == "--camera-roll" && i + 1 < args.size()) {
+                config.observer.camera_roll = ParseDouble(args[++i]);
             } else if (arg == "--azimuth" && i + 1 < args.size()) {
                 config.observer.azimuth = ParseDouble(args[++i]);
             } else if (arg == "--sky-gain" || arg == "--opposite-sky-gain") {
@@ -651,7 +654,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         auto shot = sequence->Sample(config, index);
         // Direct shaders return shaded pixels. Keep a whole animated shot on
         // the host even if the centre happens to cross zero during a shutter.
-        if (shot.backend.preferred == "auto" && sequence->ShotAt(index).animates_sky) {
+        if (shot.backend.preferred == "auto" && sequence->ShotAt(index).needs_host_projection) {
             if (auto id = core::ParseMetricName(shot.metric.name);
                 id && core::SkySettingsNeedCpu(*id))
                 shot.backend.preferred = "cpu";

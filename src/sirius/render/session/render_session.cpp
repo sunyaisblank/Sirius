@@ -256,6 +256,12 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
             !config.point_starfield && config.color_mode == core::color_modes::Mode::TrueColor,
             config.backend == RenderBackend::Vulkan))
         return std::string(*issue);
+    if (!finite(config.camera_roll_degrees)) return "camera roll must be finite";
+    if (config.camera_roll_degrees != 0 && config.point_starfield)
+        return "camera roll requires a texture sky";
+    if (config.camera_roll_degrees != 0 && config.backend == RenderBackend::Vulkan &&
+        core::SkySettingsNeedCpu(config.metric_id))
+        return "camera roll for this metric requires the CPU tracer";
     if (!finite(config.observer_time_m)) return "invalid disk observer time";
     if (!config.disk_spots.empty()) {
         if ((config.metric_id != MetricId::Kerr && config.metric_id != MetricId::Schwarzschild) ||
@@ -670,6 +676,8 @@ std::string OrbitCache::MapHeader(const Key& key) {
     if (key.metric == core::MetricId::DeSitter ||
         key.metric == core::MetricId::SchwarzschildDeSitter)
         out << "lambda " << std::hexfloat << key.lambda << ' ';
+    if (c.camera_roll_degrees != 0)
+        out << "roll-deg " << std::hexfloat << c.camera_roll_degrees << ' ';
     out << std::hexfloat << key.width << ' ' << key.height << ' ' << key.spp << ' '
         << static_cast<int>(key.metric) << ' ' << key.mass << ' ' << key.spin << ' ' << key.disk
         << ' ' << key.beaming << ' ' << key.evolving << ' ' << static_cast<int>(key.model) << ' '
@@ -895,19 +903,21 @@ base::Expected<void> RenderSession::PrepareOrbit() {
     const auto append_pose = [&](const SessionCamera& camera, double weight) {
         const auto phi = camera.observer_azimuth;
         const auto tilt = camera.observer_inclination - orbit_key_->camera.observer_inclination;
-        const OrbitPose pose{phi,
-                             camera.observer_time_m,
-                             std::cos(phi),
-                             std::sin(phi),
-                             weight,
-                             std::cos(tilt),
-                             std::sin(tilt),
-                             core::SkyOrientation(camera.sky),
-                             core::SkyOrientation(camera.opposite_sky)};
+        const OrbitPose pose{
+            phi,
+            camera.observer_time_m,
+            std::cos(phi),
+            std::sin(phi),
+            weight,
+            std::cos(tilt),
+            std::sin(tilt),
+            core::FilmRoll(camera.camera_roll_degrees - orbit_key_->camera.camera_roll_degrees),
+            core::SkyOrientation(camera.sky),
+            core::SkyOrientation(camera.opposite_sky)};
         if (!orbit_poses_.empty()) {
             const auto& first = orbit_poses_.front();
             const bool moved = phi != first.azimuth || pose.tilt_cosine != first.tilt_cosine ||
-                               pose.tilt_sine != first.tilt_sine;
+                               pose.tilt_sine != first.tilt_sine || pose.roll != first.roll;
             if (moved || pose.sky != first.sky) stationary_sky_ = false;
             if (moved || pose.opposite_sky != first.opposite_sky) stationary_opposite_sky_ = false;
         }
@@ -1020,6 +1030,8 @@ base::Expected<void> RenderSession::Initialise() {
     camera_config.theta =
         orbit_ ? orbit_key_->camera.observer_inclination : config_.observer_inclination;
     camera_config.phi = orbit_ ? 0.0 : config_.observer_azimuth;
+    film_roll_ = core::FilmRoll(orbit_ ? orbit_key_->camera.camera_roll_degrees
+                                       : config_.camera_roll_degrees);
     camera_config.fov = config_.camera_fov;
     camera_config.width = config_.width;
     camera_config.height = config_.height;

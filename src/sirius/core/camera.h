@@ -186,6 +186,28 @@ struct CameraFilmProjection {
     std::optional<CameraFilmDifferential> differential;
 };
 
+// Optical-axis rotation of the continuous film and sampled pupil. The
+// observer velocity remains in the original local frame.
+class FilmRoll {
+  public:
+    FilmRoll() = default;
+    explicit FilmRoll(double degrees) {
+        const double angle = std::remainder(degrees, 360.) * (std::numbers::pi / 180.);
+        cosine_ = std::cos(angle);
+        sine_ = std::sin(angle);
+    }
+    bool operator==(const FilmRoll&) const = default;
+    void Apply(double& x, double& y) const {
+        if (cosine_ == 1 && sine_ == 0) return;
+        const double before = x;
+        x = cosine_ * x - sine_ * y;
+        y = sine_ * before + cosine_ * y;
+    }
+
+  private:
+    double cosine_ = 1, sine_ = 0;
+};
+
 // Observer placement, orientation, and lens/image properties.
 struct CameraConfig {
     // Position (Boyer-Lindquist coordinates: t, r, theta, phi)
@@ -301,7 +323,7 @@ class ICamera {
     // lenses preserve stored lens coefficients and the original float pupil
     // sample. This leaves GenerateRay's nominal float results unchanged.
     [[nodiscard]] virtual std::expected<CameraFilmProjection, CameraProjectionFailure>
-    ProjectFilmForObserver(double, double, float = 0.5f, float = 0.0f) const {
+    ProjectFilmForObserver(double, double, float = 0.5f, float = 0.0f, const FilmRoll& = {}) const {
         return std::unexpected(CameraProjectionFailure::Unsupported);
     }
 
@@ -438,8 +460,8 @@ class PinholeCamera : public ICamera {
         float pupil_v = 0.0f) const override;
 
     [[nodiscard]] std::expected<CameraFilmProjection, CameraProjectionFailure>
-    ProjectFilmForObserver(double film_x, double film_y, float pupil_u = 0.5f,
-                           float pupil_v = 0.0f) const override;
+    ProjectFilmForObserver(double film_x, double film_y, float pupil_u = 0.5f, float pupil_v = 0.0f,
+                           const FilmRoll& roll = {}) const override;
 
     LensType GetLensType() const override { return LensType::Pinhole; }
     const char* GetName() const override { return "Pinhole Camera"; }
@@ -508,8 +530,8 @@ class ThinLensCamera : public ICamera {
         float pupil_v = 0.0f) const override;
 
     [[nodiscard]] std::expected<CameraFilmProjection, CameraProjectionFailure>
-    ProjectFilmForObserver(double film_x, double film_y, float pupil_u = 0.5f,
-                           float pupil_v = 0.0f) const override;
+    ProjectFilmForObserver(double film_x, double film_y, float pupil_u = 0.5f, float pupil_v = 0.0f,
+                           const FilmRoll& roll = {}) const override;
 
     LensType GetLensType() const override { return LensType::ThinLens; }
     const char* GetName() const override { return "Thin Lens Camera"; }
@@ -590,8 +612,8 @@ class FisheyeCamera : public ICamera {
         float pupil_v = 0.0f) const override;
 
     [[nodiscard]] std::expected<CameraFilmProjection, CameraProjectionFailure>
-    ProjectFilmForObserver(double film_x, double film_y, float pupil_u = 0.5f,
-                           float pupil_v = 0.0f) const override;
+    ProjectFilmForObserver(double film_x, double film_y, float pupil_u = 0.5f, float pupil_v = 0.0f,
+                           const FilmRoll& roll = {}) const override;
 
     LensType GetLensType() const override { return LensType::Fisheye; }
     const char* GetName() const override { return "Fisheye Camera"; }
@@ -665,7 +687,7 @@ template <class Scalar>
 // output crop; no isolated nominal-point rounding branch is introduced.
 [[nodiscard]] inline std::expected<CameraFilmProjection, CameraProjectionFailure>
 ProjectContinuousFilm(const CameraConfig& config, LensType lens, double film_x, double film_y,
-                      float pupil_u, float pupil_v) {
+                      float pupil_u, float pupil_v, const FilmRoll& roll = {}) {
     using Failure = CameraProjectionFailure;
     using Vector = std::array<double, 3>;
     if (CameraConfigIssue(lens, config) || !std::isfinite(film_x) || !std::isfinite(film_y) ||
@@ -742,6 +764,14 @@ ProjectContinuousFilm(const CameraConfig& config, LensType lens, double film_x, 
         q = {-std::cos(theta), -sinc * py, sinc * px};
         dq = {Vector{a * sinc * px * sx, -py * radial * px * sx, (sinc + px * px * radial) * sx},
               Vector{a * sinc * py * sy, -(sinc + py * py * radial) * sy, px * radial * py * sy}};
+    }
+    if (roll != FilmRoll{}) {
+        // In the ray, the transverse pair is (down, right). The pupil
+        // stores (right, up). Both pairs have the same handedness.
+        roll.Apply(q[1], q[2]);
+        for (auto& column : dq) roll.Apply(column[1], column[2]);
+        roll.Apply(ray.aperture_right, ray.aperture_up);
+        for (int i = 0; i < 4; ++i) roll.Apply(phase_space.pupil_right[i], phase_space.pupil_up[i]);
     }
     for (double value : q)
         if (!std::isfinite(value)) return std::unexpected(Failure::Arithmetic);
@@ -901,16 +931,22 @@ inline std::optional<CameraFilmDifferential> FisheyeCamera::FilmDifferentialForO
 }
 
 inline std::expected<CameraFilmProjection, CameraProjectionFailure>
-PinholeCamera::ProjectFilmForObserver(double x, double y, float pupil_u, float pupil_v) const {
-    return camera_detail::ProjectContinuousFilm(config_, GetLensType(), x, y, pupil_u, pupil_v);
+PinholeCamera::ProjectFilmForObserver(double x, double y, float pupil_u, float pupil_v,
+                                      const FilmRoll& roll) const {
+    return camera_detail::ProjectContinuousFilm(config_, GetLensType(), x, y, pupil_u, pupil_v,
+                                                roll);
 }
 inline std::expected<CameraFilmProjection, CameraProjectionFailure>
-ThinLensCamera::ProjectFilmForObserver(double x, double y, float pupil_u, float pupil_v) const {
-    return camera_detail::ProjectContinuousFilm(config_, GetLensType(), x, y, pupil_u, pupil_v);
+ThinLensCamera::ProjectFilmForObserver(double x, double y, float pupil_u, float pupil_v,
+                                       const FilmRoll& roll) const {
+    return camera_detail::ProjectContinuousFilm(config_, GetLensType(), x, y, pupil_u, pupil_v,
+                                                roll);
 }
 inline std::expected<CameraFilmProjection, CameraProjectionFailure>
-FisheyeCamera::ProjectFilmForObserver(double x, double y, float pupil_u, float pupil_v) const {
-    return camera_detail::ProjectContinuousFilm(config_, GetLensType(), x, y, pupil_u, pupil_v);
+FisheyeCamera::ProjectFilmForObserver(double x, double y, float pupil_u, float pupil_v,
+                                      const FilmRoll& roll) const {
+    return camera_detail::ProjectContinuousFilm(config_, GetLensType(), x, y, pupil_u, pupil_v,
+                                                roll);
 }
 
 // Construct a camera for the requested lens. LensType contains only represented

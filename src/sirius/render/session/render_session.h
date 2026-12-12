@@ -117,6 +117,7 @@ struct SessionCamera {
     double observer_inclination = 1.5708;  // 90 degrees.
     double observer_azimuth = 0.0;
     float camera_fov = 60.0f;
+    double camera_roll_degrees = 0;
 
     // Camera four-velocity (P5): spatial beta in the local ray-component frame
     // (forward, up, right) = direction indices (1, 2, 3). Zero is a static
@@ -139,7 +140,14 @@ class OrbitCache {
   public:
     static bool Spherical(const SessionConfig& config);
     static SessionCamera ReferenceCamera(SessionCamera camera, bool spherical) {
-        if (spherical) camera.observer_inclination = std::numbers::pi / 2;
+        if (spherical) {
+            camera.observer_inclination = std::numbers::pi / 2;
+            // A transverse boost fixes a screen direction. A displaced
+            // pupil also rebuilds the metric frame at a different event.
+            if (camera.camera_beta_up == 0 && camera.camera_beta_right == 0 &&
+                camera.lens_type != core::LensType::ThinLens)
+                camera.camera_roll_degrees = 0;
+        }
         camera.observer_azimuth = 0;
         camera.observer_time_m = 0;
         camera.sky = {};
@@ -526,9 +534,11 @@ class RenderSession {
     bool reuse_orbit_ = false;
     bool replay_only_ = false;
     std::vector<double> spot_frequencies_;
+    core::FilmRoll film_roll_;
     struct OrbitPose {
         double azimuth, time, cosine, sine, weight;
         double tilt_cosine = 1, tilt_sine = 0;
+        core::FilmRoll roll{};
         core::SkyOrientation sky{}, opposite_sky{};
     };
     std::vector<OrbitPose> orbit_poses_;

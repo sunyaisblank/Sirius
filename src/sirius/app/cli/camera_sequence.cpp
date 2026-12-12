@@ -40,6 +40,7 @@ const std::map<std::string, Setter> kChannels = {
     {"fov", SetObserver<&ObserverConfig::fov>},
     {"cameraBetaForward", SetObserver<&ObserverConfig::camera_beta_forward>},
     {"cameraBetaUp", SetObserver<&ObserverConfig::camera_beta_up>},
+    {"cameraRoll", SetObserver<&ObserverConfig::camera_roll>},
     {"cameraBetaRight", SetObserver<&ObserverConfig::camera_beta_right>},
     {"focusDistance", SetObserver<&ObserverConfig::focus_distance>},
     {"focalLength", SetObserver<&ObserverConfig::focal_length>},
@@ -300,8 +301,8 @@ void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) const {
                         throw std::invalid_argument("diskFrame exceeds the represented time range");
             shot.disk_frame = std::move(track);
         } else {
-            if (name.starts_with("sky") || name.starts_with("oppositeSky"))
-                shot.info.animates_sky = true;
+            if (name == "cameraRoll" || name.starts_with("sky") || name.starts_with("oppositeSky"))
+                shot.info.needs_host_projection = true;
             shot.tracks.push_back({channel->second, std::move(track)});
         }
     }

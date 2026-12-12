@@ -71,6 +71,7 @@ base::Expected<render::SessionCamera> MakeSessionCamera(const SiriusConfig& conf
     session.camera_beta_forward = config.observer.camera_beta_forward;
     session.camera_beta_up = config.observer.camera_beta_up;
     session.camera_beta_right = config.observer.camera_beta_right;
+    session.camera_roll_degrees = config.observer.camera_roll;
     const auto lens_type = core::ParseLensType(config.observer.lens_model);
     if (!lens_type) {
         return base::Fail(base::ErrorDomain::kConfiguration, "create render session",

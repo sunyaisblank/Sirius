@@ -61,6 +61,39 @@ void SameRay(const CameraRay& a, const CameraRay& b) {
 }
 }  // namespace
 
+TEST(CameraContinuousProjection, OpticalRollRotatesPupilAndAllFourColumns) {
+    CameraConfig config;
+    config.width = 320;
+    config.height = 180;
+    config.beta_y = .04;
+    config.beta_z = -.12;
+    for (auto lens : {LensType::Pinhole, LensType::ThinLens, LensType::Fisheye}) {
+        auto camera = CreateCamera(lens, config);
+        const auto a = camera->ProjectFilmForObserver(97.25, 71.5, .36f, .18f);
+        const auto b = camera->ProjectFilmForObserver(97.25, 71.5, .36f, .18f, FilmRoll(450));
+        ASSERT_TRUE(a && b && a->ray.phase_space && b->ray.phase_space);
+        ASSERT_TRUE(a->differential && b->differential);
+        EXPECT_EQ(a->ray.beta_up, b->ray.beta_up);
+        EXPECT_EQ(a->ray.beta_right, b->ray.beta_right);
+        EXPECT_NEAR(b->ray.aperture_right, -a->ray.aperture_up, 1e-15);
+        EXPECT_NEAR(b->ray.aperture_up, a->ray.aperture_right, 1e-15);
+        EXPECT_NEAR(b->ray.direction(1), a->ray.direction(1), 1e-15);
+        EXPECT_NEAR(b->ray.direction(2), -a->ray.direction(3), 1e-15);
+        EXPECT_NEAR(b->ray.direction(3), a->ray.direction(2), 1e-15);
+        EXPECT_NEAR(b->differential->signed_solid_angle_density,
+                    a->differential->signed_solid_angle_density, 1e-18);
+        const auto& before = *a->ray.phase_space;
+        const auto& after = *b->ray.phase_space;
+        for (unsigned j = 0; j < 4; ++j) {
+            EXPECT_NEAR(after.direction[0][j], before.direction[0][j], 1e-14);
+            EXPECT_NEAR(after.direction[1][j], -before.direction[2][j], 1e-14);
+            EXPECT_NEAR(after.direction[2][j], before.direction[1][j], 1e-14);
+            EXPECT_NEAR(after.pupil_right[j], -before.pupil_up[j], 1e-15);
+            EXPECT_NEAR(after.pupil_up[j], before.pupil_right[j], 1e-15);
+        }
+    }
+}
+
 TEST(CameraContinuousProjection, GeometryAndDifferentialAcrossOutputCrop) {
     CameraConfig c;
     c.width = 1280;
