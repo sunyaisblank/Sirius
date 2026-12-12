@@ -146,7 +146,18 @@ std::optional<RenderSession::PixelResult> RenderSession::ShadeSpot(
 bool RenderSession::StoreOrbitSky(OrbitCache::Sample& sample, const TraceResult& result) const {
     if (result.terminal_chart != TraceResult::TerminalChart::MetricNative) return false;
     const auto& d = result.final_direction;
-    if (orbit_key_->spherical) {
+    if (orbit_key_->metric == core::MetricId::MorrisThorne) {
+        // The Ellis spatial metric is conformally Cartesian. The tracer
+        // already applied the opposite sheet's radial reflection, which
+        // commutes with rotating both its normal and the ray.
+        const bool opposite = result.asymptotic_sheet == TraceResult::AsymptoticSheet::Opposite;
+        if (opposite && orbit_key_->topology != WormholeTopology::TwoSheet) return false;
+        sample.scale =
+            opposite ? OrbitCache::Sample::kOppositeSheet : OrbitCache::Sample::kObserverSheet;
+        const double norm = std::hypot(d(1), d(2), d(3));
+        if (!(norm > 0) || !std::isfinite(norm)) return false;
+        std::construct_at(&sample.ellis, std::array{d(1) / norm, d(2) / norm, d(3) / norm});
+    } else if (orbit_key_->spherical) {
         const auto* family = dynamic_cast<const core::KerrSchildFamily*>(metric_.get());
         if (!family) return false;
         const auto frame =
@@ -171,7 +182,12 @@ std::optional<RenderSession::PixelResult> RenderSession::ResolveOrbitSample(
     if (sample.scale == OrbitCache::Sample::kDisk) return ShadeSpot(sample.disk, pose, previous);
     if (sample.scale == 0) return PixelResult{sample.rgb[0], sample.rgb[1], sample.rgb[2]};
     std::optional<Vec4> direction;
-    if (orbit_key_->spherical) {
+    if (orbit_key_->metric == core::MetricId::MorrisThorne) {
+        const auto v = core::relativity::SphericalSkyFrame::RotateVector(
+            sample.ellis, pose.tilt_cosine, pose.tilt_sine, pose.cosine, pose.sine);
+        direction.emplace();
+        for (int i = 0; i < 3; ++i) (*direction)(i + 1) = v[i];
+    } else if (orbit_key_->spherical) {
         const core::relativity::SphericalSkyFrame frame{sample.scale, sample.sphere};
         direction = frame.Rotate(pose.tilt_cosine, pose.tilt_sine, pose.cosine, pose.sine);
     } else {

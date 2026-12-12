@@ -76,7 +76,7 @@ Sequence Options:
   --plan-sequence           Check the selected range and estimate orbit reuse without rendering
   --orbit-map-in <file>     Verify and load a saved backend-specific map for the selected range
   --orbit-map-out <file>    Save the first completed map without overwriting
-  --orbit-cache-mib <MiB>   Reuse non-flat Kerr-Schild rays across compatible camera rotations
+  --orbit-cache-mib <MiB>   Reuse Kerr-Schild or CPU Ellis rays across compatible rotations
   --shot <name>             Render one named shot using global frame numbers
   --frames <first> <end>    Zero-based range with exclusive end (default: whole sequence)
   --azimuth <deg>           Observer azimuth (-360 to 360)

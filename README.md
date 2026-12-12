@@ -242,7 +242,7 @@ For flat-space texture previews without ray bundles, both backends compute
 one observer frame per camera pose. The lens still projects every sample,
 and the constant ray direction gives the exact escape direction.
 
-#### Reusing Kerr-Schild orbits
+#### Reusing Kerr-Schild and wormhole orbits
 
 The [two-second Kerr orbit](scripts/scenes/kerr-orbit.json) rotates the
 observer through 60 degrees at fixed radius and inclination. Use the optional
@@ -314,6 +314,23 @@ mkdir -p renders/de-sitter
 sirius render --cpu -m de-Sitter --lambda .0015 --no-disk -w 128 -h 128 -s 1 \
   --tile-size 16 --sequence scripts/scenes/schwarzschild-arc.json --orbit-cache-mib 1 \
   --orbit-map-out renders/de-sitter/sky.map -o 'renders/de-sitter/arc-{frame}.png'
+```
+
+The [five-second wormhole orbit](scripts/scenes/ellis-orbit.json) sweeps
+across the Ellis throat. In `TwoSheet` mode the central rays emerge into
+the opposite sky. Use `OneSheetCapture` for a dark throat. Both modes
+reuse inclination and azimuth changes on CPU. Changing the throat radius
+or topology requires a new map. Vulkan renders the wormhole directly
+without this cache.
+
+```bash
+mkdir -p renders/ellis-orbit
+sirius render --cpu -m Morris-Thorne --no-disk --wormhole-topology TwoSheet \
+  --throat-radius 6 -w 640 -h 360 -s 4 --tile-size 16 \
+  --sequence scripts/scenes/ellis-orbit.json --orbit-cache-mib 36 \
+  --orbit-map-out renders/ellis-orbit/sky.map -o 'renders/ellis-orbit/arc-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/ellis-orbit/arc-{frame}.png' \
+  --frames 0 120 --fps 24 -o renders/ellis-orbit/preview.png
 ```
 
 `--orbit-cache-mib` limits the host memory for one map. At 40 bytes per

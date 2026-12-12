@@ -69,6 +69,11 @@ std::string SessionSceneEvidenceJson(const SessionConfig& config, std::size_t po
     if (config.metric_id == core::MetricId::ReissnerNordstrom ||
         config.metric_id == core::MetricId::KerrNewman)
         evidence << ",\"charge_ratio\":" << config.black_hole_charge;
+    if (config.metric_id == core::MetricId::MorrisThorne)
+        evidence << ",\"throat_radius\":" << config.throat_radius << ",\"wormhole_topology\":\""
+                 << (config.wormhole_topology == WormholeTopology::TwoSheet ? "TwoSheet"
+                                                                            : "OneSheetCapture")
+                 << "\"";
     if (config.cosmological_constant > 0)
         evidence << ",\"cosmological_constant\":" << config.cosmological_constant;
     evidence << ",\"width\":" << config.width << ",\"height\":" << config.height

@@ -1639,6 +1639,7 @@ set_tests_properties(
     RenderSessionProbe.NumericalRayFailureKeepsCpuTilesPrivateAndPreventsOutput
     RenderSessionProbe.OnePointRegionFeedsConcurrentDeviceProbesAndCancelsPrivately
     RenderSessionProbe.OrbitCacheChargedAndCosmologicalMapsFollowThePhysicalScene
+    RenderSessionProbe.OrbitCacheEllisMatchesBothSheetsAndRejectsChangedGeometry
     RenderSessionProbe.OrbitCacheFileVerifiesAndReplaysLinearDiskAndSky
     RenderSessionProbe.OrbitCacheMatchesIndependentRotatedKerrCameraAndShutter
     RenderSessionProbe.OrbitCacheRejectsUnsupportedScenesAndDiscardsCancelledMap

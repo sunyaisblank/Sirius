@@ -268,6 +268,19 @@ from the rotated n and project the rotated v. Texture lookup normalizes
 the result. The shutter can reuse these events across both angles.
 A disk or nonzero spin restricts reuse to axial rotations.
 
+In the isotropic Ellis chart the spatial metric is conformally Cartesian.
+Both sky directions rotate with the camera. At the opposite end the tracer
+has already applied the inversion's radial reflection, v − 2(n·v)n.
+Rotating n and v together rotates the reflected vector by the same amount.
+CPU replay therefore rotates the final unit direction once and samples
+the fixed sky. A one-sheet throat hit stays dark. Both cached and uncached
+CPU Ellis renders use absolute and relative RK45 tolerances of 1e−11.
+The Cartesian error controller can choose different intervals at different
+orientations. Near the critical impact parameter, angular deflection
+amplifies those differences into visible texture shifts at looser tolerances.
+The direct Vulkan
+wormhole shader returns shaded pixels and cannot populate these records.
+
 For a prescribed orbiting hot spot, a disk slot instead retains the
 nearest opaque intersection's ingoing time, Cartesian azimuth, radius,
 baseline temperature and frequency transfer. The spot and stationary disk
@@ -343,7 +356,10 @@ scale. In axial maps positive values carry three binary64 direction
 components and shear. A distinct `spherical-v1` header tag selects the
 spherical record format. Its positive scale is h and its payload holds
 two octahedral direction pairs for n and v, each coordinate a binary64
-value in [−1, 1]. Zero carries three binary32 radiance channels. Minus one carries
+value in [−1, 1]. The separate `ellis-v1` tag binds the throat radius
+and topology. A scale of one or two identifies the observer or opposite
+sheet and precedes three binary64 unit direction components. The opposite
+sheet is valid only for traversing maps. Zero carries three binary32 radiance channels. Minus one carries
 two binary64 event coordinates and three binary32 disk quantities.
 Unused bytes are zero. A SHA-256 digest covers header and records.
 The reader derives the record count from the validated scene and only

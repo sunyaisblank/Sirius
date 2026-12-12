@@ -177,14 +177,16 @@ class OrbitCache {
         std::array<double, 3> direction;
         double shear;
     };
-    // Positive scale is the axial Gram factor or spherical Kerr-Schild H. Reserve the
-    // other two cases for a disk event and fixed radiance, keeping 40 B.
+    // Positive scale is the axial Gram factor, spherical Kerr-Schild H or Ellis sheet tag. Reserve
+    // the other two cases for a disk event and fixed radiance, keeping 40 B.
     struct Sample {
         static constexpr double kDisk = -1;
+        static constexpr double kObserverSheet = 1, kOppositeSheet = 2;
         double scale = 0;
         union {
             std::array<float, 3> rgb{};
             Sky sky;
+            std::array<double, 3> ellis;
             core::relativity::SphericalSkyFrame::Record sphere;
             DiskEvent disk;
         };
@@ -193,7 +195,8 @@ class OrbitCache {
         SessionCamera camera;
         int width, height, spp;
         core::MetricId metric;
-        double mass, spin, charge, lambda;
+        double mass, spin, charge, lambda, throat_radius;
+        WormholeTopology topology;
         bool disk, beaming, evolving, spherical;
         DiskTemperatureModel model;
         float temperature;

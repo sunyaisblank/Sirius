@@ -1922,6 +1922,86 @@ TEST(RenderSessionProbe, OrbitCacheSphericalShutterMatchesIndependentThinLensAnd
     EXPECT_TRUE(loaded->Load(second, path));
 }
 
+TEST(RenderSessionProbe, OrbitCacheEllisMatchesBothSheetsAndRejectsChangedGeometry) {
+    using namespace sirius::render;
+    const ScopedTemporaryDirectory directory("sirius-ellis-map");
+    auto texture = std::make_shared<StarfieldTexture>();
+    SessionConfig scene;
+    scene.metric_id = sirius::core::MetricId::MorrisThorne;
+    scene.black_hole_mass = 0;
+    scene.enable_disk = false;
+    scene.write_output = false;
+    scene.width = scene.height = 5;
+    scene.samples_per_pixel = 1;
+    scene.observer_distance = 30;
+    scene.throat_radius = 5;
+    scene.camera_fov = 40;
+    scene.observer_inclination = .82;
+    scene.observer_azimuth = -.37;
+    int index = 0;
+    const auto render = [&](SessionConfig config) {
+        // Shutter integration precedes nonlinear display processing.
+        config.write_output = true;
+        config.output_path = (directory.path() / (std::to_string(index++) + ".exr")).string();
+        RenderSession session(texture);
+        EXPECT_TRUE(session.Configure(config));
+        EXPECT_EQ(session.Execute(), SessionState::Complete) << session.GetErrorMessage();
+        return session.GetDisplayBuffer().SnapshotFloatData();
+    };
+    const auto bytes = OrbitCache::RequiredBytes(5, 5, 1);
+    const auto cache = std::make_shared<OrbitCache>(bytes);
+    for (const auto topology : {WormholeTopology::OneSheetCapture, WormholeTopology::TwoSheet}) {
+        const bool through = topology == WormholeTopology::TwoSheet;
+        scene.wormhole_topology = topology;
+        auto second = scene;
+        second.observer_inclination = 2.27;
+        second.observer_azimuth = 1.14;
+        const auto a = render(scene);
+        const auto b = render(second);
+        ASSERT_EQ(a.size(), 100u);
+        ASSERT_EQ(b.size(), a.size());
+        EXPECT_NE(a, b);
+        // The central ray meets the dark boundary or reaches the opposite sky.
+        constexpr int centre = 12 * 4;
+        EXPECT_EQ(a[centre] + a[centre + 1] + a[centre + 2] > 0, through);
+        auto shutter = scene;
+        shutter.frame_timing = {1, 24, 180, {scene, second}};
+        shutter.orbit_cache = cache;
+        const auto mean = render(shutter);
+        ASSERT_EQ(mean.size(), a.size());
+        for (std::size_t i = 0; i < mean.size(); ++i)
+            EXPECT_NEAR(mean[i], .5 * (a[i] + b[i]), 1e-5) << i;
+        EXPECT_EQ(cache->Builds(), through ? 2u : 1u);
+        EXPECT_EQ(cache->Hits(), through ? 2u : 1u);
+        const auto path = (directory.path() / (through ? "two.map" : "one.map")).string();
+        ASSERT_FALSE(cache->Save(path));
+        auto loaded = std::make_shared<OrbitCache>(bytes);
+        second.orbit_cache = loaded;
+        ASSERT_FALSE(loaded->Load(second, path));
+        const auto replay = render(second);
+        ASSERT_EQ(replay.size(), b.size());
+        for (std::size_t i = 0; i < b.size(); ++i) EXPECT_NEAR(replay[i], b[i], 1e-5) << i;
+        shutter.orbit_cache = loaded;
+        EXPECT_EQ(render(shutter), mean);
+        EXPECT_EQ(loaded->Builds(), 0u);
+        EXPECT_EQ(loaded->Hits(), 3u);
+        auto other = second;
+        other.throat_radius = 4;
+        EXPECT_TRUE(loaded->Load(other, path));
+        second.wormhole_topology =
+            through ? WormholeTopology::OneSheetCapture : WormholeTopology::TwoSheet;
+        EXPECT_TRUE(loaded->Load(second, path));
+    }
+    scene.orbit_cache = cache;
+#ifdef SIRIUS_HAS_VULKAN_BACKEND
+    EXPECT_FALSE(ValidateVulkanRenderConfig(scene));
+#endif
+    scene.backend = RenderBackend::Vulkan;
+    EXPECT_TRUE(SessionConfigIssue(scene));
+    scene.orbit_cache.reset();
+    EXPECT_FALSE(SessionConfigIssue(scene));
+}
+
 TEST(RenderSessionProbe, OrbitCacheChargedAndCosmologicalMapsFollowThePhysicalScene) {
     using namespace sirius::render;
     using sirius::core::MetricId;

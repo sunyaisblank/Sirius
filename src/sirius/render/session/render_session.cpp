@@ -61,7 +61,8 @@ bool SupportsOrbitMap(core::MetricId id) {
     using core::MetricId;
     return id == MetricId::Schwarzschild || id == MetricId::Kerr ||
            id == MetricId::ReissnerNordstrom || id == MetricId::KerrNewman ||
-           id == MetricId::DeSitter || id == MetricId::SchwarzschildDeSitter;
+           id == MetricId::DeSitter || id == MetricId::SchwarzschildDeSitter ||
+           id == MetricId::MorrisThorne;
 }
 
 int DisplayWorkers(const SessionConfig& config) {
@@ -264,10 +265,12 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
         }
     }
     if (config.orbit_cache) {
+        if (config.metric_id == MetricId::MorrisThorne && config.backend != RenderBackend::Cpu)
+            return "Morris-Thorne orbit maps require the CPU tracer";
         if (!SupportsOrbitMap(config.metric_id) || config.point_starfield || config.ray_bundles ||
             config.enable_volumetric_disk || config.enable_turbulence ||
             config.color_mode != core::color_modes::Mode::TrueColor)
-            return "orbit cache requires a non-flat Kerr-Schild TrueColor texture scene "
+            return "orbit cache requires a non-flat Kerr-Schild or Ellis TrueColor texture scene "
                    "without bundles, volumetric emission or turbulence";
         const auto bytes =
             OrbitCache::RequiredBytes(config.width, config.height, config.samples_per_pixel);
@@ -650,7 +653,11 @@ std::string OrbitCache::MapHeader(const Key& key) {
     } else {
         out << "Sirius-CPU-orbit-v1 ";
     }
-    if (key.spherical) out << "spherical-v1 ";
+    if (key.metric == core::MetricId::MorrisThorne)
+        out << "ellis-v1 " << std::hexfloat << key.throat_radius << ' '
+            << (key.topology == WormholeTopology::TwoSheet ? "two " : "one ");
+    else if (key.spherical)
+        out << "spherical-v1 ";
     // Retain the existing uncharged Kerr and Schwarzschild header bytes.
     if (key.metric == core::MetricId::ReissnerNordstrom || key.metric == core::MetricId::KerrNewman)
         out << "charge " << std::hexfloat << key.charge << ' ';
@@ -700,6 +707,15 @@ bool OrbitCache::TransferRecord(Sample& sample, Record& record, bool reading, co
         if (reading) std::construct_at(&sample.rgb);
         for (auto& channel : sample.rgb)
             if (!field(channel)) return false;
+    } else if (key.metric == core::MetricId::MorrisThorne) {
+        if (sample.scale != Sample::kObserverSheet &&
+            !(sample.scale == Sample::kOppositeSheet && key.topology == WormholeTopology::TwoSheet))
+            return false;
+        if (reading) std::construct_at(&sample.ellis);
+        for (auto& component : sample.ellis)
+            if (!field(component)) return false;
+        const auto& v = sample.ellis;
+        if (std::abs(std::hypot(v[0], v[1], v[2]) - 1) > 1e-12) return false;
     } else if (sample.scale > 0 && key.spherical) {
         if (reading) std::construct_at(&sample.sphere);
         for (auto& coordinate : sample.sphere)
@@ -828,6 +844,8 @@ OrbitCache::Key OrbitCache::MakeKey(const SessionConfig& config, std::optional<D
                config.black_hole_spin,
                config.black_hole_charge,
                config.cosmological_constant,
+               config.throat_radius,
+               config.wormhole_topology,
                config.enable_disk,
                config.doppler_beaming,
                !config.disk_spots.empty(),
@@ -1040,8 +1058,13 @@ base::Expected<void> RenderSession::Initialise() {
     tracer_config.integrator.initial_step = trace_domain.cpu_initial_step;
     tracer_config.integrator.max_step = trace_domain.max_step;
     tracer_config.integrator.min_step = trace_domain.cpu_min_step;
-    tracer_config.integrator.abs_tolerance = 5e-6f;
-    tracer_config.integrator.rel_tolerance = 5e-6f;
+    // Near the Ellis critical curve, small variations in the adaptive
+    // Cartesian steps under camera rotation can move a ray across a bright
+    // texel. Resolve both the reference meridian and independent poses
+    // with the same tighter local error control.
+    const float tolerance = config_.metric_id == MetricId::MorrisThorne ? 1e-11f : 5e-6f;
+    tracer_config.integrator.abs_tolerance = tolerance;
+    tracer_config.integrator.rel_tolerance = tolerance;
 
     // Disk inner edge from the ISCO. The thin disk is a black-hole construct;
     // horizonless spacetimes render lensing and background only.

@@ -980,6 +980,10 @@ Expected<void> ValidateVulkanRenderConfig(const SessionConfig& config) {
     if (const auto issue = SessionConfigIssue(config); issue.has_value()) {
         return Fail(ErrorDomain::kConfiguration, "validate Vulkan render configuration", *issue);
     }
+    // Direct dispatch returns shaded pixels and cannot populate a host sky map.
+    if (config.orbit_cache && config.metric_id == core::MetricId::MorrisThorne)
+        return Fail(ErrorDomain::kConfiguration, "validate Vulkan render configuration",
+                    "Morris-Thorne orbit maps require the CPU tracer");
     const SessionConfig defaults;
     if (config.tile_size != defaults.tile_size || config.thread_count != defaults.thread_count ||
         config.enable_parallel_rendering != defaults.enable_parallel_rendering) {

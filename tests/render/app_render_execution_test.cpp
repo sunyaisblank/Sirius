@@ -611,7 +611,9 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     EXPECT_EQ(sphere.at("batched_shutter_frames"), 3);
     EXPECT_EQ(sphere.at("shutter_accumulator_bytes"), 0);
     for (const auto& sky :
-         {plan({"-m", "Reissner-Nordstrom", "--charge", ".8", "--no-disk"}),
+         {plan({"-m", "Morris-Thorne", "--throat-radius", "5", "--wormhole-topology", "TwoSheet",
+                "--no-disk", "--orbit-cache-mib", "317"}),
+          plan({"-m", "Reissner-Nordstrom", "--charge", ".8", "--no-disk"}),
           plan({"-m", "Kerr-Newman", "--charge", ".6", "--no-disk"}),
           plan({"-m", "de-Sitter", "--lambda", ".0001", "--no-disk"}),
           plan({"-m", "Schwarzschild-de-Sitter", "--lambda", ".0001", "--no-disk"})}) {
