@@ -55,22 +55,8 @@ std::string SessionSceneEvidenceJson(const SessionConfig& config, std::size_t po
             break;
     }
 
-    const char* lens = nullptr;
-    switch (config.lens_type) {
-        case core::LensType::Pinhole:
-            lens = "Pinhole";
-            break;
-        case core::LensType::ThinLens:
-            lens = "ThinLens";
-            break;
-        case core::LensType::Fisheye:
-            lens = "Fisheye";
-            break;
-        default:
-            SIRIUS_ASSERT(false);
-            lens = "Invalid";
-            break;
-    }
+    const auto lens = core::LensName(config.lens_type);
+    SIRIUS_ASSERT(lens != "Invalid");
 
     std::ostringstream evidence;
     evidence.imbue(std::locale::classic());

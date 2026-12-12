@@ -105,6 +105,7 @@ int DisplayWorkers(const SessionConfig& config) {
 void ApplySessionDisplayPipeline(std::vector<float>& pixels, int width, int height,
                                  const SessionConfig& config) {
     core::PostProcessConfig postprocess_config;
+    postprocess_config.wrap_horizontal = config.lens_type == core::LensType::Equirectangular;
     postprocess_config.tonemapper = config.tonemapper;
     postprocess_config.exposure = config.exposure;
     postprocess_config.gamma = 1.0f;  // Viewer shader/writers own transfer encoding.
@@ -124,7 +125,7 @@ void ApplySessionDisplayPipeline(std::vector<float>& pixels, int width, int heig
         FilmPipeline film(config.film_config);
         const auto seed =
             config.frame_timing ? static_cast<std::uint32_t>(config.frame_timing->index) : 0u;
-        film.Apply(pixels.data(), width, height, seed, workers);
+        film.Apply(pixels.data(), width, height, seed, workers, postprocess_config.wrap_horizontal);
     }
 }
 
@@ -437,9 +438,7 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
         config.camera_fov > core::MaximumRenderFov(config.lens_type)) {
         return "observer distance, angles, or field of view is outside the represented domain";
     }
-    const double bundle_angular_size =
-        (static_cast<double>(config.camera_fov) * math::kPi / 180.0) /
-        static_cast<double>(config.height);
+    const double bundle_angular_size = PixelAngularSize(config);
     if (config.ray_bundles && bundle_angular_size > 0.1) {
         return "ray-bundle angular extent exceeds the represented linear-deviation domain";
     }
@@ -452,6 +451,7 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
     switch (config.lens_type) {
         case core::LensType::Pinhole:
         case core::LensType::ThinLens:
+        case core::LensType::Equirectangular:
         case core::LensType::Fisheye:
             break;
         default:
@@ -1242,7 +1242,7 @@ base::Expected<void> RenderSession::Initialise() {
     // field consumes; the pupil (point-source) mode gives the celestial-sphere
     // footprint. Default off leaves the point-sampled path and the pinned
     // render untouched.
-    pixel_angular_size_ = (config_.camera_fov * math::kPi / 180.0) / std::max(1, config_.height);
+    pixel_angular_size_ = PixelAngularSize(config_);
     tracer_config.enable_ray_bundles = config_.ray_bundles;
     if (tracer_config.enable_ray_bundles) {
         tracer_config.bundle_point_source = true;
@@ -1761,6 +1761,7 @@ base::Expected<void> RenderSession::WriteOutput() {
         // written untouched. Tonemapping, grading, and transfer encoding are
         // display concerns and deliberately do not apply here.
         EXRMetadata meta;
+        meta.camera_model = core::LensName(config_.lens_type);
         meta.metric_type = core::MetricInfoFor(config_.metric_id).canonical_name;
         meta.black_hole_mass = config_.black_hole_mass;
         meta.black_hole_spin = config_.black_hole_spin;

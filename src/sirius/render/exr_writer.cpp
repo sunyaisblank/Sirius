@@ -276,6 +276,7 @@ std::expected<LinearExposure, std::string> ReadLinearExposure(const std::string&
         const std::string_view value(reinterpret_cast<const char*>(a.value),
                                      static_cast<std::size_t>(a.size));
         if (std::strcmp(a.name, "siriusColorSpace") == 0) linear = value == "Sirius linear RGB";
+        if (std::strcmp(a.name, "siriusCamera") == 0) result.camera_model = value;
         if (std::strcmp(a.name, "siriusSequenceFrame") == 0) result.sequence_frame = value;
     }
     if (!linear) return std::unexpected("expected Sirius linear RGB");

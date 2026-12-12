@@ -6,6 +6,8 @@
 
 #include "sirius/render/film_pipeline.h"
 
+#include "sirius/render/session/render_session.h"
+
 #include <gtest/gtest.h>
 
 #include <cmath>
@@ -39,6 +41,26 @@ class FilmSimulationTest : public ::testing::Test {
         return buffer;
     }
 };
+
+TEST_F(FilmSimulationTest, PanoramaHighlightWrapsAcrossLongitude) {
+    for (int width : {3, 64}) {
+        auto pixels = createTestBuffer(width, 3, 0, 0, 0);
+        pixels[0] = pixels[1] = pixels[2] = 8;
+        auto halo = pixels;
+        pipeline->ApplyHalation(halo.data(), width, 3, 1, true);
+        EXPECT_GT(halo[4], 0);
+        EXPECT_EQ(halo[4], halo[4 * (width - 1)]);
+        auto bloom = pixels;
+        pipeline->ApplyBloom(bloom.data(), width, 3, 1, true);
+        EXPECT_GT(bloom[4], 0);
+        EXPECT_EQ(bloom[4], bloom[4 * (width - 1)]);
+        SessionConfig scene;
+        scene.enable_bloom = true;
+        scene.lens_type = sirius::core::LensType::Equirectangular;
+        ApplySessionDisplayPipeline(pixels, width, 3, scene);
+        EXPECT_EQ(pixels[4], pixels[4 * (width - 1)]);
+    }
+}
 
 TEST_F(FilmSimulationTest, DefaultAndPresetConfigsUseOnlyRepresentedControls) {
     EXPECT_TRUE(IsRepresentedFilmConfig(FilmConfig{}));

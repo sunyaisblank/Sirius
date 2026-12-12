@@ -317,7 +317,10 @@ void InteractiveViewer::ProcessScroll(double yoffset) {
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
         const auto lens = config_.session_template.lens_type;
-        const float upper = lens == core::LensType::Fisheye ? core::MaximumRenderFov(lens) : 120.0f;
+        const float upper =
+            lens == core::LensType::Fisheye || lens == core::LensType::Equirectangular
+                ? core::MaximumRenderFov(lens)
+                : 120.0f;
         camera_.fov = std::clamp(camera_.fov - static_cast<float>(yoffset) * 2.0f, 10.0f, upper);
     }
     RequestRestart(kCameraInputSettleTime);

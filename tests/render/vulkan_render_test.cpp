@@ -1504,13 +1504,14 @@ static void CheckMovingFlatSky(sirius::core::LensType lens, bool retained) {
     scene.enable_disk = false;
     scene.width = 10;
     scene.height = 8;
-    scene.samples_per_pixel = lens == sirius::core::LensType::Fisheye ? 3 : 1;
+    scene.samples_per_pixel = lens == sirius::core::LensType::ThinLens ? 1 : 3;
     scene.lens_type = lens;
     scene.camera_roll_degrees = -397;
     scene.sky = {421, -23, 15, 1.75};
     scene.camera_beta_up = .21;
     scene.camera_beta_right = -.17;
-    scene.camera_fov = lens == sirius::core::LensType::Fisheye ? 360 : 42;
+    scene.camera_fov =
+        lens == sirius::core::LensType::ThinLens ? 42 : sirius::core::MaximumRenderFov(lens);
     DisplayBuffer display;
     display.Initialise(scene.width, scene.height);
     const auto frame = RenderVulkanToDisplay(scene, display);
@@ -1552,6 +1553,14 @@ static void CheckMovingFlatSky(sirius::core::LensType lens, bool retained) {
 
 TEST(VulkanRenderSession, DirectWarpMovingThinLensMatchesRotatedFlatSky) {
     ASSERT_NO_FATAL_FAILURE(CheckMovingFlatSky(sirius::core::LensType::ThinLens, false));
+}
+
+TEST(VulkanRenderSession, DirectWarpPanoramaMatchesRotatedFlatSky) {
+    ASSERT_NO_FATAL_FAILURE(CheckMovingFlatSky(sirius::core::LensType::Equirectangular, false));
+}
+
+TEST(VulkanRenderSession, RetainedPanoramaMatchesRotatedFlatSky) {
+    ASSERT_NO_FATAL_FAILURE(CheckMovingFlatSky(sirius::core::LensType::Equirectangular, true));
 }
 
 TEST(VulkanRenderSession, DirectWarpFullFisheyeMatchesRotatedFlatSky) {

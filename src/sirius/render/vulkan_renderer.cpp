@@ -249,6 +249,10 @@ struct KernelScene {
     return words;
 }
 
+bool HostProjectedLens(core::LensType lens) {
+    return lens == core::LensType::Fisheye || lens == core::LensType::Equirectangular;
+}
+
 // Fills the scene-invariant slots of the params buffer (everything except the
 // per-tile origin/size in [32..35], written per dispatch).
 void FillSceneParams(std::vector<float>& params, const SessionConfig& config,
@@ -342,15 +346,14 @@ void FillSceneParams(std::vector<float>& params, const SessionConfig& config,
     params[49] = static_cast<float>(config.camera_beta_right);
     params[50] = config.temperature_model == DiskTemperatureModel::ShakuraSunyaev ? 1.0f : 0.0f;
     params[51] = config.doppler_beaming ? 1.0f : 0.0f;
-    params[52] = config.lens_type == core::LensType::Fisheye    ? 2.0f
+    params[52] = HostProjectedLens(config.lens_type)            ? 2.0f
                  : config.lens_type == core::LensType::ThinLens ? 1.0f
                                                                 : 0.0f;
     params[53] = config.camera_focal_length;
     params[54] = config.camera_aperture;
     params[55] = config.camera_focus_distance;
     params[56] = config.point_starfield ? 1.0f : 0.0f;
-    params[57] =
-        static_cast<float>((config.camera_fov * math::kPi / 180.0) / std::max(1, config.height));
+    params[57] = static_cast<float>(PixelAngularSize(config));
     params[58] = config.point_starfield_config.brightness_scale;
     params[59] = config.enable_volumetric_disk ? 1.0f : 0.0f;
     params[60] = config.volumetric_h_over_r;
@@ -366,7 +369,7 @@ void FillSceneParams(std::vector<float>& params, const SessionConfig& config,
     // launch and escape arithmetic untouched, including signed zeros.
     unsigned flags = 0;
     const core::FilmRoll roll(config.camera_roll_degrees);
-    if (config.lens_type != core::LensType::Fisheye && roll != core::FilmRoll{}) {
+    if (!HostProjectedLens(config.lens_type) && roll != core::FilmRoll{}) {
         flags |= 1u;
         double right = 1, up = 0;
         roll.Apply(right, up);
@@ -1054,6 +1057,7 @@ Expected<void> ValidateVulkanRenderConfig(const SessionConfig& config) {
     switch (config.lens_type) {
         case core::LensType::Pinhole:
         case core::LensType::ThinLens:
+        case core::LensType::Equirectangular:
         case core::LensType::Fisheye:
             break;
         default:
@@ -1358,16 +1362,16 @@ Expected<VulkanRenderStats> detail::RenderVulkanRows(
               << state_capacity << " rays\n";
     std::vector<std::byte> previous_states(static_cast<std::size_t>(continuation_bytes));
     std::vector<std::byte> current_states(static_cast<std::size_t>(continuation_bytes));
-    // Direct dispatch uses the same continuous fisheye and mask as retained
+    // Direct dispatch uses the same continuous film and mask as retained
     // and CPU launches. Reuse the initial continuation source field so no
     // extra binding or full-frame direction buffer is needed.
-    std::optional<core::FisheyeCamera> fisheye;
-    if (config.lens_type == core::LensType::Fisheye) {
+    std::unique_ptr<core::ICamera> host_camera;
+    if (HostProjectedLens(config.lens_type)) {
         core::CameraConfig camera;
         camera.width = config.width;
         camera.height = config.height;
         camera.fov = config.camera_fov;
-        fisheye.emplace(camera);
+        host_camera = core::CreateCamera(config.lens_type, camera);
     }
     const core::FilmRoll film_roll(config.camera_roll_degrees);
     const auto film_offset = *rung == PrecisionRung::Fp64
@@ -1377,12 +1381,12 @@ Expected<VulkanRenderStats> detail::RenderVulkanRows(
                                   const CameraSample& sample) -> Expected<void> {
         for (int y = 0; y < region.height; ++y) {
             for (int x = 0; x < region.width; ++x) {
-                const auto projection = fisheye->ProjectFilmForObserver(
+                const auto projection = host_camera->ProjectFilmForObserver(
                     static_cast<double>(region.x + x) + sample.image_u,
                     static_cast<double>(region.y + y) + sample.image_v, sample.pupil_u,
                     sample.pupil_v, film_roll);
                 if (!projection)
-                    return Fail(ErrorDomain::kPhysics, "project Vulkan fisheye",
+                    return Fail(ErrorDomain::kPhysics, "project Vulkan film",
                                 "invalid film sample");
                 const auto& ray = projection->ray;
                 const auto& n = ray.direction;
@@ -1500,7 +1504,7 @@ Expected<VulkanRenderStats> detail::RenderVulkanRows(
                                                 "continuation epoch exhausted");
                                 }
                                 ++epoch;
-                                if (fisheye) {
+                                if (host_camera) {
                                     if (auto prepared = prepare_film(region, sample); !prepared)
                                         return std::unexpected(prepared.error());
                                 }
@@ -1575,7 +1579,7 @@ Expected<VulkanRenderStats> detail::RenderVulkanRows(
                                                         sizeof(previous));
                                         }
                                         float active = 1.0f;
-                                        if (fisheye && action == TraceAction::Initialise)
+                                        if (host_camera && action == TraceAction::Initialise)
                                             std::memcpy(&active,
                                                         previous_states.data() + offset +
                                                             film_offset + 3 * sizeof(float),

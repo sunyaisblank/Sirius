@@ -32,7 +32,7 @@ class FilmPipeline {
 
     // Apply the full pipeline. frame_index seeds temporal effects (grain).
     void Apply(float* pixels, int width, int height, std::uint32_t frame_index,
-               int worker_limit = 1) {
+               int worker_limit = 1, bool wrap_horizontal = false) {
         RequireFrame(pixels, width, height);
 
         if (config_.grain_enabled) {
@@ -40,7 +40,7 @@ class FilmPipeline {
         }
 
         if (config_.halation_enabled) {
-            ApplyHalation(pixels, width, height, worker_limit);
+            ApplyHalation(pixels, width, height, worker_limit, wrap_horizontal);
         }
 
         ApplyColorGrade(pixels, width, height, worker_limit);
@@ -50,7 +50,7 @@ class FilmPipeline {
         }
 
         if (config_.bloom_enabled) {
-            ApplyBloom(pixels, width, height, worker_limit);
+            ApplyBloom(pixels, width, height, worker_limit, wrap_horizontal);
         }
 
         // Every film stage is display-referred. Additive halation and bloom
@@ -101,7 +101,8 @@ class FilmPipeline {
     }
 
     // Halation: light scatter from the film base, red-biased highlight bloom.
-    void ApplyHalation(float* pixels, int width, int height, int worker_limit = 1) {
+    void ApplyHalation(float* pixels, int width, int height, int worker_limit = 1,
+                       bool wrap_horizontal = false) {
         RequireFrame(pixels, width, height);
         const double r = config_.halation_radius;
         core::AddGaussianHalo(
@@ -113,7 +114,7 @@ class FilmPipeline {
                 return {excess * config_.halation_color_r, excess * config_.halation_color_g,
                         excess * config_.halation_color_b};
             },
-            worker_limit);
+            worker_limit, wrap_horizontal);
     }
 
     // Colour grade: exposure, saturation, filmic S-curve, contrast.
@@ -185,7 +186,8 @@ class FilmPipeline {
     }
 
     // Bloom: soft glow extracted from bright areas, Gaussian blurred.
-    void ApplyBloom(float* pixels, int width, int height, int worker_limit = 1) {
+    void ApplyBloom(float* pixels, int width, int height, int worker_limit = 1,
+                    bool wrap_horizontal = false) {
         RequireFrame(pixels, width, height);
         // Match the combined variance of three former box passes.
         const double r = config_.bloom_radius;
@@ -196,7 +198,7 @@ class FilmPipeline {
                 if (excess <= 0) return {};
                 return {p[0] * excess, p[1] * excess, p[2] * excess};
             },
-            worker_limit);
+            worker_limit, wrap_horizontal);
     }
 
     const FilmConfig& Config() const { return config_; }

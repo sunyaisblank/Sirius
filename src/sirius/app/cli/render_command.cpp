@@ -113,7 +113,7 @@ Basic Options:
   --lambda <value>          Positive cosmological constant for de-Sitter or Schwarzschild-de-Sitter
   -a, --spin <a/M>          Dimensionless black-hole spin 0-0.998 (default: 0)
   --fov <deg>               Camera field of view (default: 60)
-  --lens <name>             Lens: Pinhole, ThinLens, or Fisheye (up to 360 degrees)
+  --lens <name>             Lens: Pinhole, ThinLens, Fisheye (360 deg), Equirectangular (180 deg)
   --focal-length <mm-eq>    Thin-lens focal length; selects ThinLens (50 mm-eq = 1 lens unit)
   --aperture <f-number>     Thin-lens aperture; selects ThinLens (default: 2.8)
   --focus-distance <length> Thin-lens focus distance in geometric coordinate units

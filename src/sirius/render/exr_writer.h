@@ -47,6 +47,7 @@ struct EXRMetadata {
 
 // Native session output only. Header inspection leaves pixels empty.
 struct LinearExposure {
+    std::string camera_model;
     ImageBufferRGBA image;
     std::string sequence_frame;
 };

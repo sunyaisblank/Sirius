@@ -1,6 +1,6 @@
 #pragma once
 
-// Camera interface and lens models (pinhole, thin-lens, fisheye) that generate
+// Camera interface and lens models (pinhole, thin-lens, fisheye, equirectangular) that generate
 // rays in Boyer-Lindquist coordinates for the geodesic tracer. Strategy pattern
 // over ICamera for interchangeable lens models. Ported from CMBS001A.h.
 
@@ -23,14 +23,16 @@ namespace sirius::core {
 // typed-session validation, and camera construction share this authority so a
 // focal parameter cannot be accepted by a projection that never consumes it.
 enum class LensType {
-    Pinhole,   // Ideal pinhole (infinite depth of field)
-    ThinLens,  // Thin lens model with depth of field
-    Fisheye    // Equidistant fisheye projection
+    Pinhole,         // Ideal pinhole (infinite depth of field)
+    ThinLens,        // Thin lens model with depth of field
+    Fisheye,         // Equidistant fisheye projection
+    Equirectangular  // Full longitude, vertical field of view in degrees
 };
 
 // Production FOV policy. Perspective lenses retain the existing margin
 // before the tangent singularity. An equidistant lens reaches the antipode.
 [[nodiscard]] constexpr float MaximumRenderFov(LensType lens) {
+    if (lens == LensType::Equirectangular) return 180.0f;
     return lens == LensType::Fisheye ? 360.0f : 170.0f;
 }
 
@@ -78,10 +80,24 @@ struct ThinLensProjectionSample {
     return sample;
 }
 
+[[nodiscard]] constexpr std::string_view LensName(LensType lens) noexcept {
+    switch (lens) {
+        case LensType::Pinhole:
+            return "Pinhole";
+        case LensType::ThinLens:
+            return "ThinLens";
+        case LensType::Fisheye:
+            return "Fisheye";
+        case LensType::Equirectangular:
+            return "Equirectangular";
+    }
+    return "Invalid";
+}
+
 [[nodiscard]] constexpr std::optional<LensType> ParseLensType(std::string_view name) noexcept {
-    if (name == "Pinhole") return LensType::Pinhole;
-    if (name == "ThinLens") return LensType::ThinLens;
-    if (name == "Fisheye") return LensType::Fisheye;
+    for (const auto lens :
+         {LensType::Pinhole, LensType::ThinLens, LensType::Fisheye, LensType::Equirectangular})
+        if (name == LensName(lens)) return lens;
     return std::nullopt;
 }
 
@@ -90,6 +106,7 @@ struct ThinLensProjectionSample {
     switch (lens) {
         case LensType::Pinhole:
         case LensType::ThinLens:
+        case LensType::Equirectangular:
         case LensType::Fisheye:
             break;
         default:
@@ -261,6 +278,7 @@ struct CameraConfig {
     switch (lens) {
         case LensType::Pinhole:
         case LensType::ThinLens:
+        case LensType::Equirectangular:
         case LensType::Fisheye:
             break;
         default:
@@ -277,7 +295,9 @@ struct CameraConfig {
     if (!std::isfinite(beta_squared) || beta_squared >= 1.0) {
         return "camera beta magnitude must be finite and below one";
     }
-    const float maximum_fov = lens == LensType::Fisheye ? 360.0f : 179.0f;
+    const float maximum_fov = lens == LensType::Fisheye || lens == LensType::Equirectangular
+                                  ? MaximumRenderFov(lens)
+                                  : 179.0f;
     if (!std::isfinite(config.fov) || config.fov <= 0.0f || config.fov > maximum_fov ||
         config.width <= 0 || config.height <= 0) {
         return "field of view and image dimensions are outside the lens domain";
@@ -757,6 +777,26 @@ ProjectContinuousFilm(const CameraConfig& config, LensType lens, double film_x, 
             q = rotate({px * t, py * t, -1});
             dq = {rotate({sx * t, 0, 0}), rotate({0, sy * t, 0})};
         }
+    } else if (lens == LensType::Equirectangular) {
+        // Longitude is periodic. Reduce in pixel units so opposite edges,
+        // including their derivatives, use exactly the same argument.
+        constexpr double pi = std::numbers::pi;
+        const double x = std::remainder(film_x, static_cast<double>(config.width));
+        const double longitude = ((x < 0 ? x + config.width : x) / config.width - 0.5) * (2 * pi);
+        const double latitude = py * (config.fov / 180.0) * (pi / 2);
+        if (!std::isfinite(latitude)) return std::unexpected(Failure::Arithmetic);
+        const double sl = longitude == -pi ? 0 : std::sin(longitude);
+        const double cl = std::cos(longitude);
+        const double sp = std::sin(latitude);
+        const double cp = std::abs(latitude) == pi / 2 ? 0 : std::cos(latitude);
+        const double east = 2 * pi / config.width;
+        const double down = -(config.fov / 180.0) * pi / config.height;
+        q = {-cp * cl, -sp, cp * sl};
+        dq = {Vector{cp * sl * east, 0, cp * cl * east},
+              Vector{sp * cl * down, -cp * down, -sp * sl * down}};
+        // Every longitude converges at the pole. Its ray is usable, but
+        // no invertible two-dimensional film differential exists there.
+        regular = cp != 0;
     } else {
         const double a =
             config.fov * static_cast<double>(static_cast<float>(std::numbers::pi)) / 360.0;
@@ -968,6 +1008,46 @@ FisheyeCamera::ProjectFilmForObserver(double x, double y, float pupil_u, float p
                                                 roll);
 }
 
+class EquirectangularCamera final : public ICamera {
+  public:
+    explicit EquirectangularCamera(const CameraConfig& config = {}) { SetConfig(config); }
+
+    LensType GetLensType() const override { return LensType::Equirectangular; }
+    const char* GetName() const override { return "Equirectangular Camera"; }
+    const CameraConfig& GetConfig() const override { return config_; }
+    void SetConfig(const CameraConfig& config) override {
+        SIRIUS_PRE(!CameraConfigIssue(GetLensType(), config).has_value());
+        config_ = config;
+    }
+
+    [[nodiscard]] std::expected<CameraFilmProjection, CameraProjectionFailure>
+    ProjectFilmForObserver(double x, double y, float u = 0.5f, float v = 0.0f,
+                           const FilmRoll& roll = {}) const override {
+        return camera_detail::ProjectContinuousFilm(config_, GetLensType(), x, y, u, v, roll);
+    }
+
+    CameraRay GenerateRay(int x, int y, float image_u = 0.5f, float image_v = 0.5f, float u = 0.5f,
+                          float v = 0.0f) const override {
+        RequirePixelSample(x, y, image_u, image_v, u, v);
+        auto ray =
+            ProjectFilmForObserver(double(x) + image_u, double(y) + image_v, u, v).value().ray;
+        ray.beta_forward = ray.beta_up = ray.beta_right = 0;
+        return ray;
+    }
+
+    [[nodiscard]] std::optional<CameraFilmDifferential> FilmDifferentialForObserver(
+        int x, int y, float image_u = 0.5f, float image_v = 0.5f, float u = 0.5f,
+        float v = 0.0f) const override {
+        RequirePixelSample(x, y, image_u, image_v, u, v);
+        return ProjectFilmForObserver(double(x) + image_u, double(y) + image_v, u, v)
+            .value()
+            .differential;
+    }
+
+  private:
+    CameraConfig config_;
+};
+
 // Construct a camera for the requested lens. LensType contains only represented
 // models, so an ordinary typed call cannot request a silent approximation.
 inline std::unique_ptr<ICamera> CreateCamera(LensType type,
@@ -979,6 +1059,8 @@ inline std::unique_ptr<ICamera> CreateCamera(LensType type,
             return std::make_unique<ThinLensCamera>(config);
         case LensType::Fisheye:
             return std::make_unique<FisheyeCamera>(config);
+        case LensType::Equirectangular:
+            return std::make_unique<EquirectangularCamera>(config);
     }
     SIRIUS_ASSERT(false);  // Malformed enum value from an unsafe cast.
     return nullptr;

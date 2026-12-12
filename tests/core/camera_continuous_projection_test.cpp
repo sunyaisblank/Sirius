@@ -25,6 +25,12 @@ Vector Reference(const ICamera& camera, double x, double y, const CameraRay& pup
     const double aspect = static_cast<float>(c.width) / c.height;
     const double right = (2 * x / c.width - 1) * aspect, up = 1 - 2 * y / c.height;
     const double tangent = std::tan(c.fov * static_cast<float>(std::numbers::pi) / 360.0f);
+    if (camera.GetLensType() == LensType::Equirectangular) {
+        const auto phi = (2 * x / c.width - 1) * std::numbers::pi;
+        const auto theta = (90 - up * c.fov / 2) * std::numbers::pi / 180;
+        return {-std::sin(theta) * std::cos(phi), -std::cos(theta),
+                std::sin(theta) * std::sin(phi)};
+    }
     if (camera.GetLensType() == LensType::Fisheye) {
         const double theta = std::hypot(right, up) * c.fov *
                              static_cast<double>(static_cast<float>(std::numbers::pi)) / 360;
@@ -67,7 +73,8 @@ TEST(CameraContinuousProjection, OpticalRollRotatesPupilAndAllFourColumns) {
     config.height = 180;
     config.beta_y = .04;
     config.beta_z = -.12;
-    for (auto lens : {LensType::Pinhole, LensType::ThinLens, LensType::Fisheye}) {
+    for (auto lens :
+         {LensType::Pinhole, LensType::ThinLens, LensType::Fisheye, LensType::Equirectangular}) {
         auto camera = CreateCamera(lens, config);
         const auto a = camera->ProjectFilmForObserver(97.25, 71.5, .36f, .18f);
         const auto b = camera->ProjectFilmForObserver(97.25, 71.5, .36f, .18f, FilmRoll(450));
@@ -129,7 +136,8 @@ TEST(CameraContinuousProjection, GeometryAndDifferentialAcrossOutputCrop) {
     c.yaw = .13f;
     c.pitch = -.21f;
     c.roll = .09f;
-    for (auto lens : {LensType::Pinhole, LensType::ThinLens, LensType::Fisheye}) {
+    for (auto lens :
+         {LensType::Pinhole, LensType::ThinLens, LensType::Fisheye, LensType::Equirectangular}) {
         auto lens_config = c;
         if (lens == LensType::ThinLens) lens_config.focus_distance = 30;
         const auto camera = CreateCamera(lens, lens_config);
@@ -199,6 +207,41 @@ TEST(CameraContinuousProjection, FixedPupilAndObserverArePreserved) {
         EXPECT_NEAR(ray.aperture_up - distance * ray.direction(2),
                     (1 - 2 * 650.75 / c.height) * t * c.focus_distance, 2e-13);
     });
+}
+
+TEST(CameraContinuousProjection, EquirectangularSeamPolesAndSolidAngle) {
+    CameraConfig config;
+    config.width = 800;
+    config.height = 400;
+    config.fov = 180;
+    config.beta_z = .2;
+    auto camera = CreateCamera(LensType::Equirectangular, config);
+    for (double x : {0., 12.5, 400., 799.75}) {
+        for (double y : {0., 400.}) {
+            auto pole = camera->ProjectFilmForObserver(x, y);
+            ASSERT_TRUE(pole && pole->ray.active);
+            EXPECT_EQ(pole->ray.direction(2), y == 0 ? -1 : 1);
+            EXPECT_EQ(pole->ray.direction(1), 0);
+            EXPECT_EQ(pole->ray.direction(3), 0);
+            EXPECT_FALSE(pole->differential);
+        }
+        for (double y : {0.5, 100., 200., 399.5}) {
+            const auto a = camera->ProjectFilmForObserver(x, y);
+            const auto b = camera->ProjectFilmForObserver(x - 800, y);
+            ASSERT_TRUE(a && b && a->differential && b->differential);
+            SameRay(a->ray, b->ray);
+            EXPECT_EQ(a->differential->direction_derivative, b->differential->direction_derivative);
+            const double dy = std::numbers::pi / 400;
+            EXPECT_NEAR(a->differential->solid_angle_density, dy * dy * std::sin(y * dy), 1e-18);
+        }
+    }
+    SameRay(camera->GenerateRayForObserver(722, 215),
+            camera->ProjectFilmForObserver(722.5, 215.5)->ray);
+    EXPECT_EQ(camera->GenerateRay(722, 215).beta_right, 0);
+    EXPECT_EQ(camera->ProjectFilmForObserver(400, 200)->ray.direction(1), -1);
+    EXPECT_EQ(camera->ProjectFilmForObserver(0, 200)->ray.direction(1), 1);
+    config.fov = 181;
+    EXPECT_TRUE(CameraConfigIssue(LensType::Equirectangular, config));
 }
 
 TEST(CameraContinuousProjection, FisheyeCropMaskCentreAndAntipodalRim) {
@@ -283,22 +326,27 @@ TEST(CameraContinuousProjection, CropTranslationDoesNotRenormalizeOrMaskProjecti
     CameraConfig c;
     c.width = 1280;
     c.height = 640;
-    for (auto lens : {LensType::Pinhole, LensType::ThinLens, LensType::Fisheye}) {
+    for (auto lens :
+         {LensType::Pinhole, LensType::ThinLens, LensType::Fisheye, LensType::Equirectangular}) {
         const auto original = CreateCamera(lens, c);
         auto larger_config = c;
         larger_config.width = 1600;
         const auto larger = CreateCamera(lens, larger_config);
         for (const double x : {-16.0, .25, 1279.75, 1296.0}) {
             const auto a = original->ProjectFilmForObserver(x, 170.25, .2f, .7f);
-            const auto b = larger->ProjectFilmForObserver(x + 160, 170.25, .2f, .7f);
+            // A panorama always spans one turn. Changing its width resamples
+            // longitude, whereas the other cameras expand the film crop.
+            const double scale = lens == LensType::Equirectangular ? 1.25 : 1.;
+            const auto b =
+                larger->ProjectFilmForObserver(scale == 1 ? x + 160 : x * scale, 170.25, .2f, .7f);
             ASSERT_TRUE(a);
             ASSERT_TRUE(b);
             ASSERT_TRUE(a->differential);
             ASSERT_TRUE(b->differential);
             for (int i = 1; i < 4; ++i)
                 EXPECT_NEAR(a->ray.direction(i), b->ray.direction(i), 5e-16);
-            EXPECT_NEAR(a->differential->solid_angle_density, b->differential->solid_angle_density,
-                        2e-20);
+            EXPECT_NEAR(a->differential->solid_angle_density,
+                        scale * b->differential->solid_angle_density, 2e-20);
         }
     }
 }
@@ -312,7 +360,8 @@ TEST(CameraContinuousProjection, OriginalPacketsKeepLegacyValuesWithExplicitSmoo
     c.roll = .07f;
     c.beta_x = .2;
     double maximum_difference = 0;
-    for (auto lens : {LensType::Pinhole, LensType::ThinLens, LensType::Fisheye}) {
+    for (auto lens :
+         {LensType::Pinhole, LensType::ThinLens, LensType::Fisheye, LensType::Equirectangular}) {
         auto lens_config = c;
         if (lens == LensType::ThinLens) lens_config.focus_distance = 30;
         const auto camera = CreateCamera(lens, lens_config);

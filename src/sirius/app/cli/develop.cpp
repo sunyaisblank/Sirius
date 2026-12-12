@@ -110,6 +110,10 @@ int RenderCommand::ExecuteDevelop(const std::string& input, const SiriusConfig& 
                 if (fps != rate) return fail(source + ": inconsistent frame rate");
             }
             auto frame = grade;
+            // The source projection owns the display boundary even if the
+            // new grade program switches cameras or supplies no lens.
+            if (exposure->camera_model == core::LensName(core::LensType::Equirectangular))
+                frame.observer.lens_model = exposure->camera_model;
             if (program) {
                 const auto sampled = program->Sample(grade, i);
                 frame.postprocess = sampled.postprocess;

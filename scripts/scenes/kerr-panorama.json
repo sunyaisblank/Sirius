@@ -1,0 +1,31 @@
+{
+  "fps": 24,
+  "shutter": {"angle": 180, "samples": 3},
+  "diskSpot": {
+    "radiusM": 6,
+    "radialSigmaM": 1.2,
+    "angularSigmaDegrees": 19,
+    "initialAzimuthDegrees": 90,
+    "temperatureRatio": 2.1,
+    "timePerFrameM": 1.9,
+    "rotation": "keplerian"
+  },
+  "shots": [
+    {
+      "name": "panorama",
+      "frames": 72,
+      "lensModel": "Equirectangular",
+      "tracks": {
+        "fov": [[0, 180]],
+        "distance": [[0, 9]],
+        "inclination": [[0, 74]],
+        "cameraRoll": [[0, -12]],
+        "azimuth": [[0, -72, "smooth"], [71, 72]],
+        "skyGain": [[0, 0.8]],
+        "exposure": [[0, 0.68]],
+        "contrast": [[0, 1.04]],
+        "diskTemperature": [[0, 4900]]
+      }
+    }
+  ]
+}

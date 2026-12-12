@@ -829,6 +829,33 @@ TEST(RenderCommandParse, SequenceNamedShotMatchesCrossCutRangeWithoutBleed) {
     EXPECT_EQ(read("selected-00000003.png"), read("alone-00000001.png"));
 }
 
+TEST(RenderCommandParse, DevelopRestoresPanoramaBoundaryFromLinearSource) {
+    const sirius::test::ScopedTemporaryDirectory dir("sirius-panorama");
+    auto path = [&](const char* name) { return (dir.path() / name).string(); };
+    auto bytes = [&](const char* name) {
+        std::ifstream file(path(name), std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    RenderCommand command;
+    GlobalOptions globals;
+    auto run = [&](std::vector<std::string> args) {
+        auto config = SiriusConfig::Defaults();
+        args.insert(args.end(), {"--bloom", "1", "--bloom-threshold", "0.001", "--film"});
+        return command.Execute(args, globals, config);
+    };
+    for (const char* name : {"still.exr", "still.png"}) {
+        ASSERT_EQ(run({"--cpu", "-m", "Minkowski", "--no-disk", "-w", "256", "-h", "128", "-s", "1",
+                       "--lens", "Equirectangular", "--fov", "180", "-o", path(name)}),
+                  0);
+    }
+    ASSERT_EQ(run({"--develop", path("still.exr"), "-o", path("copy.png")}), 0);
+    ASSERT_FALSE(bytes("copy.png").empty());
+    EXPECT_EQ(bytes("copy.png"), bytes("still.png"));
+    EXPECT_NE(run({"--cpu", "--lens", "Equirectangular", "--fov", "181", "-o", path("bad.png")}),
+              0);
+    EXPECT_FALSE(std::filesystem::exists(path("bad.png")));
+}
+
 TEST(RenderCommandParse, DevelopGrainUsesAbsoluteFrameEvenWhenExtracted) {
     const sirius::test::ScopedTemporaryDirectory dir("sirius-grain");
     auto path = [&](const char* name) { return (dir.path() / name).string(); };

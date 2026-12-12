@@ -58,7 +58,7 @@ Metric mass `M`, observer distance, thin-lens focus distance and virtual pupil r
 
 For practical rendering on a machine with only software Vulkan, use `--backend cpu`. The retained Kerr path on llvmpipe still exceeds the original 300-second acceptance limit for a 128×128, one-sample-per-pixel frame; its finite numerical checks do not establish usable full-scene performance. [Vulkan performance](https://github.com/sunyaisblank/Sirius/issues/44) and [complete runtime and release qualification](https://github.com/sunyaisblank/Sirius/issues/48) remain open.
 
-The CPU path is the reference implementation and runs without Vulkan or OpenGL. It supports pinhole, thin-lens, and fisheye projection plus the physical thin-disk polarisation output. Thin-lens rays preserve the requested field of view at the aperture centre and launch across an explicit pupil in the moving camera's metric-aware rest frame before reconverging at the requested focus plane; film jitter and pupil position use separate dimensions of the deterministic exact-count camera sequence, rather than sampling only their diagonal. Because the scale-free spacetime has no physical M-to-millimetre conversion, 50 mm-equivalent defines one virtual lens unit for the f-number calculation. The Vulkan path compiles Slang sources from `src/sirius/kernels/` to SPIR-V. Minkowski, Schwarzschild and Kerr use retained camera and transport stages; other represented metrics use the legacy trace shader. That legacy entry point is also emitted as CUDA and Metal source for portability checks; native CUDA and Metal runtime backends remain deferred. A memory governor sizes tiles against the host-visible coherent heap the adapter actually allocates from, and a dispatch governor bounds device occupancy. `SIRIUS_VULKAN_DEVICE=<zero-based-index>` selects one enumerated device strictly; the readiness report, renderer, tests, and hardware attestation use the same identity. Backend `auto` selects Vulkan only when a device, metric, and requested scene semantics are all represented; otherwise it logs the reason and selects CPU. Vulkan represents exact arbitrary sample counts, camera aberration, pinhole and finite-aperture thin lenses, Page-Thorne and the explicitly bounded zero-torque Shakura-Sunyaev temperature substitute, the explicit ZAMO Doppler-suppression diagnostic, dual-vector full-Riemann ray bundles, ellipse-filtered point catalogues (100,000 stars by default), and the bounded phenomenological grey volume with optional procedural density modulation. Volume marching is limited to 128 midpoint samples per accepted geodesic segment; larger explicit requests decline and `auto` uses CPU. Corona, narrowband line transfer, temporal motion blur, diagnostic colour, and polarisation are not represented on Vulkan; requests decline rather than borrowing another model. Both `fp32` and `SIRIUS_PRECISION=fp32-comp` use retained binary32 expansions for Kerr-family rendering. Adapters lacking native binary32 subnormal preservation or round-to-nearest use portable arithmetic for the same retained rounding and enclosure contracts. When binary32 round-to-nearest is available, Transport and Endpoint use native addition and subtraction within a bounded normal-number domain and keep integer arithmetic elsewhere. Their products use exact integer residuals in both retained modes. `SIRIUS_PRECISION=fp64` still requires `shaderFloat64` and its rounding controls; retained product residuals use exact integer words or explicitly admitted native FMA. Other metric shaders retain their scalar, compensated and binary64 variants. Devices without that feature reject fp64 at both the render and kernel-loading boundaries. Their Mandatory precision tests execute the supported rungs and verify the refusal; they do not claim fp64 numerical execution.
+The CPU path is the reference implementation and runs without Vulkan or OpenGL. It supports pinhole, thin-lens, fisheye and equirectangular projection plus the physical thin-disk polarisation output. Thin-lens rays preserve the requested field of view at the aperture centre and launch across an explicit pupil in the moving camera's metric-aware rest frame before reconverging at the requested focus plane; film jitter and pupil position use separate dimensions of the deterministic exact-count camera sequence, rather than sampling only their diagonal. Because the scale-free spacetime has no physical M-to-millimetre conversion, 50 mm-equivalent defines one virtual lens unit for the f-number calculation. The Vulkan path compiles Slang sources from `src/sirius/kernels/` to SPIR-V. Minkowski, Schwarzschild and Kerr use retained camera and transport stages; other represented metrics use the legacy trace shader. That legacy entry point is also emitted as CUDA and Metal source for portability checks; native CUDA and Metal runtime backends remain deferred. A memory governor sizes tiles against the host-visible coherent heap the adapter actually allocates from, and a dispatch governor bounds device occupancy. `SIRIUS_VULKAN_DEVICE=<zero-based-index>` selects one enumerated device strictly; the readiness report, renderer, tests, and hardware attestation use the same identity. Backend `auto` selects Vulkan only when a device, metric, and requested scene semantics are all represented; otherwise it logs the reason and selects CPU. Vulkan represents exact arbitrary sample counts, camera aberration, pinhole and finite-aperture thin lenses, Page-Thorne and the explicitly bounded zero-torque Shakura-Sunyaev temperature substitute, the explicit ZAMO Doppler-suppression diagnostic, dual-vector full-Riemann ray bundles, ellipse-filtered point catalogues (100,000 stars by default), and the bounded phenomenological grey volume with optional procedural density modulation. Volume marching is limited to 128 midpoint samples per accepted geodesic segment; larger explicit requests decline and `auto` uses CPU. Corona, narrowband line transfer, temporal motion blur, diagnostic colour, and polarisation are not represented on Vulkan; requests decline rather than borrowing another model. Both `fp32` and `SIRIUS_PRECISION=fp32-comp` use retained binary32 expansions for Kerr-family rendering. Adapters lacking native binary32 subnormal preservation or round-to-nearest use portable arithmetic for the same retained rounding and enclosure contracts. When binary32 round-to-nearest is available, Transport and Endpoint use native addition and subtraction within a bounded normal-number domain and keep integer arithmetic elsewhere. Their products use exact integer residuals in both retained modes. `SIRIUS_PRECISION=fp64` still requires `shaderFloat64` and its rounding controls; retained product residuals use exact integer words or explicitly admitted native FMA. Other metric shaders retain their scalar, compensated and binary64 variants. Devices without that feature reject fp64 at both the render and kernel-loading boundaries. Their Mandatory precision tests execute the supported rungs and verify the refusal; they do not claim fp64 numerical execution.
 
 ## Building
 
@@ -570,8 +570,8 @@ finite-boundary elliptic integral for eligible rays outside the photon
 sphere. Rebuild saved CPU Schwarzschild sky maps with the new `spherical-v2`
 tag. Zero-spin CPU Kerr uses `kerr-image-v1`. Other spherical Kerr-Schild metrics retain `spherical-v1`.
 
-A spherical map can also replay different camera rolls for a pinhole
-or fisheye lens when both transverse camera velocities are zero.
+A spherical map can also replay different camera rolls for a pinhole,
+fisheye or equirectangular lens when both transverse camera velocities are zero.
 Forward motion is allowed. In other cases the roll becomes part of
 the map key. Use `--plan-sequence` to check the number of required
 traces before starting a shot.
@@ -1124,8 +1124,40 @@ Each shot requires a unique nonempty `name`, positive `frames` and
 `tracks`. Keys count from zero within each shot. The sum of the durations
 determines the timeline length. Each shot starts from the original still
 settings, so a track in one shot cannot alter the next. An optional
-`lensModel` selects `Pinhole`, `ThinLens` or `Fisheye`. Switching
+`lensModel` selects `Pinhole`, `ThinLens`, `Fisheye` or `Equirectangular`. Switching
 away from ThinLens resets its optical settings before applying tracks.
+
+**Full-sphere panoramas.** Use `--lens Equirectangular --fov 180`
+with a 2:1 frame for a complete sphere. The centre looks forward and the
+left and right edges meet directly behind the camera. At either pole
+all longitudes give the same direction. The ray remains defined but the
+two-dimensional angular differential is singular there. Smaller vertical
+fields of view crop latitude symmetrically. Longitude always covers
+360° regardless of resolution. Set the vertical field explicitly if
+the default 60° band is too narrow.
+
+[The panorama example](scripts/scenes/kerr-panorama.json) follows an
+orbiting hot spot as the camera turns around a Kerr black hole. Each
+shutter phase samples the physical model at its own time. Render a
+preview and assemble it into an equirectangular video with
+
+```bash
+mkdir -p renders/panorama
+sirius render --cpu -m Kerr -a 0.9 --sequence scripts/scenes/kerr-panorama.json \
+  -w 640 -h 320 -s 4 --tile-size 16 --orbit-cache-mib 40 --bloom 0.09 \
+  -o 'renders/panorama/frame-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/panorama/frame-{frame}.png' \
+  --frames 0 72 --fps 24 -o renders/panorama/movie.mp4
+```
+
+For 2048×1024 use `-w 2048 -h 1024 --orbit-cache-mib 336` at four
+spatial samples. Select equirectangular mode in the player. The MP4
+carries a rectangular image without spherical playback tags. Bloom and
+halation wrap horizontally on the film and reflect at its vertical
+bounds. These are image-space effects. EXR stores the lens name in
+`siriusCamera` so `--develop` preserves the horizontal boundary even
+when grading with a different sequence. Earlier files without a lens
+name retain the original reflected boundary.
 
 An equidistant fisheye maps the vertical field of view linearly to
 angle. Use `--lens Fisheye --fov 360` for a full sphere on a square

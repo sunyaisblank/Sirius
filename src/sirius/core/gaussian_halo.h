@@ -47,7 +47,7 @@ inline void Accumulate(float* out, const float* left, const float* right, float 
 // highlight extraction law and the desired per-axis variance in pixels².
 template <typename Extract>
 void AddGaussianHalo(float* rgba, int width, int height, double variance, float strength,
-                     Extract extract, int worker_limit = 1) {
+                     Extract extract, int worker_limit = 1, bool wrap_horizontal = false) {
     SIRIUS_PRE(rgba && width > 0 && height > 0);
     SIRIUS_PRE(variance >= 0 && variance <= 256 * 257);
     if (strength == 0) return;
@@ -77,10 +77,15 @@ void AddGaussianHalo(float* rgba, int width, int height, double variance, float 
                     const auto rgb = extract(source + 4 * x);
                     std::copy_n(rgb.begin(), 3, centre + 3 * x);
                 }
+                const auto column = [=](int x) {
+                    if (!wrap_horizontal) return halo_detail::Reflect(x, width);
+                    const int reduced = x % width;
+                    return reduced < 0 ? reduced + width : reduced;
+                };
                 for (int d = 1; d <= reach; ++d) {
-                    std::copy_n(centre + 3 * halo_detail::Reflect(-d, width), 3, centre - 3 * d);
+                    std::copy_n(centre + 3 * column(-d), 3, centre - 3 * d);
                     const int end = width - 1 + d;
-                    std::copy_n(centre + 3 * halo_detail::Reflect(end, width), 3, centre + 3 * end);
+                    std::copy_n(centre + 3 * column(end), 3, centre + 3 * end);
                 }
                 auto* horizontal = row(input);
                 for (std::size_t i = 0; i < stride; ++i) horizontal[i] = centre[i] * weights[0];

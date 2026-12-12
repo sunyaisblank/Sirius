@@ -454,6 +454,16 @@ struct SessionConfig : SessionCamera {
     FilmConfig film_config = FilmConfig::Interstellar();
 };
 
+// Scalar beam limits and point-source filtering need the larger angular
+// pitch at the equator even when a panorama crops the latitude interval.
+[[nodiscard]] inline double PixelAngularSize(const SessionConfig& config) {
+    const double vertical =
+        (config.camera_fov * std::numbers::pi / 180.0) / std::max(1, config.height);
+    if (config.lens_type == core::LensType::Equirectangular)
+        return std::max(vertical, 2 * std::numbers::pi / std::max(1, config.width));
+    return vertical;
+}
+
 // The texture lookup needs only the constant Cartesian tangent. Detector
 // footprints and transported variations still require their full paths.
 [[nodiscard]] inline bool UsesFlatTextureEscape(const SessionConfig& config) {
@@ -717,7 +727,7 @@ class RenderSession {
     std::shared_ptr<const core::StarfieldSpatialIndex> star_index_;
     std::shared_ptr<const KerrDetectorCatalogue> kerr_detector_catalogue_;
     mutable std::atomic<unsigned> active_point_detector_batches_{0};
-    double pixel_angular_size_ = 0.0;  // fov / height, radians.
+    double pixel_angular_size_ = 0.0;  // Nominal angular pitch in radians.
     void SampleStarfieldPoints(const backend::TraceResult& result, float& r, float& g,
                                float& b) const;
 

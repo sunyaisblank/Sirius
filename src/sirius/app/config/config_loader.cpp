@@ -598,7 +598,8 @@ std::vector<std::string> ConfigLoader::Validate(const SiriusConfig& config) {
         errors.push_back("observer camera beta magnitude must be less than 1");
     }
     if (!lens_type.has_value()) {
-        errors.push_back("observer.lens_model must be one of: Pinhole, ThinLens, Fisheye");
+        errors.push_back(
+            "observer.lens_model must be one of: Pinhole, ThinLens, Fisheye, Equirectangular");
     }
     if (finite(config.observer.focal_length, "observer.focal_length") &&
         (config.observer.focal_length <= 0.0f || config.observer.focal_length > 10000.0f)) {

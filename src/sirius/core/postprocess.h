@@ -79,6 +79,7 @@ struct PostProcessConfig {
     float contrast = 1.0f;
     float lift = 0.0f;  // Shadow lift
     float gain = 1.0f;  // Highlight gain
+    bool wrap_horizontal = false;
 };
 
 [[nodiscard]] inline bool IsRepresentedPostProcessConfig(const PostProcessConfig& config) noexcept {
@@ -222,7 +223,7 @@ class BloomFilter {
                 const float factor = (luminance - config.bloom_threshold) / luminance;
                 return {p[0] * factor, p[1] * factor, p[2] * factor};
             },
-            worker_limit);
+            worker_limit, config.wrap_horizontal);
     }
 };
 

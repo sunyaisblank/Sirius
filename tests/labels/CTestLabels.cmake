@@ -115,6 +115,7 @@ set_tests_properties(
     CameraContinuousProjection.RolledFixedPupilAndOffsetProbesAgreeAcrossFilm
     CameraContinuousProjection.GeometryAndDifferentialAcrossOutputCrop
     CameraContinuousProjection.FixedPupilAndObserverArePreserved
+    CameraContinuousProjection.EquirectangularSeamPolesAndSolidAngle
     CameraContinuousProjection.FisheyeCropMaskCentreAndAntipodalRim
     CameraContinuousProjection.RefinementDeclinesLostCoordinatesAndDirections
     CameraContinuousProjection.AngularProjectionPreservesGeometricZerosForDetectorOffsets
@@ -1476,6 +1477,7 @@ set_tests_properties(
     FilmSimulationTest.Interstellar_Preset
     FilmSimulationTest.MalformedControlFailsClosedAtPipelineBoundary
     FilmSimulationTest.OutputClamped_0_1
+    FilmSimulationTest.PanoramaHighlightWrapsAcrossLongitude
     FilmSimulationTest.ParallelFilmPreservesSerialGrainAndAllPasses
     FilmSimulationTest.Saturation_Zero_Grayscale
     FilmSimulationTest.SpaceOdysseyPresetUsesLowerGrain
@@ -1651,6 +1653,7 @@ set_tests_properties(
     RenderCommandParse.CliCpuOverridesLowerLayerVulkanBackend
     RenderCommandParse.DevelopGrainUsesAbsoluteFrameEvenWhenExtracted
     RenderCommandParse.DevelopMatchesShutterAndStillAndPreflightsTheRange
+    RenderCommandParse.DevelopRestoresPanoramaBoundaryFromLinearSource
     RenderCommandParse.ExplicitGpuRequestRunsVulkanWhenDevicePresent
     RenderCommandParse.ReusedCommandDoesNotRetainAnEarlierGpuRequest
     RenderCommandParse.SequenceNamedShotMatchesCrossCutRangeWithoutBleed
@@ -1738,6 +1741,7 @@ set_tests_properties(
     VulkanRenderSession.DirectSequenceRefreshesSameSizePointCatalogue
     VulkanRenderSession.DirectWarpFullFisheyeMatchesRotatedFlatSky
     VulkanRenderSession.DirectWarpMovingThinLensMatchesRotatedFlatSky
+    VulkanRenderSession.DirectWarpPanoramaMatchesRotatedFlatSky
     VulkanRenderSession.DispatchSubdivisionPreservesExactCameraAndCatalogueOutput
     VulkanRenderSession.FlatTextureUsesDeviceLaunchAndMatchesIntegratedMovingThinLens
     VulkanRenderSession.Fp64RungRendersOrDeclinesLoudly
@@ -1750,6 +1754,7 @@ set_tests_properties(
     VulkanRenderSession.ProceduralVolumetricTurbulenceReachesLiveKernel
     VulkanRenderSession.RetainedFullFisheyeMatchesRotatedFlatSky
     VulkanRenderSession.RetainedMovingThinLensKerrDetectorMatchesCpuLinearRadiance
+    VulkanRenderSession.RetainedPanoramaMatchesRotatedFlatSky
     VulkanRenderSession.RetainedRolledThinLensKerrDetectorMatchesCpuLinearRadiance
     VulkanRenderSession.ThinAndVolumetricDopplerSuppressionAffectLiveEmission
     VulkanRenderSession.ZeroActiveTracePreservesRadianceAcrossPrecisionRungs
