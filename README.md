@@ -1085,7 +1085,8 @@ The first number in each pair is the shot-local playback frame. The second
 is the shot-local source frame. Values and Bézier controls can be fractional
 and must lie in [0, 99999999]. With this track, scene keys may extend past
 the edited duration, up to source frame 99999999. Cuts, output numbering,
-`samplesPerPixel`, `shutterAngle` and `shutterSamples` stay on playback time.
+`samplesPerPixel`, `shutterAngle`, `shutterSamples`, `shutterBands` and
+`readoutFrames` stay on playback time.
 
 Each shutter phase independently looks up its source frame before sampling
 scene curves. A `diskFrame` curve then maps that source frame to the absolute
@@ -1465,7 +1466,7 @@ at the frame centre, using the same local frame numbers as camera tracks.
 - `shutterSamples` sets the number of uniformly spaced samples. Each key
   holds its integer count from 2 to 4096 until the next key. Use
   `[frame, count]` or `[frame, count, "hold"]`. A weighted profile fixes
-  its own sample count and only accepts angle changes.
+  its own sample count while allowing angle and scan changes.
 
 The [four-second shutter ramp](scripts/scenes/ellis-shutter.json) keeps
 the camera rolling as the shutter opens to 270° and closes again. It
@@ -1495,6 +1496,20 @@ sirius render --cpu -m Kerr -a 0.9 -w 384 -h 192 -s 4 --tile-size 16 \
   --bloom 0.11 --exposure 0.68 --orbit-cache-mib 16 \
   --sequence scripts/scenes/kerr-scan.json -o 'renders/scan/scan-{frame}.png'
 ```
+
+The [Kerr scan reversal](scripts/scenes/kerr-scan-reversal.json) slows a
+downward scan to a global exposure on frame 24 and then scans upward.
+Use the command above with this sequence and a fresh output directory.
+Two optional tracks override rolling shutter settings at playback frame
+centres, independently of camera or scene retiming.
+
+- `readoutFrames` accepts signed keys and Bézier controls in [-1, 1].
+  A zero track value combines the bands into one global exposure, keeping
+  the temporal profile unless the shutter angle is also zero.
+- `shutterBands` holds an integer count from 2 to 4096 until the next key.
+  Use fewer bands for slower scans to reduce pose setup work. Active bands
+  must fit the image height. The configured band count times the configured
+  samples per band must stay within 4096 even when a track reaches zero.
 
 Check `--plan-sequence --pose-runs` before increasing the number of bands.
 The plan counts all poses in `pose_runs` and the maximum per row in

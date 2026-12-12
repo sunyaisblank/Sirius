@@ -37,6 +37,76 @@ TEST(CameraSequence, RollingShutterOffsetsAndLimits) {
     }
 }
 
+TEST(CameraSequence, ScanReversalUsesPlaybackTimeAndRestoresShotDefaults) {
+    std::istringstream source(R"({"fps":24,"shutter":{"angle":180,"bands":3,
+        "readoutFrames":0.75,"profile":[[0.25,1],[0.75,3]]},
+        "diskSpot":{"radiusM":8,"radialSigmaM":1,"angularSigmaDegrees":30,
+                    "initialAzimuthDegrees":90,"temperatureRatio":2,"timePerFrameM":4},
+        "shots":[{"name":"reverse","frames":5,"tracks":{
+        "readoutFrames":[[0,1],[4,-1]],"shutterBands":[[0,2],[2,4,"hold"]],
+        "sceneFrame":[[0,4],[4,0]],"cameraFrame":[[0,0],[4,8]],
+        "azimuth":[[0,0],[8,80]]}},
+        {"name":"cut","frames":1,"tracks":{"distance":[[0,30]]}}]})");
+    const auto seq = CameraSequence::Read(source);
+    ASSERT_TRUE(seq) << seq.error();
+    const auto down = seq->ShotAt(1).shutter;
+    EXPECT_EQ(down.PoseCount(), 4);
+    EXPECT_DOUBLE_EQ(down.Offset(0), -.25);
+    const auto global = seq->ShotAt(2).shutter;
+    EXPECT_EQ(global.PoseCount(), 2);
+    EXPECT_EQ(global.bands, 1);
+    ASSERT_TRUE(global.profile);
+    EXPECT_EQ(global.profile->at(1).weight, 3);
+    const auto up = seq->ShotAt(3).shutter;
+    EXPECT_EQ(up.PoseCount(), 8);
+    EXPECT_DOUBLE_EQ(up.Offset(0), .0625);
+    EXPECT_DOUBLE_EQ(up.Offset(7), -.0625);
+    CameraSequence::PoseTiming times;
+    const auto pose = seq->SampleShutter(SiriusConfig::Defaults(), 3, 0, &times);
+    EXPECT_DOUBLE_EQ(times.scene_frame, .9375);
+    EXPECT_DOUBLE_EQ(times.camera_frame, 6.125);
+    EXPECT_DOUBLE_EQ(times.observer_time_m, 3.75);
+    EXPECT_DOUBLE_EQ(pose.observer.azimuth, 61.25);
+    EXPECT_EQ(seq->ObserverTime(3, 0), times.observer_time_m);
+    const auto cut = seq->ShotAt(5).shutter;
+    EXPECT_EQ(cut.bands, 3);
+    EXPECT_EQ(cut.readout_frames, .75);
+}
+
+TEST(CameraSequence, ScanTracksValidateJointPoseBudgetAtEveryCountChange) {
+    auto program = nlohmann::json::parse(R"({"fps":24,"frames":100000000,
+        "shutter":{"angle":90,"samples":2,"bands":4,"readoutFrames":1},
+        "tracks":{"shutterBands":[[0,2048],[5,2]],"shutterSamples":[[0,2],[5,2048]]}})");
+    auto read = [&] {
+        std::istringstream source(program.dump());
+        return CameraSequence::Read(source);
+    };
+    const auto sequence = read();
+    ASSERT_TRUE(sequence) << sequence.error();
+    EXPECT_EQ(sequence->ShotAt(4).shutter.PoseCount(), 4096);
+    EXPECT_EQ(sequence->ShotAt(5).shutter.PoseCount(), 4096);
+    for (const char* invalid :
+         {R"({"shutterBands":[[0,2048],[6,2]],"shutterSamples":[[0,2],[5,2048]]})",
+          R"({"shutterBands":[[0,2],[3,2048]],"shutterSamples":[[0,2048],[5,2]]})",
+          R"({"shutterBands":[[0,1]]})", R"({"shutterBands":[[0,2.5]]})",
+          R"({"shutterBands":[[0,4,"linear"]]})", R"({"readoutFrames":[[0,-1.1]]})",
+          R"({"readoutFrames":[[0,0,["bezier",0,1.1]],[5,1]]})"}) {
+        program["tracks"] = nlohmann::json::parse(invalid);
+        EXPECT_FALSE(read()) << invalid;
+    }
+    program["shutter"]["angle"] = 0;
+    program["shutter"]["samples"] = 1;
+    program["tracks"] = nlohmann::json::parse(R"({"readoutFrames":[[0,0],[1,-1]]})");
+    const auto instant = read();
+    ASSERT_TRUE(instant) << instant.error();
+    EXPECT_EQ(instant->ShotAt(0).shutter.PoseCount(), 1);
+    EXPECT_EQ(instant->ShotAt(1).shutter.PoseCount(), 4);
+    program.erase("shutter");
+    EXPECT_FALSE(read());
+    program["tracks"] = nlohmann::json::parse(R"({"shutterBands":[[0,2]]})");
+    EXPECT_FALSE(read());
+}
+
 TEST(CameraSequence, ThermalAndAtmosphereCurvesSampleEveryPhaseAndResetAtCuts) {
     std::istringstream input(R"({"fps":24,"shutter":{"angle":360,"samples":2},"shots":[
         {"name":"flare","frames":3,"tracks":{"diskTemperature":[[0,3000],[2,11000]],

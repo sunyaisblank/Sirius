@@ -344,12 +344,15 @@ void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) {
         auto channel = channels.find(name);
         const bool angle = name == "shutterAngle", count = name == "shutterSamples";
         const bool spatial = name == "samplesPerPixel";
+        const bool readout = name == "readoutFrames", bands = name == "shutterBands";
+        if ((readout || bands) && shot.info.shutter.bands == 1)
+            throw std::invalid_argument(name + " requires a rolling shutter");
         if ((angle || count) && shot.info.shutter.samples == 1)
             throw std::invalid_argument(name + " requires a shutter");
         if (count && shot.info.shutter.profile)
             throw std::invalid_argument("shutterSamples cannot resize a weighted shutter profile");
         const bool clock = name == "sceneFrame" || name == "cameraFrame" || name == "gradeFrame";
-        const bool playback = angle || count || spatial || clock;
+        const bool playback = angle || count || spatial || clock || readout || bands;
         if (!playback && name != "diskFrame" && channel == channels.end())
             throw std::invalid_argument("unknown track " + name);
         if (!keys.is_array() || keys.empty())
@@ -367,9 +370,9 @@ void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) {
             if (frame >= limit || (!track.keys.empty() && frame <= track.keys.back().frame))
                 throw std::invalid_argument(name + " key indices must increase within the shot");
             Key parsed{frame, key[1].get<double>()};
-            if (count || spatial) {
+            if (count || spatial || bands) {
                 const int minimum = spatial ? 1 : 2;
-                const int maximum = spatial ? 4096 : 4096 / shot.info.shutter.bands;
+                constexpr int maximum = 4096;
                 if (!key[1].is_number_unsigned() || parsed.value < minimum ||
                     parsed.value > maximum || (key.size() == 3 && key[2] != "hold"))
                     throw std::invalid_argument(
@@ -421,6 +424,15 @@ void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) {
                         throw std::invalid_argument(
                             "shutterAngle keys and controls must be in [0,360]");
             shot.shutter_angle = std::move(track);
+        } else if (readout) {
+            for (const auto& key : track.keys)
+                for (double value : {key.value, key.control1, key.control2})
+                    if (!(std::abs(value) <= 1))
+                        throw std::invalid_argument(
+                            "readoutFrames keys and controls must be in [-1,1]");
+            shot.readout_frames = std::move(track);
+        } else if (bands) {
+            shot.shutter_bands = std::move(track);
         } else if (count) {
             shot.shutter_samples = std::move(track);
         } else if (spatial) {
@@ -441,6 +453,20 @@ void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) {
             group.push_back({channel->second, std::move(track)});
         }
     }
+    // Both counts are held. Check their joint budget only at change points,
+    // including when one track starts later and extends its first key back.
+    const auto& shutter = shot.info.shutter;
+    const auto validate = [&](int frame) {
+        const double bands =
+            shot.shutter_bands ? shot.shutter_bands->Evaluate(frame) : shutter.bands;
+        const double samples =
+            shot.shutter_samples ? shot.shutter_samples->Evaluate(frame) : shutter.samples;
+        if (bands * samples > 4096)
+            throw std::invalid_argument("shutterBands times shutterSamples exceeds 4096 poses");
+    };
+    for (const auto* track : {&shot.shutter_bands, &shot.shutter_samples})
+        if (*track)
+            for (const auto& key : (*track)->keys) validate(key.frame);
 }
 
 const CameraSequence::ShotInfo* CameraSequence::NamedShot(const std::string& name) const {
@@ -491,10 +517,15 @@ const CameraSequence::Shot& CameraSequence::FindShot(double frame) const {
 CameraSequence::Shutter CameraSequence::Shot::ShutterAt(int local_frame) const {
     // All phases use the frame centre to resolve the same exposure interval.
     const double angle = shutter_angle ? shutter_angle->Evaluate(local_frame) : info.shutter.angle;
-    if (angle == 0) return {1, 0, {}, info.shutter.bands, info.shutter.readout_frames};
+    const double readout =
+        readout_frames ? readout_frames->Evaluate(local_frame) : info.shutter.readout_frames;
+    const int bands = readout == 0    ? 1
+                      : shutter_bands ? static_cast<int>(shutter_bands->Evaluate(local_frame))
+                                      : info.shutter.bands;
+    if (angle == 0) return {1, 0, {}, bands, readout};
     const int samples = shutter_samples ? static_cast<int>(shutter_samples->Evaluate(local_frame))
                                         : info.shutter.samples;
-    return {samples, angle, info.shutter.profile, info.shutter.bands, info.shutter.readout_frames};
+    return {samples, angle, info.shutter.profile, bands, readout};
 }
 
 CameraSequence::ShotInfo CameraSequence::ShotAt(int frame) const {

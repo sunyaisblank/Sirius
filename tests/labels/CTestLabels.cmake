@@ -154,6 +154,8 @@ set_tests_properties(
 
 set_tests_properties(
     CameraSequence.RollingShutterOffsetsAndLimits
+    CameraSequence.ScanReversalUsesPlaybackTimeAndRestoresShotDefaults
+    CameraSequence.ScanTracksValidateJointPoseBudgetAtEveryCountChange
     CameraSequence.ThermalAndAtmosphereCurvesSampleEveryPhaseAndResetAtCuts
     CameraSequence.SpatialSamplingUsesFrameCentreAndResetsAtCuts
     CameraSequence.UnwrappedFilmRollSamplesShutterAndResetsAtCuts

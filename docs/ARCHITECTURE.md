@@ -527,6 +527,11 @@ when the binary32 emitted temperature, frequency shift and kelvin scale
 match bit for bit. Other colour parameters are fixed for the tile. Every
 shutter sample still participates in the ordered linear sum.
 
+Readout duration and band count are resolved at the playback frame centre
+before time remapping. A zero readout collapses the scan to one global
+exposure. Held sample and band counts are checked together at every change
+point, so a long take needs no frame expansion during parsing.
+
 Rolling shutter poses are stored in top-to-bottom band order. Row `y`
 belongs to band `b = floor(y * bands / height)`. The centre offset in
 playback frames is `((b + 0.5) / bands - 0.5) * readoutFrames`. Each phase

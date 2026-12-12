@@ -79,6 +79,7 @@ class CameraSequence {
         std::optional<Keyframes> scene_frame, camera_frame, grade_frame;
         double SceneFrame(double playback) const;
         std::optional<Keyframes> disk_frame, shutter_angle, shutter_samples, spatial_samples;
+        std::optional<Keyframes> readout_frames, shutter_bands;
         Shutter ShutterAt(int local_frame) const;
         SiriusConfig Evaluate(const SiriusConfig& base, double local_frame, double offset = 0,
                               PoseTiming* timing = nullptr) const;
