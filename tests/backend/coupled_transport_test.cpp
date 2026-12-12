@@ -48,7 +48,21 @@ IntegratorConfig Control() {
 }
 
 TEST(CoupledTransport, MinimumStepCriticalColumnsMatchIndependentRefinedFlow) {
-    KerrSchildFamily ingoing(KerrSchildParams::Kerr(1.0, 0.998));
+    // Observe actual metric calls independently of the integrator counters.
+    struct CountedKerr final : KerrSchildFamily {
+        using KerrSchildFamily::KerrSchildFamily;
+        mutable unsigned samples = 0;
+        mutable unsigned hessians = 0;
+        bool EvaluateRetained(const Vec4& position, RetainedMetricSample& sample) const override {
+            ++samples;
+            return KerrSchildFamily::EvaluateRetained(position, sample);
+        }
+        bool EvaluateHessian(const Vec4& position, MetricHessian& hessian) const override {
+            ++hessians;
+            return KerrSchildFamily::EvaluateHessian(position, hessian);
+        }
+    };
+    CountedKerr ingoing(KerrSchildParams::Kerr(1.0, 0.998));
     OutgoingKerrSchild metric(ingoing);
     for (const auto& fixture : sirius::test::critical_fixture::transport_cases) {
         Lightray ray{};
@@ -71,9 +85,44 @@ TEST(CoupledTransport, MinimumStepCriticalColumnsMatchIndependentRefinedFlow) {
         control.max_step = 0.25f;
         control.abs_tolerance = control.rel_tolerance = 1e-9f;
         Rk45CoupledComparison comparison;
+        auto independent = ray;
+        auto independent_columns = columns;
+        ingoing.samples = ingoing.hessians = 0;
         ASSERT_TRUE(Geodesic::IntegrateStepRk45(ray, &metric, control, &columns, &comparison));
+        // 7 + 6 + 6 distinct stage evaluations, three lower endpoints,
+        // and the independently located Hermite midpoint. Only the common
+        // initial state can also share the complete variation derivative.
+        EXPECT_EQ(ingoing.samples, 23u);
+        EXPECT_EQ(ingoing.hessians, 20u);
+        EXPECT_EQ(columns.variation_metric_evaluations, ingoing.samples + ingoing.hessians);
+        EXPECT_EQ(columns.central_stages, 21u);
+        EXPECT_EQ(columns.variation_stages, 21u);
         EXPECT_EQ(ray.terminated, 0);
         EXPECT_LE(comparison.error_ratio, 1);
+        // Restart each half as a public step with a fresh workspace. This
+        // catches reuse of a pre-projection tangent or mismatched variations
+        // even when the independently checked full endpoint still passes.
+        auto half = control;
+        half.min_step *= 0.5f;
+        for (int piece = 0; piece < 2; ++piece) {
+            independent.step_size = half.min_step;
+            Rk45CoupledComparison unused;
+            ASSERT_TRUE(Geodesic::IntegrateStepRk45(independent, &metric, half,
+                                                    &independent_columns, &unused));
+            const auto& endpoint = piece == 0 ? comparison.midpoint : comparison.refined_endpoint;
+            const auto& variations =
+                piece == 0 ? comparison.midpoint_variations : comparison.refined_variations;
+            for (int mu = 0; mu < 4; ++mu) {
+                EXPECT_EQ(endpoint.position(mu), independent.position(mu));
+                EXPECT_EQ(endpoint.velocity(mu), independent.velocity(mu));
+                EXPECT_EQ(endpoint.acceleration(mu), independent.acceleration(mu));
+                for (int column = 0; column < 4; ++column) {
+                    const auto& fresh = independent_columns.variations[column];
+                    EXPECT_EQ(variations[column].displacement(mu), fresh.displacement(mu));
+                    EXPECT_EQ(variations[column].derivative(mu), fresh.derivative(mu));
+                }
+            }
+        }
         ASSERT_LT(fixture.refinement_gap, 1e-18);
         for (int component = 0; component < 4; ++component) {
             const double x = fixture.expected[component];

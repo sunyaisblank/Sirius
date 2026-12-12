@@ -315,9 +315,10 @@ inline bool KerrSchildFamily::TryEvaluateRetained(const Vec4& position, Metric4d
     Metric4d values, inverse_values;
     RetainedMetricSample precise;
     Tensor<Dual<double>, 4, 4, 4> gradients;
-    for (int mu = 0; mu < 4; ++mu)
+    for (int mu = 0; mu < 4; ++mu) {
+        const auto row = factor * ell[mu];
         for (int nu = 0; nu < 4; ++nu) {
-            const auto correction = factor * ell[mu] * ell[nu];
+            const auto correction = row * ell[nu];
             const Twofold flat(mu == nu ? (mu == 0 ? -1.0 : 1.0) : 0.0);
             const double value = (flat + correction.value).Rounded();
             const double inverse_value =
@@ -336,6 +337,7 @@ inline bool KerrSchildFamily::TryEvaluateRetained(const Vec4& position, Metric4d
                 precise.derivative(axis + 1, mu, nu) = correction.gradient[axis];
             }
         }
+    }
     metric = values;
     derivative = gradients;
     if (inverse) *inverse = inverse_values;
@@ -533,15 +535,17 @@ inline bool KerrSchildFamily::EvaluateHessian(const Vec4& position, MetricHessia
     const auto z = SecondOrder3::Variable(position(3), 2);
     const auto factor = metric_detail::KerrSchildFactor(radius, z, params_);
     const auto l = metric_detail::KerrSchildNullCovector(x, y, z, radius, params_.a);
-    for (int mu = 0; mu < 4; ++mu)
+    for (int mu = 0; mu < 4; ++mu) {
+        const auto row = factor * l[mu];
         for (int nu = 0; nu < 4; ++nu) {
-            const auto value = factor * l[mu] * l[nu];
+            const auto value = row * l[nu];
             for (int i = 0; i < 3; ++i)
                 for (int j = 0; j < 3; ++j) {
                     if (!std::isfinite(value.hessian[i][j])) return false;
                     result.values[i + 1][j + 1][mu][nu] = value.hessian[i][j];
                 }
         }
+    }
     hessian = result;
     return true;
 }

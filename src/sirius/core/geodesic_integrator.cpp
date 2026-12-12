@@ -513,12 +513,16 @@ static WideConnection UnscaledFirstKindConnection(const Tensor<Twofold, 4, 4, 4>
     return numerator;
 }
 
+// Dispatch explicit Twofold std::fma operations on capable CPUs. The
+// baseline path remains available and ordinary contractions stay disabled.
 #if defined(__GNUC__) && !defined(__clang__) && defined(__linux__) && defined(__x86_64__)
-// Dispatch explicit Twofold fma operations while retaining the baseline path.
-__attribute__((target_clones("fma", "default")))
+#define SIRIUS_RK45_FMA __attribute__((target_clones("fma", "default")))
+#else
+#define SIRIUS_RK45_FMA
 #endif
-static WideConnection
-WideChristoffel(const Tensor<Twofold, 4, 4>& inverse, const WideConnection& numerator) {
+SIRIUS_RK45_FMA
+static WideConnection WideChristoffel(const Tensor<Twofold, 4, 4>& inverse,
+                                      const WideConnection& numerator) {
     // Every raised component uses the same unscaled derivative sums.
     // Keep the factor of one half after the original contraction.
     WideConnection G;
@@ -586,6 +590,7 @@ static bool FiniteVector(const WideVector& value) {
         if (!std::isfinite(component.hi) || !std::isfinite(component.lo)) return false;
     return true;
 }
+SIRIUS_RK45_FMA
 static WideVector WideRaiseIndex(const WideVector& value, const Tensor<Twofold, 4, 4>& inverse) {
     WideVector result;
     for (int i = 0; i < 4; ++i)
@@ -594,12 +599,14 @@ static WideVector WideRaiseIndex(const WideVector& value, const Tensor<Twofold, 
 }
 
 // Preserve the exact constant-field row sums of the defining DP tableau.
+SIRIUS_RK45_FMA
 static WideVector StableIncrement(const WideVector& first, double row_sum, double interval,
                                   std::initializer_list<std::pair<double, WideVector>> later) {
     WideVector result = first * row_sum;
     for (const auto& [weight, value] : later) result += (value - first) * weight;
     return result * interval;
 }
+SIRIUS_RK45_FMA
 static WideVector WideMomentumDerivative(const WideVector& tangent,
                                          const Tensor<Twofold, 4, 4, 4>& dg) {
     WideVector result;
@@ -624,19 +631,24 @@ struct PhaseVariation {
 };
 using PhaseVariations = std::array<PhaseVariation, 4>;
 
+// Private to one attempted interval. The full and first half trials share
+// their exact initial state. At the projected midpoint only the geometry
+// transfers to the second half, never the unprojected stage-seven tangent.
+struct TrialWorkspace {
+    std::array<RetainedMetricSample, 7> geometry;
+    PhaseVariations initial_columns;
+    PhaseVariations initial_rhs;
+    WideConnection full_end_connection;
+};
+
 // Differentiate the same Hamiltonian stage as the central integrator. The
 // Hessian comes from the metric's exact derivative hook where available. The
 // fallback differentiates its first derivatives with a fourth-order stencil;
 // those samples must be finite, distinct and in the concrete metric chart.
-#if defined(__GNUC__) && !defined(__clang__) && defined(__linux__) && defined(__x86_64__)
-// Keep the baseline implementation for CPUs without FMA. The core build
-// disables implicit contraction; only explicit std::fma operations may fuse.
-__attribute__((target_clones("fma", "default")))
-#endif
+SIRIUS_RK45_FMA
 bool EvaluateVariationStage(IMetric& metric, const Vec4& position, const WideVector& tangent,
                             const PhaseVariations& columns, PhaseVariations& rhs,
                             Rk45CoupledState& control, const RetainedMetricSample& geometry) {
-    ++control.variation_stages;
     if (!metric.IsValidEvent(position)) return false;
     const auto& dg = geometry.derivative;
     const auto& inverse = geometry.inverse;
@@ -713,9 +725,15 @@ bool EvaluateVariationStage(IMetric& metric, const Vec4& position, const WideVec
             for (int a = 0; a < 4; ++a)
                 for (int b = 0; b < 4; ++b) {
                     first_contraction[axis][a] += dg(axis, a, b) * tangent(b);
-                    for (int mu = 0; mu < 4; ++mu)
-                        second_contraction[mu][axis] +=
-                            Twofold(second[axis][mu][a][b]) * 0.5 * tangent(a) * tangent(b);
+                    for (int mu = 0; mu < 4; ++mu) {
+                        // Stationary metrics have identically zero temporal
+                        // rows and columns. Test the actual entry so moving
+                        // metrics keep every represented time derivative.
+                        const double entry = second[axis][mu][a][b];
+                        if (entry != 0.0)
+                            second_contraction[mu][axis] +=
+                                Twofold(entry) * 0.5 * tangent(a) * tangent(b);
+                    }
                 }
     }
     for (std::size_t column = 0; column < columns.size(); ++column) {
@@ -736,12 +754,10 @@ bool EvaluateVariationStage(IMetric& metric, const Vec4& position, const WideVec
     return true;
 }
 
-#if defined(__GNUC__) && !defined(__clang__) && defined(__linux__) && defined(__x86_64__)
-__attribute__((target_clones("fma", "default")))
-#endif
+SIRIUS_RK45_FMA
 bool VariationPair(IMetric& metric, const std::array<Vec4, 7>& positions,
                    const std::array<WideVector, 7>& tangents, const WideVector& initial_tangent,
-                   const std::array<RetainedMetricSample, 7>& geometries, double interval,
+                   TrialWorkspace& workspace, CoupledTrial trial, double interval,
                    Rk45CoupledState& control, PhaseVariations& fifth, PhaseVariations& fourth,
                    CoupledSegmentIncrement& fifth_increment,
                    CoupledSegmentIncrement& fourth_increment) {
@@ -754,53 +770,61 @@ bool VariationPair(IMetric& metric, const std::array<Vec4, 7>& positions,
                                       {a61, a62, a63, a64, a65},
                                       {b1, 0.0, b3, b4, b5, b6}};
     constexpr std::array<double, 7> errors{e1, 0.0, e3, e4, e5, e6, e7};
-    const auto& g = geometries[0].metric;
-    const auto& dg = geometries[0].derivative;
-    WideConnection initial_connection_tangent;
-    for (int mu = 0; mu < 4; ++mu)
-        for (int a = 0; a < 4; ++a)
-            for (int b = 0; b < 4; ++b)
-                initial_connection_tangent[mu][a][b] = FirstKind(dg, a, mu, b) * initial_tangent(a);
-    PhaseVariations initial;
-    for (std::size_t column = 0; column < initial.size(); ++column) {
-        initial[column].x = control.variations[column].displacement;
-        for (int mu = 0; mu < 4; ++mu) {
-            Twofold value;
-            for (int nu = 0; nu < 4; ++nu)
-                value += g(mu, nu) * control.variations[column].derivative(nu);
+    const auto& geometries = workspace.geometry;
+    auto& initial = workspace.initial_columns;
+    // Count tableau stages, including a shared initial RHS. Only actual
+    // geometry and Hessian calls enter variation_metric_evaluations.
+    ++control.variation_stages;
+    if (trial != CoupledTrial::FirstHalf) {
+        const auto& g = geometries[0].metric;
+        const auto& dg = geometries[0].derivative;
+        WideConnection initial_connection_tangent;
+        for (int mu = 0; mu < 4; ++mu)
             for (int a = 0; a < 4; ++a)
                 for (int b = 0; b < 4; ++b)
-                    value += initial_connection_tangent[mu][a][b] * initial[column].x(b);
-            initial[column].p(mu) = value;
+                    initial_connection_tangent[mu][a][b] =
+                        FirstKind(dg, a, mu, b) * initial_tangent(a);
+        for (std::size_t column = 0; column < initial.size(); ++column) {
+            initial[column].x = control.variations[column].displacement;
+            for (int mu = 0; mu < 4; ++mu) {
+                Twofold value;
+                for (int nu = 0; nu < 4; ++nu)
+                    value += g(mu, nu) * control.variations[column].derivative(nu);
+                for (int a = 0; a < 4; ++a)
+                    for (int b = 0; b < 4; ++b)
+                        value += initial_connection_tangent[mu][a][b] * initial[column].x(b);
+                initial[column].p(mu) = value;
+            }
         }
+        if (!EvaluateVariationStage(metric, positions[0], tangents[0], initial,
+                                    workspace.initial_rhs, control, geometries[0]))
+            return false;
     }
     // Keep the first derivative and each later stage's difference from it.
     // Every later combination and the embedded estimate reuse those differences.
     std::array<PhaseVariations, 7> derivatives;
     PhaseVariations stage;
     constexpr std::array<double, 7> nodes{0, c2, c3, c4, c5, c6, c7};
-    for (std::size_t index = 0; index < derivatives.size(); ++index) {
+    derivatives[0] = workspace.initial_rhs;
+    for (std::size_t index = 1; index < derivatives.size(); ++index) {
         stage = initial;
-        if (index > 0) {
-            for (std::size_t column = 0; column < stage.size(); ++column) {
-                WideVector dx = derivatives[0][column].x * nodes[index];
-                WideVector dp = derivatives[0][column].p * nodes[index];
-                for (std::size_t previous = 1; previous < index; ++previous) {
-                    dx += derivatives[previous][column].x * weights[index][previous];
-                    dp += derivatives[previous][column].p * weights[index][previous];
-                }
-                stage[column].x += dx * interval;
-                stage[column].p += dp * interval;
+        for (std::size_t column = 0; column < stage.size(); ++column) {
+            WideVector dx = derivatives[0][column].x * nodes[index];
+            WideVector dp = derivatives[0][column].p * nodes[index];
+            for (std::size_t previous = 1; previous < index; ++previous) {
+                dx += derivatives[previous][column].x * weights[index][previous];
+                dp += derivatives[previous][column].p * weights[index][previous];
             }
+            stage[column].x += dx * interval;
+            stage[column].p += dp * interval;
         }
+        ++control.variation_stages;
         if (!EvaluateVariationStage(metric, positions[index], tangents[index], stage,
                                     derivatives[index], control, geometries[index]))
             return false;
-        if (index > 0) {
-            for (std::size_t column = 0; column < stage.size(); ++column) {
-                derivatives[index][column].x -= derivatives[0][column].x;
-                derivatives[index][column].p -= derivatives[0][column].p;
-            }
+        for (std::size_t column = 0; column < stage.size(); ++column) {
+            derivatives[index][column].x -= derivatives[0][column].x;
+            derivatives[index][column].p -= derivatives[0][column].p;
         }
     }
     fifth = stage;
@@ -907,12 +931,12 @@ static std::optional<NullProjection> ProjectNullTangentWithBranch(const Vec4& ta
 
 namespace {
 
-#if defined(__GNUC__) && !defined(__clang__) && defined(__linux__) && defined(__x86_64__)
-__attribute__((target_clones("fma", "default")))
-#endif
-std::optional<GeodesicVariations>
-ProjectVariations(const RetainedMetricSample& geometry, const WideVector& unprojected,
-                  const NullProjection& projection, const PhaseVariations& phase) {
+SIRIUS_RK45_FMA
+std::optional<GeodesicVariations> ProjectVariations(const RetainedMetricSample& geometry,
+                                                    const WideVector& unprojected,
+                                                    const NullProjection& projection,
+                                                    const PhaseVariations& phase,
+                                                    WideConnection* retained_connection = nullptr) {
     const auto& metric = geometry.metric;
     const auto& inverse = geometry.inverse;
     const auto& derivatives = geometry.derivative;
@@ -921,6 +945,7 @@ ProjectVariations(const RetainedMetricSample& geometry, const WideVector& unproj
     // lowering a rounded connection first would lose the small V terms.
     const auto numerator = UnscaledFirstKindConnection(derivatives);
     const auto connection = WideChristoffel(inverse, numerator);
+    if (retained_connection) *retained_connection = connection;
     const int component = projection.component;
     std::array<Twofold, 4> projected_covector;
     double denominator_scale = 0;
@@ -956,6 +981,8 @@ ProjectVariations(const RetainedMetricSample& geometry, const WideVector& unproj
                     covector[mu] -= first_kind_tangent[mu][a][b] * phase[column].x(b);
         }
         for (int mu = 0; mu < 4; ++mu) {
+            // The null constraint below supplies the projected component.
+            if (mu == component) continue;
             for (int nu = 0; nu < 4; ++nu) V[mu] += inverse(mu, nu) * covector[nu];
             for (int a = 0; a < 4; ++a)
                 for (int b = 0; b < 4; ++b)
@@ -1043,11 +1070,12 @@ double Geodesic::CoupledStateError(const Lightray& first,
     return std::isfinite(ratio) ? ratio : invalid;
 }
 
-std::optional<CoupledSegmentSample> Geodesic::SampleCoupledSegment(
+SIRIUS_RK45_FMA
+static std::optional<CoupledSegmentSample> SampleSegment(
     IMetric* metric, const Lightray& start, const GeodesicVariations& start_variations,
     const Lightray& end, const GeodesicVariations& end_variations, double interval, double fraction,
     const Vec4* event_normal, std::uint64_t* metric_evaluations,
-    const CoupledSegmentIncrement* increment) {
+    const CoupledSegmentIncrement* increment, const TrialWorkspace* workspace) {
     if (!metric || !std::isfinite(interval) || !(interval > 0.0) || !std::isfinite(fraction) ||
         fraction < 0.0 || fraction > 1.0 || !metric->IsValidEvent(start.position) ||
         !metric->IsValidEvent(end.position))
@@ -1084,13 +1112,19 @@ std::optional<CoupledSegmentSample> Geodesic::SampleCoupledSegment(
         }
         return result;
     }
-    const auto initial_geometry = RetainedGeometry(*metric, start.position, metric_evaluations);
-    const auto final_geometry = RetainedGeometry(*metric, end.position, metric_evaluations);
+    const auto connection_at = [&](const Vec4& position) {
+        const auto sample = RetainedGeometry(*metric, position, metric_evaluations);
+        return WideChristoffel(sample.inverse, UnscaledFirstKindConnection(sample.derivative));
+    };
+    // A diagnostic midpoint belongs to this full trial. Its Hermite event
+    // position is independent of the integrated midpoint and must be sampled.
+    const auto initial_connection =
+        workspace ? WideChristoffel(workspace->geometry[0].inverse,
+                                    UnscaledFirstKindConnection(workspace->geometry[0].derivative))
+                  : connection_at(start.position);
+    const auto final_connection =
+        workspace ? workspace->full_end_connection : connection_at(end.position);
     const auto event_geometry = RetainedGeometry(*metric, result.ray.position, metric_evaluations);
-    const auto initial_connection = WideChristoffel(
-        initial_geometry.inverse, UnscaledFirstKindConnection(initial_geometry.derivative));
-    const auto final_connection = WideChristoffel(
-        final_geometry.inverse, UnscaledFirstKindConnection(final_geometry.derivative));
     const auto event_connection = WideChristoffel(
         event_geometry.inverse, UnscaledFirstKindConnection(event_geometry.derivative));
     double denominator = 0.0, denominator_scale = 0.0;
@@ -1168,8 +1202,20 @@ std::optional<CoupledSegmentSample> Geodesic::SampleCoupledSegment(
     return result;
 }
 
-static bool IntegrateStepRk45Candidate(Lightray& ray, IMetric* metric,
-                                       const IntegratorConfig& config, Rk45CoupledState* coupled,
+#undef SIRIUS_RK45_FMA
+
+std::optional<CoupledSegmentSample> Geodesic::SampleCoupledSegment(
+    IMetric* metric, const Lightray& start, const GeodesicVariations& start_variations,
+    const Lightray& end, const GeodesicVariations& end_variations, double interval, double fraction,
+    const Vec4* event_normal, std::uint64_t* metric_evaluations,
+    const CoupledSegmentIncrement* increment) {
+    return SampleSegment(metric, start, start_variations, end, end_variations, interval, fraction,
+                         event_normal, metric_evaluations, increment, nullptr);
+}
+
+static bool IntegrateStepRk45Candidate(Lightray& ray, IMetric* metric, TrialWorkspace& workspace,
+                                       CoupledTrial trial, const IntegratorConfig& config,
+                                       Rk45CoupledState* coupled,
                                        Rk45CoupledComparison* comparison) {
     using namespace dp45;
 
@@ -1191,9 +1237,12 @@ static bool IntegrateStepRk45Candidate(Lightray& ray, IMetric* metric,
     // the inverse transformation, even when the nominal ray looks unchanged.
     // Geometry belongs to each actual central stage and is reused by its
     // four derivatives. This cache is private to the attempted interval.
-    std::array<RetainedMetricSample, 7> geometries;
+    auto& geometries = workspace.geometry;
     auto* evaluations = coupled ? &coupled->variation_metric_evaluations : nullptr;
-    geometries[0] = RetainedGeometry(*metric, x0, evaluations);
+    if (trial == CoupledTrial::Full)
+        geometries[0] = RetainedGeometry(*metric, x0, evaluations);
+    else if (trial == CoupledTrial::SecondHalf)
+        geometries[0] = geometries[6];
     const auto& initial_geometry = geometries[0];
     const auto g0 = RoundedMetric(initial_geometry);
     WideVector p0 = WideRaiseIndex(WideVector(ray.velocity), initial_geometry.metric);
@@ -1274,7 +1323,7 @@ static bool IntegrateStepRk45Candidate(Lightray& ray, IMetric* metric,
     fifth_increment.position = position_increment;
     if (coupled &&
         !VariationPair(*metric, {x0, x2, x3, x4, x5, x6, new_position},
-                       {k0, k2_x, k3_x, k4_x, k5_x, k6_x, k7_x}, k0, geometries, h, *coupled,
+                       {k0, k2_x, k3_x, k4_x, k5_x, k6_x, k7_x}, k0, workspace, trial, h, *coupled,
                        fifth_variations, fourth_variations, fifth_increment, fourth_increment)) {
         coupled->failure = CoupledStepFailure::DerivativeDomain;
         return RejectUnrepresentedStage(ray, config.min_step);
@@ -1331,8 +1380,9 @@ static bool IntegrateStepRk45Candidate(Lightray& ray, IMetric* metric,
         }
         if (coupled) {
             const auto& final_geometry = geometries[6];
-            const auto fifth =
-                ProjectVariations(final_geometry, k7_x, *projected, fifth_variations);
+            const auto fifth = ProjectVariations(
+                final_geometry, k7_x, *projected, fifth_variations,
+                trial == CoupledTrial::Full ? &workspace.full_end_connection : nullptr);
             Lightray lower = ray;
             lower.position = new_position - error_x;
             const WideVector lower_momentum = new_momentum - error_p;
@@ -1400,7 +1450,10 @@ static bool IntegrateStepRk45Candidate(Lightray& ray, IMetric* metric,
 bool Geodesic::IntegrateStepRk45(Lightray& ray, IMetric* metric, const IntegratorConfig& config,
                                  Rk45CoupledState* coupled, Rk45CoupledComparison* comparison) {
     SIRIUS_PRE((coupled == nullptr) == (comparison == nullptr));
-    if (!coupled) return IntegrateStepRk45Candidate(ray, metric, config, nullptr, nullptr);
+    TrialWorkspace workspace;
+    if (!coupled)
+        return IntegrateStepRk45Candidate(ray, metric, workspace, CoupledTrial::Full, config,
+                                          nullptr, nullptr);
     coupled->failure = CoupledStepFailure::None;
     if (!ValidCoupledControl(*coupled)) {
         coupled->failure = CoupledStepFailure::InvalidState;
@@ -1409,7 +1462,9 @@ bool Geodesic::IntegrateStepRk45(Lightray& ray, IMetric* metric, const Integrato
     }
     const Lightray previous = ray;
     const Rk45CoupledState previous_coupled = *coupled;
-    if (!IntegrateStepRk45Candidate(ray, metric, config, coupled, comparison)) return false;
+    if (!IntegrateStepRk45Candidate(ray, metric, workspace, CoupledTrial::Full, config, coupled,
+                                    comparison))
+        return false;
 
     // An embedded endpoint pair cannot expose error shared by its Hermite
     // interpolants. Compare against a separately integrated midpoint before
@@ -1426,19 +1481,20 @@ bool Geodesic::IntegrateStepRk45(Lightray& ray, IMetric* metric, const Integrato
     // affine distance or source effects. An unrepresentable half still fails.
     auto diagnostic_config = config;
     diagnostic_config.min_step = config.min_step * 0.5f;
-    const bool represented = IsRepresentedIntegratorStepControl(diagnostic_config) &&
-                             midpoint.step_size >= diagnostic_config.min_step &&
-                             IntegrateStepRk45Candidate(midpoint, metric, diagnostic_config,
-                                                        &midpoint_coupled, &midpoint_comparison);
+    const bool represented =
+        IsRepresentedIntegratorStepControl(diagnostic_config) &&
+        midpoint.step_size >= diagnostic_config.min_step &&
+        IntegrateStepRk45Candidate(midpoint, metric, workspace, CoupledTrial::FirstHalf,
+                                   diagnostic_config, &midpoint_coupled, &midpoint_comparison);
     coupled->central_stages = midpoint_coupled.central_stages;
     coupled->variation_stages = midpoint_coupled.variation_stages;
     coupled->variation_metric_evaluations = midpoint_coupled.variation_metric_evaluations;
-    const auto interpolated =
-        represented ? SampleCoupledSegment(metric, previous, previous_coupled.variations, ray,
-                                           coupled->variations, previous.step_size, 0.5, nullptr,
-                                           &coupled->variation_metric_evaluations,
-                                           &comparison->full_increment)
-                    : std::nullopt;
+    const auto interpolated = represented
+                                  ? SampleSegment(metric, previous, previous_coupled.variations,
+                                                  ray, coupled->variations, previous.step_size, 0.5,
+                                                  nullptr, &coupled->variation_metric_evaluations,
+                                                  &comparison->full_increment, &workspace)
+                                  : std::nullopt;
     const double interior_error =
         interpolated ? CoupledStateError(midpoint, midpoint_coupled.variations, interpolated->ray,
                                          interpolated->variations, config, *coupled)
@@ -1461,8 +1517,9 @@ bool Geodesic::IntegrateStepRk45(Lightray& ray, IMetric* metric, const Integrato
     auto refined_coupled = midpoint_coupled;
     refined_coupled.variation_metric_evaluations = coupled->variation_metric_evaluations;
     Rk45CoupledComparison refined_comparison;
-    const bool refined_accepted = IntegrateStepRk45Candidate(refined, metric, diagnostic_config,
-                                                             &refined_coupled, &refined_comparison);
+    const bool refined_accepted =
+        IntegrateStepRk45Candidate(refined, metric, workspace, CoupledTrial::SecondHalf,
+                                   diagnostic_config, &refined_coupled, &refined_comparison);
     coupled->central_stages = refined_coupled.central_stages;
     coupled->variation_stages = refined_coupled.variation_stages;
     coupled->variation_metric_evaluations = refined_coupled.variation_metric_evaluations;

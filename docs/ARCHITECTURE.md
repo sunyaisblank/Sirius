@@ -214,6 +214,22 @@ Failed candidates and failed detector packets cannot publish partial radiance.
 Exact Minkowski formulas avoid evaluating curved-metric expressions without
 changing the tableau, dense polynomial or admission budgets.
 
+Each coupled CPU RK45 attempt owns a private workspace. The full step
+and the first half start with the same position, tangent and four variation
+columns, so they share the initial geometry and variation derivative. The
+second half starts at the first half's stage-seven position. It reuses only
+that geometry and recomputes the derivative from the projected state.
+The Hermite check uses the full step's original initial geometry and final
+connection, then evaluates its own interpolated position independently.
+Rejected attempts discard the workspace.
+
+For an accepted step with analytic Hessians, the three seven-stage trials
+consume 21 central and 21 variation stages. They evaluate 19 stage geometries,
+three lower-order endpoint geometries, one Hermite event geometry and 20
+Hessians. The metric evaluation counter records these 43 calls. Metrics
+requiring a finite-difference Hessian count the actual stencil samples.
+Independent public segment queries obtain their own geometry.
+
 The CPU reference uses twofold working Hamiltonian arithmetic. Both renderer
 paths share the 20,000-attempt render ceiling and the same host trace-domain,
 event and source owners. Uncharged, zero-cosmological-constant Kerr-family point
