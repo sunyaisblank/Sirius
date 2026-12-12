@@ -8,6 +8,7 @@ from bisect import bisect_right
 import errno
 import hashlib
 import json
+import math
 import os
 import re
 from pathlib import Path
@@ -55,7 +56,14 @@ def frame_paths(root, index, fmt):
     return root / f"{name}.{fmt}", root / "checksums" / f"{name}.json"
 
 
-def complete(root, job, index, fmt):
+def receipt(job, index, checksum, source=None):
+    data = {"job": job, "frame": index, "sha256": checksum}
+    if source is not None:
+        data["source_sha256"] = source
+    return data
+
+
+def complete(root, job, index, fmt, source=None):
     image, stamp = frame_paths(root, index, fmt)
     if image.is_symlink() or stamp.is_symlink():
         raise ValueError(f"unexpected link for frame {index}")
@@ -63,9 +71,62 @@ def complete(root, job, index, fmt):
         return False
     if not image.is_file() or not stamp.is_file():
         raise ValueError(f"unverified output at {image}")
-    if stamp.read_bytes() != encode({"job": job, "frame": index, "sha256": digest(image)}):
+    if stamp.read_bytes() != encode(receipt(job, index, digest(image), source)):
         raise ValueError(f"checksum mismatch at {image}")
     return True
+
+
+class ExrJob:
+    """Validate the producer manifest once and check radiance only on assigned chunks."""
+
+    def __init__(self, directory):
+        self.root = directory.resolve(strict=True)
+        self.manifest = self.root / "job.json"
+        if self.manifest.is_symlink() or (self.root / "checksums").is_symlink():
+            raise ValueError("unexpected link in EXR job")
+        payload = self.manifest.read_bytes()
+        spec = json.loads(payload)
+        if (not isinstance(spec, dict) or spec.get("version") != 1 or spec.get("format") != "exr"
+                or type(spec.get("first")) is not int or type(spec.get("end")) is not int
+                or not 0 <= spec["first"] < spec["end"] <= 100000000
+                or type(spec.get("fps")) not in (int, float) or not 0 < spec["fps"] < math.inf
+                or payload != encode(spec)):
+            raise ValueError("expected a Sirius EXR job")
+        self.job = hashlib.sha256(payload).hexdigest()
+        self.first, self.end, self.fps = spec["first"], spec["end"], spec["fps"]
+        self.shape = None
+
+    def bounds(self, interval):
+        first, end = interval or (self.first, self.end)
+        if not self.first <= first < end <= self.end:
+            raise ValueError("range outside EXR job")
+        return first, end
+
+    def check(self, response, first, end, state):
+        shape = response.get("width"), response.get("height")
+        if (response.get("state") != state or response.get("fps") != self.fps
+                or (response.get("first"), response.get("end"), response.get("frames"))
+                != (first, end, end - first)
+                or any(type(n) is not int or not 0 < n <= 8192 for n in shape)
+                or (self.shape and self.shape != shape)):
+            raise ValueError("inconsistent EXR development result")
+        self.shape = shape
+
+    def snapshot(self, i):
+        paths = frame_paths(self.root, i, "exr")
+        if any(path.is_symlink() or not path.is_file() for path in paths):
+            raise ValueError(f"missing or unverified source frame {i}")
+        return tuple((st.st_size, st.st_mtime_ns, st.st_ctime_ns, st.st_ino)
+                     for st in (path.stat() for path in paths))
+
+    def verify(self, i):
+        before = self.snapshot(i)
+        image, stamp = frame_paths(self.root, i, "exr")
+        checksum = digest(image)
+        if (stamp.read_bytes() != encode(receipt(self.job, i, checksum))
+                or before != self.snapshot(i)):
+            raise ValueError(f"source checksum mismatch at {image}")
+        return checksum, before
 
 
 def ranges(first, end, size, worker):
@@ -171,12 +232,12 @@ def pose_boundaries(plan, weights, **options):
     return [(frame, poses) for frame, poses, _ in work_boundaries(plan, weights, **options)]
 
 
-def allocation(cuts, index, layout):
+def allocation(cuts, index, layout, unit="poses"):
     start, before, _ = cuts[index]
     stop, after, _ = cuts[index + 1]
     if layout:
-        return {"ranges": list(layout.expand([(start, stop)])), "poses": after - before}
-    return {"first": start, "end": stop, "poses": after - before}
+        return {"ranges": list(layout.expand([(start, stop)])), unit: after - before}
+    return {"first": start, "end": stop, unit: after - before}
 
 
 def peer_ranges(first, end, size, worker, cuts):
@@ -463,6 +524,14 @@ def run(args):
     root = args.output.resolve()
     index, count = args.worker
     edit = getattr(args, "edit", None)
+    source = ExrJob(args.develop) if getattr(args, "develop", None) else None
+    if source:
+        if (args.format != "png" or args.backend != "cpu" or args.orbit_map_in
+                or args.adaptive_orbit_mib is not None or args.shared_map_mib is not None
+                or args.trace_weight is not None or source.root == root):
+            raise ValueError("development requires a separate PNG job without tracing options")
+    elif not args.sequence:
+        raise ValueError("rendering requires --sequence")
     if edit and (args.frames or args.format != "png"):
         raise ValueError("--edit selects PNG ranges and excludes --frames")
     if args.balance and args.verify_only:
@@ -487,7 +556,7 @@ def run(args):
     flags = args.options
     if flags and flags[0] == "--":
         flags = flags[1:]
-    reserved = {"--frames", "--shot", "--plan-sequence", "--pose-runs", "--map-runs", "--sequence", "--output", "-o",
+    reserved = {"--develop", "--frames", "--shot", "--plan-sequence", "--pose-runs", "--map-runs", "--sequence", "--output", "-o",
                 "--config", "--orbit-map-out", "--orbit-map-in", "--cpu", "--gpu", "--backend"}
     if adaptive and "--orbit-cache-mib" in flags:
         raise ValueError("use --adaptive-orbit-mib without --orbit-cache-mib")
@@ -498,8 +567,13 @@ def run(args):
     resources = binary.parent / "resources"
     if not resources.is_dir():
         resources = binary.parent.parent / "share" / "sirius"
-    inputs = {"binary": binary, "sequence": args.sequence.resolve(strict=True),
-              "sky": resources / "assets/Starfield.png"}
+    inputs = {"binary": binary}
+    if args.sequence:
+        inputs["sequence"] = args.sequence.resolve(strict=True)
+    if source:
+        inputs["exr_job"] = source.manifest
+    else:
+        inputs["sky"] = resources / "assets/Starfield.png"
     if args.settings:
         inputs["settings"] = args.settings.resolve(strict=True)
     if args.orbit_map_in:
@@ -516,9 +590,11 @@ def run(args):
         settings = inputs.get("settings", stage / "defaults.json")
         if not args.settings:
             settings.write_bytes(b"{}")
+        mode = (["--develop", str(source.root / "frame-{frame}.exr")] if source
+                else ["--backend", args.backend])
+        sequence = ["--sequence", str(inputs["sequence"])] if args.sequence else []
         command = [str(binary), "--config", str(settings), "--json", "render",
-                   "--backend", args.backend, *flags, "--sequence", str(inputs["sequence"]),
-                   "-o", str(stage / ("frame-{frame}." + args.format))]
+                   *mode, *flags, *sequence, "-o", str(stage / ("frame-{frame}." + args.format))]
         if "map" in inputs:
             command += ["--orbit-map-in", str(inputs["map"])]
 
@@ -536,9 +612,17 @@ def run(args):
         before = snapshot()
         hashes = {name: digest(path) for name, path in inputs.items()}
 
+        if source and hashes["exr_job"] != source.job:
+            raise ValueError("EXR manifest changed during planning")
+
         cache_flags = ["--orbit-cache-mib", str(adaptive)] if adaptive else []
 
         def request(interval):
+            if source:
+                low, high = source.bounds(interval)
+                result = invoke([*command, "--plan-sequence", "--frames", str(low), str(high)], env)
+                source.check(result, low, high, "Planned")
+                return result
             selection = ["--frames", *map(str, interval)] if interval else []
             if weights:
                 selection.append("--pose-runs")
@@ -548,7 +632,7 @@ def run(args):
 
         layout = None
         if edit:
-            plan, layout = plan_edit(edit, root, request, weights, map_plan)
+            plan, layout = plan_edit(edit, root, request, weights if not source else None, map_plan)
         else:
             plan = request(args.frames)
         if (plan.get("state") != "Planned" or not isinstance(plan.get("first"), int)
@@ -558,10 +642,12 @@ def run(args):
         first, end = plan["first"], plan["end"]
         spec = {"version": 1, "inputs": hashes, "backend": args.backend, "options": flags,
                 "format": args.format, "first": first, "end": end, "fps": plan["fps"]}
+        if source:
+            spec.update(version=3, width=source.shape[0], height=source.shape[1])
         if layout:
             # Absolute frame receipts remain valid when a later edit changes the selection.
             del spec["first"], spec["end"]
-            spec["version"] = 2
+            spec["version"] = 4 if source else 2
         shared = None
         if map_plan:
             shared = SharedMaps(root, plan, (args.shared_map_mib or 0) * 1024 * 1024,
@@ -572,7 +658,16 @@ def run(args):
             spec["shared_maps"] = {"mib": args.shared_map_mib,
                                    "identity": hashlib.sha256(encode(shared.files)).hexdigest()}
         cuts = None
-        if weights:
+        if weights and source:
+            # The same number of pixels per frame, independent of tracing cost.
+            total, scale = end - first, sum(weights)
+            cuts = [(first, 0, 0)]
+            capacity = 0
+            for weight in weights:
+                capacity += weight
+                offset = (2 * total * capacity + scale) // (2 * scale)
+                cuts.append((first + offset, offset, offset))
+        elif weights:
             cuts = work_boundaries(plan, weights, trace_weight=args.trace_weight or 1,
                                    shared_keys=shared.files if shared else ())
         job = hashlib.sha256(encode(spec)).hexdigest()
@@ -588,13 +683,16 @@ def run(args):
         if args.shared_map_mib:
             result["shared_maps"] = {"selected": len(shared.files), "bytes": sum(shared.files.values()),
                                      "built": shared.built, "loaded": shared.loaded}
+        unit = "frames" if source else "poses"
+        if source:
+            result.update(source_job=source.job, width=source.shape[0], height=source.shape[1])
         if cuts:
-            result["primary"] = allocation(cuts, index, layout)
+            result["primary"] = allocation(cuts, index, layout, unit)
         if args.plan_only:
             result.update(state="Planned", frames=end - first, fps=plan["fps"])
             if cuts:
                 result["allocations"] = [
-                    dict(allocation(cuts, i, layout), worker=i, weight=weight,
+                    dict(allocation(cuts, i, layout, unit), worker=i, weight=weight,
                          work=cuts[i + 1][2] - cuts[i][2])
                     for i, weight in enumerate(weights)]
             else:
@@ -609,8 +707,10 @@ def run(args):
         if (root / "checksums").is_symlink():
             raise ValueError("unexpected link at checksums")
 
+        originals = {}
+
         def ready(i):
-            return complete(root, job, i, args.format)
+            return complete(root, job, i, args.format, originals[i][0] if source else None)
 
         rendered = assigned = 0
 
@@ -620,10 +720,16 @@ def run(args):
             def execute(low, high, map_args):
                 cache = cache_flags if key != "" else []
                 response = invoke([*command, *cache, "--frames", str(low), str(high), *map_args], env)
-                seq = response.get("sequence", {})
-                if not isinstance(seq, dict) or (seq.get("first"), seq.get("end"),
-                                                 seq.get("completed")) != (low, high, high - low):
-                    raise ValueError("incomplete frame range")
+                if source:
+                    source.check(response, low, high, "Complete")
+                    for i in range(low, high):
+                        if source.snapshot(i) != originals[i][1]:
+                            raise ValueError(f"source frame {i} changed during development")
+                else:
+                    seq = response.get("sequence", {})
+                    if not isinstance(seq, dict) or (seq.get("first"), seq.get("end"),
+                                                     seq.get("completed")) != (low, high, high - low):
+                        raise ValueError("incomplete frame range")
                 if snapshot() != before:
                     raise ValueError("inputs changed during rendering")
 
@@ -639,7 +745,7 @@ def run(args):
                 checksum = digest(pending)
                 # Publish the receipt first. After a crash, regeneration must
                 # match that receipt before exposing the missing image.
-                record(stage, stamp, {"job": job, "frame": i, "sha256": checksum})
+                record(stage, stamp, receipt(job, i, checksum, originals[i][0] if source else None))
                 publish(pending, image, checksum)
                 pending.unlink()
                 rendered += 1
@@ -647,6 +753,10 @@ def run(args):
         def process(low, high, wait):
             nonlocal assigned
             initial = rendered
+            if source:
+                originals.clear()
+                for i in range(low, high):
+                    originals[i] = source.verify(i)
             for start, stop in missing(low, high, ready):
                 if args.verify_only:
                     raise ValueError(f"missing frame {start}")
@@ -679,7 +789,8 @@ def main():
     parser.add_argument("--preset", default=default_preset)
     parser.add_argument("--config", default="Release", help="multi-configuration build type")
     parser.add_argument("--settings", type=Path, help="explicit Sirius JSON configuration")
-    parser.add_argument("--sequence", type=Path, required=True)
+    parser.add_argument("--sequence", type=Path, help="camera program or optional display tracks with --develop")
+    parser.add_argument("--develop", type=Path, help="develop a verified EXR job into a separate PNG job")
     parser.add_argument("--output", "-o", type=Path, required=True, help="shared job directory")
     parser.add_argument("--backend", choices=["cpu", "vulkan"], default="cpu")
     parser.add_argument("--format", choices=["png", "exr"], default="png")

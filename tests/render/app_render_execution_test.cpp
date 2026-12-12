@@ -882,9 +882,15 @@ TEST(RenderCommandParse, DevelopMatchesShutterAndStillAndPreflightsTheRange) {
     ASSERT_EQ(run({"--sequence", program, "--film", "-o", path("direct-{frame}.png")}), 0);
     const std::vector<std::string> develop{"--develop", raw,  "--sequence",           program,
                                            "--film",    "-o", path("out-{frame}.png")};
+    auto plan = develop;
+    plan.push_back("--plan-sequence");
+    ASSERT_EQ(run(plan), 0);
+    EXPECT_FALSE(std::filesystem::exists(path("out-00000000.png")));
+    EXPECT_FALSE(std::filesystem::exists(path("out-00000001.png")));
     const auto second = path("raw-00000001.exr");
     std::filesystem::rename(second, path("saved.exr"));
     std::filesystem::copy_file(path("raw-00000000.exr"), second);
+    EXPECT_NE(run(plan), 0);
     EXPECT_NE(run(develop), 0);
     EXPECT_FALSE(std::filesystem::exists(path("out-00000000.png")));
     std::filesystem::remove(second);

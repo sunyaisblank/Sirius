@@ -85,6 +85,110 @@ class RenderWorkflowTest(unittest.TestCase):
 
         return calls, render
 
+    def development_fixture(self):
+        job, args = self.sequence_fixture()
+        _, render = self.sequence_renderer()
+        args.worker = (0, 1)
+        with patch.object(job, "invoke", render):
+            raw = job.run(args)
+        args.develop, args.output = args.output, self.root / "grade"
+        args.frames, args.format, args.options = None, "png", ["--", "--film"]
+        calls = []
+
+        def develop(command, env):
+            self.assertNotIn("--backend", command)
+            self.assertEqual(command[command.index("render") + 1], "--develop")
+            offset = command.index("--frames")
+            low, high = map(int, command[offset + 1:offset + 3])
+            planning = "--plan-sequence" in command
+            if not planning:
+                calls.append((low, high))
+                render(command, env)
+            return dict(state="Planned" if planning else "Complete", first=low, end=high,
+                        frames=high-low, width=384, height=192, fps=24)
+
+        return job, args, raw["job"], calls, develop
+
+    def test_development_binds_radiance_and_repartitions_resumed_work(self):
+        job, args, raw, calls, develop = self.development_fixture()
+        args.sequence = None
+        args.worker, args.worker_weights = (1, 2), [1, 3]
+        with patch.object(job, "invoke", develop):
+            args.plan_only = True
+            plan = job.run(args)
+            self.assertEqual(plan["source_job"], raw)
+            self.assertEqual(plan["primary"], {"first": 7, "end": 13, "frames": 6})
+            self.assertFalse((args.output / "job.json").exists())
+            self.assertFalse(calls)
+            args.plan_only = False
+            self.assertEqual(job.run(args)["rendered"], 6)
+            self.assertEqual(calls, [(7, 10), (10, 13)])
+            args.worker, args.worker_weights = (0, 1), None
+            self.assertEqual(job.run(args)["verified"], 6)
+            self.assertEqual(calls[-1], (5, 7))
+            image, stamp = job.frame_paths(args.output, 7, "png")
+            image.unlink()
+            self.assertEqual(job.run(args)["rendered"], 1)
+            self.assertEqual(calls[-1], (7, 8))
+            args.verify_only = True
+            self.assertEqual(job.run(args)["verified"], 8)
+            src, receipt = job.frame_paths(args.develop, 7, "exr")
+            self.assertEqual(json.loads(stamp.read_bytes())["source_sha256"], job.digest(src))
+            src.write_bytes(b"replacement")
+            with self.assertRaisesRegex(ValueError, "source checksum mismatch"):
+                job.run(args)
+            receipt.write_bytes(job.encode(job.receipt(raw, 7, job.digest(src))))
+            with self.assertRaisesRegex(ValueError, "checksum mismatch at .*grade"):
+                job.run(args)
+            self.assertEqual(len(calls), 4)
+
+    def test_development_edit_skips_unused_sources_and_reuses_frames(self):
+        job, args, _, calls, develop = self.development_fixture()
+        args.edit = self.root / "edit.json"
+        args.worker, args.worker_weights, args.balance = (0, 2), [1, 1], True
+        clips = [{"source": "grade/frame-{frame}.png", "frames": span}
+                 for span in ([10, 12], [5, 7])]
+        args.edit.write_text(json.dumps({"fps": 24, "clips": clips}))
+        job.frame_paths(args.develop, 8, "exr")[0].unlink()
+        with patch.object(job, "invoke", develop):
+            result = job.run(args)
+            self.assertEqual(result["primary"], {"ranges": [(5, 7)], "frames": 2})
+            self.assertEqual(result["assisted"], 2)
+            self.assertEqual(sorted(calls), [(5, 7), (10, 12)])
+            clips[0]["frames"] = [10, 13]
+            args.edit.write_text(json.dumps({"fps": 24, "clips": clips}))
+            args.worker, args.worker_weights, args.balance = (0, 1), None, False
+            self.assertEqual(job.run(args)["verified"], 4)
+            self.assertEqual(calls[-1], (12, 13))
+            args.edit = None
+            args.frames = [4, 8]
+            with self.assertRaisesRegex(ValueError, "outside EXR"):
+                job.run(args)
+
+    def test_development_never_publishes_a_changed_or_incomplete_chunk(self):
+        job, args, _, calls, develop = self.development_fixture()
+        src, _ = job.frame_paths(args.develop, 7, "exr")
+
+        def inconsistent(command, env):
+            result = develop(command, env)
+            if "--plan-sequence" not in command:
+                if len(calls) == 1:
+                    result["frames"] -= 1
+                else:
+                    src.write_bytes(b"concurrent change")
+            return result
+
+        with patch.object(job, "invoke", inconsistent):
+            with self.assertRaisesRegex(ValueError, "inconsistent EXR"):
+                job.run(args)
+            with self.assertRaisesRegex(ValueError, "changed during development"):
+                job.run(args)
+            self.assertFalse(list(args.output.glob("*.png")))
+            self.assertFalse(list((args.output / "checksums").glob("*.json")))
+            args.adaptive_orbit_mib = 16
+            with self.assertRaisesRegex(ValueError, "without tracing"):
+                job.run(args)
+
     def test_edit_workers_lock_absolute_frames_and_reuse_changed_selections(self):
         job, args = self.sequence_fixture()
         args.frames, args.format = None, "png"

@@ -67,6 +67,7 @@ int RenderCommand::ExecuteDevelop(const std::string& input, const SiriusConfig& 
         program = std::move(*parsed);
     }
     const bool series = program || frame_range_;
+    if (plan_sequence_ && !series) return fail("development planning needs --frames or --sequence");
     const auto& output = grade.render.output_path;
     if (!ValidPattern(input, series, ".exr") || !ValidPattern(output, series, ".png"))
         return fail(series ? "expected one {frame} in both .exr and .png filenames"
@@ -79,6 +80,7 @@ int RenderCommand::ExecuteDevelop(const std::string& input, const SiriusConfig& 
     double fps = program ? program->Fps() : 0;
     // Check the whole range before writing, then recheck each decoded frame.
     for (bool inspect : {true, false}) {
+        if (!inspect && plan_sequence_) break;
         for (int i = first; i < end; ++i) {
             const auto source = FramePath(input, i);
             const auto target = FramePath(output, i);
@@ -131,14 +133,18 @@ int RenderCommand::ExecuteDevelop(const std::string& input, const SiriusConfig& 
         }
     }
     if (globals.json_output) {
-        nlohmann::json report = {{"state", "Complete"}, {"success", true},       {"first", first},
-                                 {"end", end},          {"frames", end - first}, {"width", width},
+        nlohmann::json report = {{"state", plan_sequence_ ? "Planned" : "Complete"},
+                                 {"success", true},
+                                 {"first", first},
+                                 {"end", end},
+                                 {"frames", end - first},
+                                 {"width", width},
                                  {"height", height}};
         if (series) report["fps"] = fps;
         std::cout << report.dump() << '\n';
     } else {
-        std::cout << "Developed " << end - first << " frame(s) at " << width << "x" << height
-                  << '\n';
+        std::cout << (plan_sequence_ ? "Planned " : "Developed ") << end - first << " frame(s) at "
+                  << width << "x" << height << '\n';
     }
     return 0;
 }

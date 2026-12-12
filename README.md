@@ -333,6 +333,33 @@ After they stop, you can change worker count and chunk size. Omit
 `--worker` when verifying the entire job. Standard output reports the
 number of frames rendered and the number verified from existing files.
 
+**Sharing a grade across workers.** Pass the EXR job directory to
+`--develop` and choose a separate PNG job directory for each look.
+Use a completed source job on shared storage and leave its files unchanged.
+The following commands trace the scene once and develop it with a
+separate 72-frame display program.
+
+```bash
+python3 scripts/render-sequence.py --sequence scripts/scenes/kerr-flyby.json \
+  --adaptive-orbit-mib 16 --format exr -o renders/flyby-raw -- \
+  -m Kerr -a 0.9 -w 384 -h 192 -s 4 --tile-size 16
+python3 scripts/render-sequence.py --develop renders/flyby-raw \
+  --sequence scripts/scenes/kerr-grade.json -o renders/flyby-grade -- --film
+python3 scripts/render-sequence.py --develop renders/flyby-raw \
+  --sequence scripts/scenes/kerr-grade.json -o renders/flyby-grade --verify-only -- --film
+```
+
+Omit `--sequence` for constant display settings. The default range comes
+from the source manifest. Select a subset with `--frames`, or use
+`--edit` with clips referencing the PNG destination. Weighted development
+divides frames by worker speed since every frame has the same dimensions.
+Use `--plan-only` to inspect the allocation. This checks headers, frame
+numbers, playback rate and display settings. It skips pixel decoding and
+source hashes. During development and verification, each worker verifies
+the source checksums for its assigned chunks and records the EXR hash in
+each PNG receipt. Resume with the same job arguments after interruption.
+Run `--verify-only` without worker options for a complete check.
+
 **Allocating work by sample count.** For a shot with changing spatial or temporal
 sampling, give every worker the same `--worker-weights` list before the
 `--` separator. Supply one positive integer per worker in index order.

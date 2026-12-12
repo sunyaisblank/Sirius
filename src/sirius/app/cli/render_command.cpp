@@ -76,6 +76,7 @@ Display development:
   --develop <file.exr>      First option. Apply display settings to Sirius EXR without tracing.
                             Use -o <file.png> and optionally --frames or --sequence with
                             {frame} in both filenames. Only display tracks are applied.
+                            Add --plan-sequence to check headers and grades without writing.
 
 Sequence Options:
   --sequence <file>         Camera tracks or shots in JSON. Use {frame} in the output filename.
@@ -296,21 +297,14 @@ std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std:
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string& arg = args[i];
         if (develop) {
-            static constexpr std::string_view allowed[] = {"-o",
-                                                           "--output",
-                                                           "--frames",
-                                                           "--sequence",
-                                                           "--exposure",
-                                                           "--bloom",
-                                                           "--bloom-threshold",
-                                                           "--contrast",
-                                                           "--saturation",
-                                                           "--tonemapper",
-                                                           "--no-bloom",
-                                                           "--film",
-                                                           "--film-preset",
-                                                           "--grain",
-                                                           "--halation",
+            static constexpr std::string_view allowed[] = {"--plan-sequence", "-o",
+                                                           "--output",        "--frames",
+                                                           "--sequence",      "--exposure",
+                                                           "--bloom",         "--bloom-threshold",
+                                                           "--contrast",      "--saturation",
+                                                           "--tonemapper",    "--no-bloom",
+                                                           "--film",          "--film-preset",
+                                                           "--grain",         "--halation",
                                                            "--vignette"};
             if (std::ranges::find(allowed, arg) == std::end(allowed))
                 return std::unexpected("unsupported --develop option: " + arg);
