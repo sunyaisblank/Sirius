@@ -1142,6 +1142,41 @@ TEST(KerrFiniteImage, DensePhotonOrbitSurvivesStepRetryAndClockChanges) {
     }
 }
 
+TEST(KerrFiniteImage, HalfStepsMatchFreshRotatingSeries) {
+    namespace image = relativity::kerr_image_detail;
+    for (double a : {-.998, .9}) {
+        const double aa = a * a, L = 3, B = 25, K = B + 2 * a * L + aa;
+        const image::Constants c{a, L, K, B, aa - B, aa * ((a + L) * (a + L) - K)};
+        for (double sign : {-1., 1.}) {
+            image::State s{.125, sign * std::sqrt(c.Radial(.125)), {1, 0, 0}, {0, 3, 4}, .2, -7};
+            ASSERT_TRUE(c.Consistent(s));
+            for (bool clock : {true, false}) {
+                image::Segment trial;
+                double h = .45;
+                ASSERT_FALSE(trial.Prepare(s, c, h, clock));
+                bool accepted = false;
+                for (int i = 1; i < 10; ++i) {
+                    h *= .5;
+                    image::Segment fresh;
+                    accepted = trial.Retry(s, c, clock);
+                    ASSERT_EQ(accepted, fresh.Prepare(s, c, h, clock));
+                    EXPECT_EQ(trial.h, h);
+                    EXPECT_EQ(trial.u, fresh.u);
+                    EXPECT_EQ(trial.x, fresh.x);
+                    EXPECT_EQ(trial.y, fresh.y);
+                    EXPECT_EQ(trial.z, fresh.z);
+                    EXPECT_EQ(trial.twist, fresh.twist);
+                    EXPECT_EQ(trial.time, fresh.time);
+                    if (accepted && fresh.End().u > 0) {
+                        EXPECT_EQ(trial.End().time, fresh.End().time);
+                    }
+                }
+                EXPECT_TRUE(accepted);
+            }
+        }
+    }
+}
+
 TEST(KerrFiniteImage, RotatingLaunchesMatchIndependentSeparatedTransport) {
     namespace ref = sirius::test::separated_reference;
     using Kind = relativity::KerrImageEvent::Kind;

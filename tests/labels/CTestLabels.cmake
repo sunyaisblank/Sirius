@@ -1487,6 +1487,7 @@ set_tests_properties(
     KerrFiniteImage.DeclinesInvalidOrCoplanarDiskInputs
     KerrFiniteImage.DenseCrossingsKeepTheBisectionGrid
     KerrFiniteImage.DensePhotonOrbitSurvivesStepRetryAndClockChanges
+    KerrFiniteImage.HalfStepsMatchFreshRotatingSeries
     KerrFiniteImage.RadialClockMatchesExactTravelAcrossLargeRadiusRatios
     KerrFiniteImage.RotatingLaunchesMatchIndependentSeparatedTransport
     MorrisThorneTracerTest.CentralRayTerminatesAtExplicitThroatBoundary

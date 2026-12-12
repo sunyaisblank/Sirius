@@ -154,12 +154,6 @@ struct Segment {
             }
         };
         ForCoefficients(position, indices);
-        const auto tail = [](const Series& p) {
-            return std::abs(p[order]) + std::abs(p[order - 1]);
-        };
-        // Twist contributes a nonnegative term to this same acceptance test.
-        const double spatial_tail = tail(x) + tail(y) + tail(z) + tail(u);
-        if (!(spatial_tail < 2e-14)) return false;
         // F=(P+w)/Delta in ingoing KS coordinates. twist'=a(F+1),
         // t'=-1/u²-a² n_z²+2F/u. Remove the poles at u=0 analytically:
         // (w/u)' = 1/u² - K u - c4 u². For d = branch, define
@@ -190,7 +184,43 @@ struct Segment {
             }
         };
         ForCoefficients(transport, indices);
+        return Accurate();
+    }
+
+    bool Accurate() const {
+        const auto tail = [](const Series& p) {
+            return std::abs(p[order]) + std::abs(p[order - 1]);
+        };
+        const double spatial_tail = tail(x) + tail(y) + tail(z) + tail(u);
         return spatial_tail + tail(twist) < 2e-14 && tail(time) < 1e-12 * (1 + std::abs(time[1]));
+    }
+
+    // Every coefficient of degree i is homogeneous in h^i, including
+    // twist and the regular part of the clock. Halving the trial step
+    // therefore requires only exact binary rescaling, with the same
+    // initial state, branch, error bounds and endpoint checks.
+    bool Retry(const State& s, const Constants& c, bool clock) {
+        // A nonfinite expansion cannot be recovered by scaling.
+        if (!std::isfinite(std::abs(u[order]) + std::abs(x[order]) + std::abs(y[order]) +
+                           std::abs(z[order]) + std::abs(twist[order]) + std::abs(time[order])))
+            return Prepare(s, c, h * .5, clock);
+        h *= .5;
+        static constexpr auto factors = [] {
+            Series values{};
+            values[0] = 1;
+            for (int i = 1; i <= order; ++i) values[i] = .5 * values[i - 1];
+            return values;
+        }();
+        for (int i = 1; i <= order; ++i) {
+            const double scale = factors[i];
+            u[i] *= scale;
+            x[i] *= scale;
+            y[i] *= scale;
+            z[i] *= scale;
+            twist[i] *= scale;
+            time[i] *= scale;
+        }
+        return Accurate();
     }
 
     State At(double f) const {
@@ -372,11 +402,14 @@ template <class Visitor = std::nullptr_t>
         if (s.w < 0) h = std::min(h, .45 * (horizon - s.u));
         if (!(h > 0)) return {};
         State next{};
-        for (int attempt = 0;; ++attempt, h *= .5) {
+        bool accurate = segment.Prepare(s, c, h, clock);
+        for (int attempt = 1;; ++attempt) {
+            if (accurate) {
+                next = segment.End();
+                if (next.u < horizon && c.Consistent(next)) break;
+            }
             if (attempt == 10) return {};
-            if (!segment.Prepare(s, c, h, clock)) continue;
-            next = segment.End();
-            if (next.u < horizon && c.Consistent(next)) break;
+            accurate = segment.Retry(s, c, clock);
         }
         if (disk && s.n[2] != 0 && (next.n[2] == 0 || (s.n[2] < 0) != (next.n[2] < 0))) {
             const double f =
