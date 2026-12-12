@@ -1147,13 +1147,30 @@ sirius render --cpu -m Kerr -a 0.9 --sequence scripts/scenes/kerr-panorama.json 
   -w 640 -h 320 -s 4 --tile-size 16 --orbit-cache-mib 40 --bloom 0.09 \
   -o 'renders/panorama/frame-{frame}.png'
 python3 scripts/assemble-sequence.py 'renders/panorama/frame-{frame}.png' \
-  --frames 0 72 --fps 24 -o renders/panorama/movie.mp4
+  --frames 0 72 --fps 24 --spherical -o renders/panorama/movie.mp4
 ```
 
 For 2048×1024 use `-w 2048 -h 1024 --orbit-cache-mib 336` at four
-spatial samples. Select equirectangular mode in the player. The MP4
-carries a rectangular image without spherical playback tags. Bloom and
-halation wrap horizontally on the film and reflect at its vertical
+spatial samples. Use `--spherical` only for equirectangular footage covering
+360° of longitude. It adds monoscopic [Spherical Video V2](https://github.com/google/spatial-media/blob/master/docs/spherical-video-v2-rfc.md)
+metadata to MP4, including exports from edit lists. Allow space for two copies
+during encoding. Players that ignore the tags may need manual projection selection.
+Omit the flag for ordinary rectangular playback.
+
+For an existing single-track, nonfragmented Sirius H.264 MP4, tag a new
+copy without re-encoding or editing the original.
+
+```sh
+python3 scripts/assemble-sequence.py renders/kerr-panorama/panorama.mp4 \
+  --spherical -o renders/kerr-panorama/panorama-360.mp4
+```
+
+Set `--latitude-fov` to the rendered vertical coverage for a symmetric crop
+(default 180°). Optional `--sphere-pose YAW PITCH ROLL` specifies fixed
+orientation in degrees for the entire movie. These tags describe existing
+pixels. They do not crop or reproject them.
+
+Bloom and halation wrap horizontally on the film and reflect at its vertical
 bounds. These are image-space effects. EXR stores the lens name in
 `siriusCamera` so `--develop` preserves the horizontal boundary even
 when grading with a different sequence. Earlier files without a lens

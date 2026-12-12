@@ -895,6 +895,112 @@ with open(sys.argv[3], 'a+b', buffering=0) as stream:
         self.assertIn(b"even width and height", failure.stderr)
         self.assertFalse(mp4.exists())
 
+    @staticmethod
+    def spherical_fixture(faststart, wide, *, invalid=False):
+        # Independent two-chunk media layout with optional boxes after avcC.
+        def atom(kind, body):
+            return struct.pack(">I4s", len(body) + 8, kind) + body
+        prefix = atom(b"ftyp", b"isom" + bytes(4))
+        data = atom(b"mdat", b"abcdEFGH")
+        codec = atom(b"avcC", b"avc") + atom(b"pasp", struct.pack(">II", 1, 1))
+        desc = atom(b"stsd", struct.pack(">II", 0, 1) + atom(b"avc1", bytes(78) + codec))
+
+        def movie(first):
+            offsets = struct.pack(">II" + ("QQ" if wide else "II"), 0, 2, first, first+4)
+            table = atom(b"stbl", desc + atom(b"co64" if wide else b"stco", offsets))
+            return atom(b"moov", atom(b"trak", atom(b"mdia", atom(b"minf", table))))
+
+        first = len(prefix) + 8 + (len(movie(0)) if faststart else 0)
+        index = movie(0 if invalid else first)
+        return prefix + (index + data if faststart else data + index)
+
+    def test_spherical_copy_keeps_chunk_locations_pose_and_crop(self):
+        from spherical_video import spherical_metadata, tag_video
+        metadata = spherical_metadata((22.5, -45, 3), 90)
+        for faststart in (False, True):
+            for wide in (False, True):
+                with self.subTest(faststart=faststart, wide=wide):
+                    path = self.root / "before.mp4"
+                    target = self.root / f"after-{faststart}-{wide}.mp4"
+                    old = self.spherical_fixture(faststart, wide)
+                    path.write_bytes(old)
+                    tag_video(path, target, metadata)
+                    new = target.read_bytes()
+                    self.assertEqual(path.read_bytes(), old)
+                    self.assertEqual(len(new), len(old) + len(metadata))
+                    for name in (b"moov", b"trak", b"mdia", b"minf", b"stbl", b"stsd", b"avc1"):
+                        self.assertEqual(struct.unpack_from(">I", new, new.index(name)-4)[0],
+                                         struct.unpack_from(">I", old, old.index(name)-4)[0] + len(metadata))
+                    self.assertTrue(new.index(b"avcC") < new.index(b"st3d") < new.index(b"sv3d") < new.index(b"pasp"))
+                    self.assertIn(b"svhd" + bytes(4) + b"Sirius\0", new)
+                    self.assertIn(b"prhd" + struct.pack(">Iiii", 0, 1474560, -2949120, 196608), new)
+                    self.assertIn(b"equi" + struct.pack(">IIIII", 0, 2**30, 2**30, 0, 0), new)
+                    start = new.index(b"co64" if wide else b"stco") + 12
+                    a, b = struct.unpack_from(">QQ" if wide else ">II", new, start)
+                    self.assertEqual((new[a:a+4], new[b:b+4]), (b"abcd", b"EFGH"))
+
+    def test_spherical_offsets_crossing_four_gib_use_co64(self):
+        from unittest.mock import patch
+        import spherical_video as sv
+
+        # Simulate the extent of a long movie without copying four GiB.
+        select = sv.select
+
+        def virtual_media(*args):
+            item = select(*args)
+            if item.kind == b"mdat":
+                return sv.Atom(item.kind, item.start, item.data, 2**32)
+            return item
+
+        data = bytearray(self.spherical_fixture(True, False))
+        offsets = (2**32 - 8, 2**32 - 4)
+        struct.pack_into(">II", data, data.index(b"stco") + 12, *offsets)
+        source, target = self.root / "long.mp4", self.root / "wide.mp4"
+        source.write_bytes(data)
+        metadata = sv.spherical_metadata((0, 0, 0), 180)
+        with patch.object(sv, "select", virtual_media):
+            sv.tag_video(source, target, metadata)
+        tagged = target.read_bytes()
+        growth = len(metadata) + 8
+        self.assertEqual(len(tagged), len(data) + growth)
+        self.assertEqual(struct.unpack_from(">QQ", tagged, tagged.index(b"co64") + 12),
+                         tuple(n + growth for n in offsets))
+        self.assertTrue(tagged.endswith(b"abcdEFGH"))
+
+    def test_spherical_publication_rejects_partial_conflicting_or_invalid_movies(self):
+        spec = importlib.util.spec_from_file_location("assembler", ROOT / "scripts/assemble-sequence.py")
+        movie = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(movie)
+        source = self.root / "first.mp4"
+        target = self.root / "second.mp4"
+        valid = self.spherical_fixture(True, False)
+
+        def publish(**kwargs):
+            movie.assemble(source, target, None, None, [], None, None, spherical=True, **kwargs)
+
+        for data in (valid[:-1], valid.replace(b"avc1", b"hvc1"), valid.replace(b"pasp", b"sv3d"),
+                     self.spherical_fixture(True, False, invalid=True), valid + valid):
+            source.write_bytes(data)
+            with self.assertRaises(ValueError):
+                publish()
+            self.assertFalse(target.exists())
+            self.assertFalse(list(self.root.glob(".sirius-*")))
+        source.write_bytes(valid)
+        for options in (dict(pose=[181, 0, 0]), dict(pose=[0, -91, 0]), dict(pose=[0, 0, float("nan")]),
+                        dict(latitude_fov=0), dict(latitude_fov=181)):
+            with self.assertRaises(ValueError):
+                publish(**options)
+        with self.assertRaises(ValueError):
+            movie.assemble(source, target, None, None, [], None, 12, spherical=True)
+        with self.assertRaises(ValueError):
+            movie.assemble(source, target, None, None, [], None, None, latitude_fov=45)
+        publish()
+        self.assertIn(b"equi" + bytes(20), target.read_bytes())
+        with self.assertRaises(FileExistsError):
+            publish()
+        with self.assertRaisesRegex(ValueError, "already tagged"):
+            movie.assemble(target, self.root / "third.mp4", None, None, [], None, None, spherical=True)
+
     def test_video_requires_complete_encoder_report(self):
         spec = importlib.util.spec_from_file_location("assembler", ROOT / "scripts/assemble-sequence.py")
         assembler = importlib.util.module_from_spec(spec)

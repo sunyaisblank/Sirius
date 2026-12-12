@@ -15,6 +15,7 @@ import subprocess
 import tempfile
 import zlib
 
+from spherical_video import spherical_metadata, tag_video
 from sequence_edit import edit_plan, read_edit
 from sequence_transition import transition_image
 
@@ -253,7 +254,7 @@ def write_video(path, header, fps, images, threads, crf):
             stream.verify(executable, path)
 
 
-def assemble(pattern, output, frames, fps, append, threads, crf, edit=None):
+def assemble(pattern, output, frames, fps, append, threads, crf, edit=None, spherical=False, pose=None, latitude_fov=None):
     suffix = output.suffix.lower()
     if suffix not in (".png", ".apng", ".mov", ".mp4"):
         raise ValueError("use a .png, .apng, .mov or .mp4 destination")
@@ -263,6 +264,20 @@ def assemble(pattern, output, frames, fps, append, threads, crf, edit=None):
         raise ValueError("--threads and --crf apply only to MP4")
     if threads is not None and threads < 1 or crf is not None and not 0 <= crf <= 51:
         raise ValueError("expected positive threads and CRF in [0, 51]")
+    if not spherical and (pose is not None or latitude_fov is not None):
+        raise ValueError("sphere pose and latitude FOV require --spherical")
+    if spherical and suffix != ".mp4":
+        raise ValueError("--spherical requires MP4 output")
+    if spherical:
+        metadata = spherical_metadata(pose or (0, 0, 0), 180 if latitude_fov is None else latitude_fov)
+        if pattern and pattern.suffix.lower() == ".mp4":
+            if frames or fps is not None or append or edit or threads is not None or crf is not None:
+                raise ValueError("tagging an existing MP4 excludes editing and encoding options")
+            with tempfile.TemporaryDirectory(dir=output.parent, prefix=".sirius-") as directory:
+                pending = Path(directory) / "spherical.mp4"
+                tag_video(pattern, pending, metadata)
+                os.link(pending, output)
+            return
     inputs = edited_images(*edit) if edit else sources(pattern, frames, fps, append)
     header, rate, first = next(inputs)
 
@@ -279,6 +294,10 @@ def assemble(pattern, output, frames, fps, append, threads, crf, edit=None):
             write_animation(pending, header, rate, images())
         else:
             write_video(pending, header, rate, images(), threads or 4, 16 if crf is None else crf)
+        if spherical:
+            tagged = pending.with_name("spherical.mp4")
+            tag_video(pending, tagged, metadata)
+            pending = tagged
         os.link(pending, output)
 
 
@@ -291,7 +310,7 @@ def frame_rate(value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("pattern", nargs="?", type=Path, help="Sirius APNG or input pattern containing {frame}")
+    parser.add_argument("pattern", nargs="?", type=Path, help="Sirius APNG, MP4 for spherical tagging, or input pattern containing {frame}")
     parser.add_argument("--edit", type=Path, help="JSON edit list of numbered frames and/or APNG shots")
     parser.add_argument("--plan", action="store_true", help="list required source ranges without reading images")
     parser.add_argument("--frames", type=int, nargs=2, metavar=("FIRST", "END"),
@@ -301,19 +320,26 @@ def main():
     parser.add_argument("--append", action="append", type=Path, default=[], help="add another Sirius APNG")
     parser.add_argument("--threads", type=int, help="MP4 encoder and filter threads per pool (default 4)")
     parser.add_argument("--crf", type=int, help="MP4 quality, lower is better (default 16)")
+    parser.add_argument("--spherical", action="store_true",
+                        help="tag equirectangular MP4 output or copy an existing Sirius MP4 with tags")
+    parser.add_argument("--sphere-pose", type=float, nargs=3, metavar=("YAW", "PITCH", "ROLL"),
+                        help="Spherical Video V2 pose in degrees")
+    parser.add_argument("--latitude-fov", type=float, help="vertical coverage in degrees (default 180)")
     args = parser.parse_args()
     try:
         if args.edit and (args.pattern or args.frames or args.fps is not None or args.append):
             parser.error("--edit supplies its own sources, frames and fps")
         edit = read_edit(args.edit) if args.edit else None
         if args.plan:
-            if not edit or args.output or args.threads is not None or args.crf is not None:
+            if (not edit or args.output or args.threads is not None or args.crf is not None
+                    or args.spherical or args.sphere_pose or args.latitude_fov is not None):
                 parser.error("--plan requires --edit without output options")
             print(json.dumps(edit_plan(*edit), indent=2))
             return
         if not args.output or not (args.pattern or edit):
             parser.error("supply input or --edit and -o OUTPUT")
-        assemble(args.pattern, args.output, args.frames, args.fps, args.append, args.threads, args.crf, edit)
+        assemble(args.pattern, args.output, args.frames, args.fps, args.append, args.threads, args.crf, edit,
+                 args.spherical, args.sphere_pose, args.latitude_fov)
     except (OSError, ValueError, argparse.ArgumentTypeError) as error:
         parser.error(str(error))
 
