@@ -225,9 +225,11 @@ its endpoints, so the renderer checks sampled values during preflight.
   top of the image. Angles interpolate as written, including multiple
   turns. Set `observer.cameraRoll` in JSON or use `--camera-roll 30`
   for a still. Roll keeps the observer velocity fixed and rotates the
-  sampled pupil with the film. It supports texture scenes on CPU
-  and retained Vulkan within their existing lens support. Use CPU for
-  Morris-Thorne and Alcubierre. Point catalogues require zero roll.
+  sampled pupil with the film. Both texture skies and point catalogues
+  support roll on CPU and retained Vulkan within their existing lens
+  and metric limits. Use CPU for Morris-Thorne and Alcubierre. Each
+  shutter sample traces the rolled view of a fixed star catalogue.
+  Sky rotation, sky gain and orbit maps remain texture-only features.
 - `skyYaw`, `skyPitch` and `skyRoll` rotate the observer-side TrueColor
   texture in degrees. Use `oppositeSkyYaw`, `oppositeSkyPitch` and
   `oppositeSkyRoll` for the far side of a TwoSheet Morris-Thorne scene.

@@ -682,6 +682,52 @@ TEST(RenderSessionProbe, PhysicalPointDetectorCompletesAMovingThinLensKerrFrame)
     EXPECT_EQ(parallel.GetTileScheduler().GetTileCount(), (config.width + 15) / 16);
 }
 
+TEST(RenderSessionProbe, PhysicalPointRollPreservesQuarterTurnAndShutterRadiance) {
+    const ScopedTemporaryDirectory directory("sirius-point-roll");
+    SessionConfig config;
+    sirius::test::ConfigureMovingKerrDetector(config);
+    config.metric_id = sirius::core::MetricId::Minkowski;
+    config.black_hole_mass = config.black_hole_spin = 0;
+    config.width = config.height = 8;
+    config.lens_type = sirius::core::LensType::Pinhole;
+    config.samples_per_pixel = 1;
+    config.ray_bundles = true;
+    config.enable_parallel_rendering = false;
+    int index = 0;
+    const auto render = [&](SessionConfig scene) {
+        scene.output_path = (directory.path() / (std::to_string(index++) + ".exr")).string();
+        RenderSession session;
+        EXPECT_TRUE(session.Configure(scene));
+        EXPECT_EQ(session.Execute(), SessionState::Complete) << session.GetErrorMessage();
+        return session.GetDisplayBuffer().SnapshotFloatData();
+    };
+    const auto before = render(config);
+    auto turned = config;
+    turned.camera_roll_degrees = 90;
+    const auto after = render(turned);
+    config.frame_timing = {1, 24, 180, {config, turned}};
+    config.frame_timing->shutter_profile = {{.25, 1}, {.75, 3}};
+    const auto mean = render(config);
+    ASSERT_EQ(before.size(), 256u);
+    ASSERT_EQ(after.size(), before.size());
+    ASSERT_EQ(mean.size(), before.size());
+    double signal = 0, error = 0, motion = 0;
+    for (int y = 0; y < 8; ++y)
+        for (int x = 0; x < 8; ++x)
+            for (int c = 0; c < 3; ++c) {
+                const int i = 4 * (8 * y + x) + c;
+                const int j = 4 * (8 * (7 - x) + y) + c;
+                signal += before[j];
+                error += std::abs(double(before[j]) - after[i]);
+                motion += std::abs(double(before[i]) - after[i]);
+                EXPECT_EQ(mean[i], static_cast<float>((before[i] + 3. * after[i]) / 4));
+            }
+    ASSERT_GT(signal, 0);
+    EXPECT_GT(motion / signal, .1);
+    EXPECT_LT(error / signal, 1e-4);
+    RecordProperty("relative_quarter_turn_error", std::format("{:.17g}", error / signal));
+}
+
 TEST(RenderSessionProbe, PhysicalPointBlocksPreservePartialEdgesAndNonSquareSamples) {
     const ScopedTemporaryDirectory directory("sirius-point-block-edges");
     SessionConfig config;

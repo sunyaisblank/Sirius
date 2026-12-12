@@ -257,8 +257,6 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
             config.backend == RenderBackend::Vulkan))
         return std::string(*issue);
     if (!finite(config.camera_roll_degrees)) return "camera roll must be finite";
-    if (config.camera_roll_degrees != 0 && config.point_starfield)
-        return "camera roll requires a texture sky";
     if (config.camera_roll_degrees != 0 && config.backend == RenderBackend::Vulkan &&
         core::SkySettingsNeedCpu(config.metric_id))
         return "camera roll for this metric requires the CPU tracer";

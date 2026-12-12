@@ -575,7 +575,6 @@ std::vector<std::string> ConfigLoader::Validate(const SiriusConfig& config) {
     }
     if (finite(config.observer.camera_roll, "observer.cameraRoll") &&
         config.observer.camera_roll != 0) {
-        if (config.point_starfield) errors.emplace_back("camera roll requires a texture sky");
         if (metric_id && core::SkySettingsNeedCpu(*metric_id) &&
             config.backend.preferred == "vulkan")
             errors.emplace_back("camera roll for this metric requires the CPU tracer");

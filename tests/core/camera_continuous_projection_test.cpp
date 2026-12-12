@@ -94,6 +94,34 @@ TEST(CameraContinuousProjection, OpticalRollRotatesPupilAndAllFourColumns) {
     }
 }
 
+TEST(CameraContinuousProjection, RolledFixedPupilAndOffsetProbesAgreeAcrossFilm) {
+    CameraConfig config;
+    config.width = 401;
+    config.height = 189;
+    for (const auto lens : {LensType::Pinhole, LensType::ThinLens}) {
+        if (lens == LensType::ThinLens) config.focus_distance = 30;
+        auto camera = CreateCamera(lens, config);
+        for (double angle : {-397., 90., 23.75}) {
+            const FilmRoll roll(angle);
+            const auto centre = camera->ProjectFilmForObserver(201, 91, .71f, .32f, roll);
+            ASSERT_TRUE(centre);
+            for (const auto point :
+                 {std::array{48.25, 17.125}, std::array{201., 91.}, std::array{403.5, 190.25}}) {
+                const auto offset = camera->ProjectFilmOffsetForObserver(
+                    201, 91, point[0] - 201, point[1] - 91, .71f, .32f, roll);
+                ASSERT_TRUE(offset && offset->differential);
+                const auto& ray = offset->ray;
+                EXPECT_EQ(ray.aperture_right, centre->ray.aperture_right);
+                EXPECT_EQ(ray.aperture_up, centre->ray.aperture_up);
+                const auto q = camera_detail::FixedPupilFilmVector(
+                    point[0], point[1], camera->GetConfig(), lens, centre->ray);
+                const auto direction = Unit(q);
+                for (int j = 0; j < 3; ++j) EXPECT_NEAR(ray.direction(j + 1), direction[j], 1e-15);
+            }
+        }
+    }
+}
+
 TEST(CameraContinuousProjection, GeometryAndDifferentialAcrossOutputCrop) {
     CameraConfig c;
     c.width = 1280;

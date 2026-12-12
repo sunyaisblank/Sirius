@@ -272,8 +272,12 @@ Camera roll rotates the continuous film direction and four derivatives
 in the local (down, right) plane. Apply the same rotation to the (right,
 up) pupil pair and its derivatives before rebuilding the angular Jacobian.
 The velocity components remain in the original observer basis. CPU and
-retained Vulkan consume the resulting camera ray. Point detector bounds
-assume an unrolled screen, so the renderer declines rolled catalogues.
+retained Vulkan consume the resulting camera ray. For point catalogues, scalar and
+batched detector probes use the same roll as the centre ray. Each rolled
+ray carries the original float pupil offsets so fixed-pupil bounds can
+subtract them before rotating the transverse film vector. This avoids
+rounding from an inverse rotation and keeps capture tests and Kerr
+candidate bounds consistent with the sampled launch.
 
 For spherical maps the reference camera sits on the positive X axis.
 With a centred pupil and zero transverse velocity, rotate both escape

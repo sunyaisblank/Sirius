@@ -112,6 +112,7 @@ set_tests_properties(
 
 set_tests_properties(
     CameraContinuousProjection.OpticalRollRotatesPupilAndAllFourColumns
+    CameraContinuousProjection.RolledFixedPupilAndOffsetProbesAgreeAcrossFilm
     CameraContinuousProjection.GeometryAndDifferentialAcrossOutputCrop
     CameraContinuousProjection.FixedPupilAndObserverArePreserved
     CameraContinuousProjection.FisheyeCropMaskCentreAndAntipodalRim
@@ -1658,6 +1659,7 @@ set_tests_properties(
     RenderSessionProbe.OrbitCacheSphericalShutterMatchesIndependentThinLensAndFile
     RenderSessionProbe.PhysicalPointBlocksPreservePartialEdgesAndNonSquareSamples
     RenderSessionProbe.PhysicalPointDetectorCompletesAMovingThinLensKerrFrame
+    RenderSessionProbe.PhysicalPointRollPreservesQuarterTurnAndShutterRadiance
     RenderSessionProbe.PointStarfieldRejectsValuesItsGeneratorWouldClamp
     RenderSessionProbe.PolarisedRequestsDeclineAndTwoSheetIsRepresented
     RenderSessionProbe.SceneEvidenceBindsCanonicalTypedConfiguration
@@ -1701,6 +1703,7 @@ set_tests_properties(
     VulkanRenderSession.OrbitCacheSphericalTiltReplaysWithoutDeviceDispatch
     VulkanRenderSession.ProceduralVolumetricTurbulenceReachesLiveKernel
     VulkanRenderSession.RetainedMovingThinLensKerrDetectorMatchesCpuLinearRadiance
+    VulkanRenderSession.RetainedRolledThinLensKerrDetectorMatchesCpuLinearRadiance
     VulkanRenderSession.ThinAndVolumetricDopplerSuppressionAffectLiveEmission
     VulkanRenderSession.ZeroActiveTracePreservesRadianceAcrossPrecisionRungs
     PROPERTIES LABELS "Mandatory;Operational;Rendering"

@@ -298,7 +298,7 @@ std::expected<PointDetectorProbe, PointDetectorFailure> MeasurePointDetector(
 }
 
 std::expected<PointDetectorBatchResult, PointDetectorError> SharedPointSources(
-    const core::ICamera& camera, GeodesicTracer& tracer,
+    const core::ICamera& camera, const core::FilmRoll& roll, GeodesicTracer& tracer,
     const core::StarfieldSpatialIndex& catalogue, double brightness, double sigma, int x, int y,
     int width, int height, const CameraSample& sample, const std::function<bool()>& cancelled,
     RayWorkQueue* workers, const KerrDetectorCatalogue* kerr_catalogue) {
@@ -312,7 +312,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> SharedPointSources(
         const int dx = i % width, dy = i / width;
         const auto film = camera.ProjectFilmForObserver(x + dx + double(sample.image_u),
                                                         y + dy + double(sample.image_v),
-                                                        sample.pupil_u, sample.pupil_v);
+                                                        sample.pupil_u, sample.pupil_v, roll);
         if (!film)
             return std::unexpected(
                 PointDetectorError{PointDetectorFailure::ProjectionUnavailable, {}});
@@ -371,9 +371,9 @@ std::expected<PointDetectorBatchResult, PointDetectorError> SharedPointSources(
     }
     const PointDetectorSampler probe = [&](const DetectorCoordinate& q)
         -> std::expected<PointDetectorProbe, PointDetectorFailure> {
-        const auto film = camera.ProjectFilmOffsetForObserver(x + double(sample.image_u),
-                                                              y + double(sample.image_v), q[0],
-                                                              q[1], sample.pupil_u, sample.pupil_v);
+        const auto film = camera.ProjectFilmOffsetForObserver(
+            x + double(sample.image_u), y + double(sample.image_v), q[0], q[1], sample.pupil_u,
+            sample.pupil_v, roll);
         if (!film) return std::unexpected(PointDetectorFailure::ProjectionUnavailable);
         if (!film->ray.active) return PointDetectorProbe{};
         // Derivative per common film coordinate. The batch engine composes
@@ -399,7 +399,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> SharedPointSources(
                 const auto& q = coordinates[i];
                 const auto film = camera.ProjectFilmOffsetForObserver(
                     x + double(sample.image_u), y + double(sample.image_v), q[0], q[1],
-                    sample.pupil_u, sample.pupil_v);
+                    sample.pupil_u, sample.pupil_v, roll);
                 if (!film) {
                     values[i] = std::unexpected(PointDetectorFailure::ProjectionUnavailable);
                 } else if (film->ray.active) {
@@ -502,7 +502,7 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
             if (physical_point_detector && !IsStopping()) {
                 const ActivePointDetectorBatch active(active_point_detector_batches_);
                 auto batch = SharedPointSources(
-                    *camera_, *tracer, *star_index_,
+                    *camera_, film_roll_, *tracer, *star_index_,
                     config_.point_starfield_config.brightness_scale,
                     pixel_angular_size_ * (config_.ray_bundles ? 1.0 : .3), x, y, width, height,
                     sample, [&] { return IsStopping(); }, probe_workers_.get(),

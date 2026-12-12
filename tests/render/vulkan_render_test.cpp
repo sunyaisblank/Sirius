@@ -576,16 +576,19 @@ TEST(VulkanRenderSession, CpuVulkanPointCatalogueAgreeOnFlatScene) {
     EXPECT_LT(absolute_sum / signal_sum, 0.02);
 }
 
-TEST(VulkanRenderSession, RetainedMovingThinLensKerrDetectorMatchesCpuLinearRadiance) {
+void CheckMovingKerrDetector(double roll, const std::string& name) {
     const auto devices = EnumerateVulkanDevices();
     ASSERT_TRUE(devices) << devices.error().Description();
     if (devices->empty()) GTEST_SKIP() << "no Vulkan device present";
     ScopedEnvironmentVariable precision("SIRIUS_PRECISION", "fp32-comp");
     const std::string root = std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp";
-    const auto configure = sirius::test::ConfigureMovingKerrDetector;
+    const auto configure = [roll](sirius::render::SessionConfig& config) {
+        sirius::test::ConfigureMovingKerrDetector(config);
+        config.camera_roll_degrees = roll;
+    };
     const auto gpu =
-        RenderSessionVulkan(4, 2, root + "/sirius_retained_moving_kerr.exr", configure);
-    const auto cpu = RenderSessionVulkan(4, 2, root + "/sirius_cpu_moving_kerr.exr",
+        RenderSessionVulkan(4, 2, root + "/sirius_retained_" + name + "_kerr.exr", configure);
+    const auto cpu = RenderSessionVulkan(4, 2, root + "/sirius_cpu_" + name + "_kerr.exr",
                                          [&](sirius::render::SessionConfig& config) {
                                              configure(config);
                                              config.backend = sirius::render::RenderBackend::Cpu;
@@ -604,7 +607,16 @@ TEST(VulkanRenderSession, RetainedMovingThinLensKerrDetectorMatchesCpuLinearRadi
     }
     EXPECT_GT(signal, 0);
     EXPECT_LT(error / signal, .02);
-    RecordProperty("relative_linear_radiance_error", std::to_string(error / signal));
+    ::testing::Test::RecordProperty("relative_linear_radiance_error",
+                                    std::format("{:.17g}", error / signal));
+}
+
+TEST(VulkanRenderSession, RetainedMovingThinLensKerrDetectorMatchesCpuLinearRadiance) {
+    ASSERT_NO_FATAL_FAILURE(CheckMovingKerrDetector(0, "moving"));
+}
+
+TEST(VulkanRenderSession, RetainedRolledThinLensKerrDetectorMatchesCpuLinearRadiance) {
+    ASSERT_NO_FATAL_FAILURE(CheckMovingKerrDetector(31, "rolled"));
 }
 
 TEST(VulkanRenderSession, ConstrainedBudgetDeclinesRatherThanChangingBackground) {

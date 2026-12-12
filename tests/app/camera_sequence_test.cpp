@@ -26,7 +26,7 @@ TEST(CameraSequence, UnwrappedFilmRollSamplesShutterAndResetsAtCuts) {
     EXPECT_FALSE(seq->ShotAt(3).needs_host_projection);
     EXPECT_EQ(nlohmann::json(sample).get<SiriusConfig>().observer.camera_roll, 450);
     config.point_starfield = true;
-    EXPECT_FALSE(ConfigLoader::Validate(config).empty());
+    EXPECT_TRUE(ConfigLoader::Validate(config).empty());
 }
 
 TEST(CameraSequence, IndependentSkyTracksKeepTurnsAndResetAtCuts) {

@@ -119,6 +119,29 @@ struct CameraPhaseSpaceDifferential {
     std::array<std::array<double, 2>, 2> film_to_angle{};
 };
 
+// Optical-axis rotation of the continuous film and sampled pupil. The
+// observer velocity remains in the original local frame.
+class FilmRoll {
+  public:
+    FilmRoll() = default;
+    explicit FilmRoll(double degrees) {
+        const double angle = std::remainder(degrees, 360.) * (std::numbers::pi / 180.);
+        cosine_ = std::cos(angle);
+        sine_ = std::sin(angle);
+    }
+    bool operator==(const FilmRoll&) const = default;
+    template <class Scalar>
+    void Apply(Scalar& x, Scalar& y) const {
+        if (cosine_ == 1 && sine_ == 0) return;
+        const Scalar before = x;
+        x = Scalar(cosine_) * x - Scalar(sine_) * y;
+        y = Scalar(sine_) * before + Scalar(cosine_) * y;
+    }
+
+  private:
+    double cosine_ = 1, sine_ = 0;
+};
+
 // Ray emitted by a camera: observer position and unit 4-direction.
 struct CameraRay {
     Vec4 origin;                // Ray origin (observer position)
@@ -136,6 +159,10 @@ struct CameraRay {
     // passed to the geodesic tracer with its deliberately zero direction.
     bool active = true;
     std::optional<CameraPhaseSpaceDifferential> phase_space;
+    // Fixed-pupil interval bounds must subtract the exact sampled float
+    // offsets before roll. Inverting the rotated displacement loses bits.
+    FilmRoll film_roll;
+    float sampled_up = 0, sampled_right = 0;
 };
 
 [[nodiscard]] inline bool IsRepresentedCameraRay(const CameraRay& ray) noexcept {
@@ -184,28 +211,6 @@ enum class CameraProjectionFailure { InvalidInput, Unsupported, Arithmetic, Unre
 struct CameraFilmProjection {
     CameraRay ray;
     std::optional<CameraFilmDifferential> differential;
-};
-
-// Optical-axis rotation of the continuous film and sampled pupil. The
-// observer velocity remains in the original local frame.
-class FilmRoll {
-  public:
-    FilmRoll() = default;
-    explicit FilmRoll(double degrees) {
-        const double angle = std::remainder(degrees, 360.) * (std::numbers::pi / 180.);
-        cosine_ = std::cos(angle);
-        sine_ = std::sin(angle);
-    }
-    bool operator==(const FilmRoll&) const = default;
-    void Apply(double& x, double& y) const {
-        if (cosine_ == 1 && sine_ == 0) return;
-        const double before = x;
-        x = cosine_ * x - sine_ * y;
-        y = sine_ * before + cosine_ * y;
-    }
-
-  private:
-    double cosine_ = 1, sine_ = 0;
 };
 
 // Observer placement, orientation, and lens/image properties.
@@ -331,7 +336,7 @@ class ICamera {
     // direction. Zero offset remains a valid request for the original geometry.
     [[nodiscard]] std::expected<CameraFilmProjection, CameraProjectionFailure>
     ProjectFilmOffsetForObserver(double x, double y, double dx, double dy, float pupil_u = 0.5f,
-                                 float pupil_v = 0.0f) const {
+                                 float pupil_v = 0.0f, const FilmRoll& roll = {}) const {
         if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(dx) || !std::isfinite(dy))
             return std::unexpected(CameraProjectionFailure::InvalidInput);
         const double shifted_x = x + dx, shifted_y = y + dy;
@@ -339,9 +344,9 @@ class ICamera {
             return std::unexpected(CameraProjectionFailure::Arithmetic);
         if ((dx != 0.0 && shifted_x == x) || (dy != 0.0 && shifted_y == y))
             return std::unexpected(CameraProjectionFailure::Unrepresentable);
-        auto result = ProjectFilmForObserver(shifted_x, shifted_y, pupil_u, pupil_v);
+        auto result = ProjectFilmForObserver(shifted_x, shifted_y, pupil_u, pupil_v, roll);
         if (!result || !result->ray.active || (dx == 0.0 && dy == 0.0)) return result;
-        const auto original = ProjectFilmForObserver(x, y, pupil_u, pupil_v);
+        const auto original = ProjectFilmForObserver(x, y, pupil_u, pupil_v, roll);
         if (!original) return std::unexpected(original.error());
         if (original->ray.active && original->ray.direction(1) == result->ray.direction(1) &&
             original->ray.direction(2) == result->ray.direction(2) &&
@@ -676,9 +681,14 @@ template <class Scalar>
                                                          const CameraRay& pupil) {
     const auto px = FilmPlaneX(x, camera), py = FilmPlaneY(y, camera);
     const double tangent = FilmTangent(camera);
-    if (lens == LensType::Pinhole) return ThinLensFilmVector(px, py, tangent, 1.0, 0.0, 0.0);
-    return ThinLensFilmVector(px, py, tangent, camera.focus_distance, pupil.aperture_up,
-                              pupil.aperture_right);
+    const bool rotated = pupil.film_roll != FilmRoll{};
+    const double up = rotated ? pupil.sampled_up : pupil.aperture_up;
+    const double right = rotated ? pupil.sampled_right : pupil.aperture_right;
+    auto q = lens == LensType::Pinhole
+                 ? ThinLensFilmVector(px, py, tangent, 1.0, 0.0, 0.0)
+                 : ThinLensFilmVector(px, py, tangent, camera.focus_distance, up, right);
+    pupil.film_roll.Apply(q[1], q[2]);
+    return q;
 }
 
 // Continuous geometry uses the same stored float coefficients and original
@@ -770,6 +780,9 @@ ProjectContinuousFilm(const CameraConfig& config, LensType lens, double film_x, 
         // stores (right, up). Both pairs have the same handedness.
         roll.Apply(q[1], q[2]);
         for (auto& column : dq) roll.Apply(column[1], column[2]);
+        ray.film_roll = roll;
+        ray.sampled_up = static_cast<float>(ray.aperture_up);
+        ray.sampled_right = static_cast<float>(ray.aperture_right);
         roll.Apply(ray.aperture_right, ray.aperture_up);
         for (int i = 0; i < 4; ++i) roll.Apply(phase_space.pupil_right[i], phase_space.pupil_up[i]);
     }
