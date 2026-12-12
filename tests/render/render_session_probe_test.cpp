@@ -2703,12 +2703,12 @@ TEST(RenderSessionProbe, OrbitCacheMatchesIndependentRotatedKerrCameraAndShutter
     EXPECT_EQ(cache->Hits(), 3u);
 }
 
-TEST(RenderSessionProbe, OrbitCacheShutterMatchesOrderedSpatialMeansOnBuildAndReplay) {
+static void CheckOrbitShutterMeans(int spp) {
     using namespace sirius::render;
     auto config = DiskCompositionConfig(.7);
     config.width = 5;
     config.height = 4;
-    config.samples_per_pixel = 3;
+    config.samples_per_pixel = spp;
     config.tile_size = 2;
     config.enable_parallel_rendering = true;
     config.thread_count = 3;
@@ -2779,6 +2779,14 @@ TEST(RenderSessionProbe, OrbitCacheShutterMatchesOrderedSpatialMeansOnBuildAndRe
     EXPECT_EQ(render(config), expected);
     EXPECT_EQ(config.orbit_cache->Builds(), 2u);
     EXPECT_EQ(config.orbit_cache->Hits(), 7u);
+}
+
+TEST(RenderSessionProbe, OrbitCacheShutterMatchesOrderedSpatialMeansOnBuildAndReplay) {
+    // Cover both inline scratch and a high-sample exposure.
+    for (int spp : {3, 16}) {
+        SCOPED_TRACE(spp);
+        ASSERT_NO_FATAL_FAILURE(CheckOrbitShutterMeans(spp));
+    }
 }
 
 TEST(RenderSessionProbe, OrbitCacheFileVerifiesAndReplaysLinearDiskAndSky) {

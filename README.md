@@ -921,7 +921,10 @@ python3 scripts/assemble-sequence.py 'renders/kerr-rings/ring-{frame}.png' \
 ```
 
 For 1920 × 960 use `-w 1920 -h 960 --orbit-cache-mib 282`. The budget
-covers the map alone. Use a fresh output directory for each resolution.
+covers the map alone. With more than eight spatial samples per pixel,
+multi-phase disk replay also uses a temporary array per active tile.
+Its length equals the spatial sample count, regardless of image size
+and shutter duration. Use a fresh output directory for each resolution.
 
 Add a top-level `diskEmission` object to either a track program or a shot
 timeline. This example heats the entire disk and then returns it to steady

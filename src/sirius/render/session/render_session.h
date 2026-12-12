@@ -705,6 +705,7 @@ class RenderSession {
     bool stationary_sky_ = true, stationary_opposite_sky_ = true;
     [[nodiscard]] base::Expected<void> PrepareOrbit();
     struct DiskScratch {
+        core::OrbitingSpot::LocalFrequency frequency;
         float radius = -1;
         core::DiskEmission::RadialPair rings{};
         float temperature = -1, redshift = 0, scale = 0;

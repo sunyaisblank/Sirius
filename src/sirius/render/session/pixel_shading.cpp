@@ -26,6 +26,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace sirius::render {
 
@@ -125,7 +126,8 @@ std::optional<RenderSession::PixelResult> RenderSession::ShadeDiskEvent(
     if (!config_.disk_spots.empty())
         emitted *= core::DiskTemperatureFactor(
             config_.disk_spots, spot_frequencies_, config_.black_hole_spin, pose.time,
-            event.time / mass, event.radius / mass, event.azimuth + pose.azimuth);
+            event.time / mass, event.radius / mass, event.azimuth + pose.azimuth,
+            previous ? &previous->frequency : nullptr);
     if (config_.disk_emission) {
         const double time = pose.time + event.time / mass;
         if (previous) {
@@ -941,9 +943,15 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
         // worker needs to wait on a partial map or read its neighbour's slots.
         const int spp = config_.samples_per_pixel;
         const float inverse = 1.0f / static_cast<float>(spp);
-        // A small tile-local table bounds scratch space at any spatial
-        // sample count. Collisions only cause another exact integration.
-        std::array<DiskScratch, 8> colours{};
+        // One slot per spatial sample keeps all phases of a pixel resident.
+        // Only evolving, multi-phase exposures need overflow storage.
+        std::array<DiskScratch, 8> local{};
+        std::vector<DiskScratch> overflow;
+        DiskScratch* colours = nullptr;
+        if (orbit_key_->evolving && orbit_poses_.size() > orbit_bands_.size()) {
+            if (static_cast<std::size_t>(spp) > local.size()) overflow.resize(spp);
+            colours = overflow.empty() ? local.data() : overflow.data();
+        }
         std::size_t output = 0;
         for (int y = tile.y; y < tile.y + tile.height; ++y) {
             const auto& band = OrbitBandAt(y);
@@ -971,7 +979,7 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
                                                   "render cancelled");
                             PixelResult value;
                             if (!ResolveOrbitSample(orbit_samples_[slot + j], pose, value,
-                                                    &colours[j % colours.size()]))
+                                                    colours ? &colours[j] : nullptr))
                                 return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
                                                   "invalid cached radiance");
                             sum.r += value.r;

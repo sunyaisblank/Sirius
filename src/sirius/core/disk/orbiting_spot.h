@@ -117,6 +117,25 @@ struct DiskEmission {
 // can rotate rigidly or advect with each annulus. Matter always retains
 // the local circular velocity used by the tracer.
 struct OrbitingSpot {
+    // Reuse one annulus across shutter phases and co-located heating sources.
+    // The frequency is independent of the emission clock and source epoch.
+    class LocalFrequency {
+      public:
+        std::optional<double> At(double spin, double radius) {
+            if (omega_ > 0 && radius == radius_ && spin == spin_) return omega_;
+            auto omega = relativity::TryKerrCircularOrbitAngularVelocity(1, spin, radius);
+            if (omega) {
+                spin_ = spin;
+                radius_ = radius;
+                omega_ = *omega;
+            }
+            return omega;
+        }
+
+      private:
+        double spin_ = 0, radius_ = -1, omega_ = 0;
+    };
+
     double radius_m;
     double radial_sigma_m;
     double angular_sigma;
@@ -157,19 +176,25 @@ struct OrbitingSpot {
     // The terminal event belongs to a trace launched at central time zero.
     // Translate it by the absolute shutter time, preserving the signed delay.
     double TemperatureFactor(double centre_frequency, double spin, double observer_time_m,
-                             double event_time_m, double radius, double azimuth) const {
+                             double event_time_m, double radius, double azimuth,
+                             LocalFrequency* cache = nullptr) const {
         const double time = observer_time_m + event_time_m;
         if (!std::isfinite(time)) return std::numeric_limits<double>::quiet_NaN();
         const double strength = Strength(time);
         if (strength == 0 || temperature_ratio == 1) return 1;
         double omega = centre_frequency;
         if (rotation == Rotation::Keplerian) {
-            const auto local = relativity::TryKerrCircularOrbitAngularVelocity(1, spin, radius);
+            const auto local =
+                cache ? cache->At(spin, radius)
+                      : relativity::TryKerrCircularOrbitAngularVelocity(1, spin, radius);
             if (!local) return std::numeric_limits<double>::quiet_NaN();
             omega = *local;
         }
         const double phase = initial_azimuth + omega * (time - epoch_m);
-        const double angle = std::remainder(azimuth - phase, 2 * std::numbers::pi);
+        const double delta = azimuth - phase;
+        const double angle = std::abs(delta) <= std::numbers::pi
+                                 ? delta
+                                 : std::remainder(delta, 2 * std::numbers::pi);
         const double dr = (radius - radius_m) / radial_sigma_m;
         const double da = angle / angular_sigma;
         return 1 + (temperature_ratio - 1) * strength * std::exp(-0.5 * (dr * dr + da * da));
@@ -182,7 +207,7 @@ struct OrbitingSpot {
 inline double DiskTemperatureFactor(std::span<const OrbitingSpot> spots,
                                     std::span<const double> frequencies, double spin,
                                     double observer_time_m, double event_time_m, double radius,
-                                    double azimuth) {
+                                    double azimuth, OrbitingSpot::LocalFrequency* cache = nullptr) {
     if (spots.size() != frequencies.size()) return std::numeric_limits<double>::quiet_NaN();
     const auto fourth = [](double x) {
         const double square = x * x;
@@ -192,7 +217,7 @@ inline double DiskTemperatureFactor(std::span<const OrbitingSpot> spots,
     double flux = 1;
     for (std::size_t i = 0; i < spots.size(); ++i) {
         const double factor = spots[i].TemperatureFactor(frequencies[i], spin, observer_time_m,
-                                                         event_time_m, radius, azimuth);
+                                                         event_time_m, radius, azimuth, cache);
         if (!(factor >= 1) || !std::isfinite(factor))
             return std::numeric_limits<double>::quiet_NaN();
         if (factor == 1) continue;

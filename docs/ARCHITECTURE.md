@@ -519,10 +519,15 @@ a weight below half the smallest positive binary32 subnormal. The same
 Linux builds return zero weights there in round-to-nearest mode.
 The float XYZ sum follows wavelength order on both paths.
 
-Within an orbit tile, eight entries indexed by spatial sample reuse the
-bounding ring curves and radial fraction for identical crossing radii.
-Each pose still evaluates the curves at its own signed emission time,
-including across holds and reversals. These entries cache disk RGB only
+When an orbit map holds evolving disk events and a band has multiple
+poses, each active tile keeps one entry per spatial sample of the current
+pixel. Up to eight entries fit inline. Higher spatial counts use a temporary
+array bounded by the 4096 sample limit, independent of tile dimensions and
+shutter duration. Identical crossing radii reuse the bounding ring curves
+and radial fraction. Keplerian spots reuse the local angular velocity only
+for the same dimensionless radius and spin. The phase and envelope still
+use each pose's signed emission time, including across holds and reversals.
+These entries cache disk RGB only
 when the binary32 emitted temperature, frequency shift and kelvin scale
 match bit for bit. Other colour parameters are fixed for the tile. Every
 shutter sample still participates in the ordered linear sum.

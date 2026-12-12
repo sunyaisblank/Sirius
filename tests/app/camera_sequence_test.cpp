@@ -595,6 +595,24 @@ TEST(CameraSequence, DiskSpotAdvectsAtLocalRateAndSamplesEmissionTimeKeys) {
     EXPECT_EQ(spot.Strength(0), .5);
     EXPECT_EQ(spot.Strength(2), .25);
     EXPECT_EQ(spot.Strength(7), 0);
+    core::OrbitingSpot::LocalFrequency cached;
+    EXPECT_FALSE(cached.At(0, -1));
+    for (double r : {8., 9., 8.}) {
+        for (double spin : {-.5, 0., .9}) {
+            const auto omega = spot.Frequency(spin);
+            ASSERT_TRUE(omega);
+            const auto local = core::relativity::TryKerrCircularOrbitAngularVelocity(1, spin, r);
+            EXPECT_EQ(cached.At(spin, r), local);
+            EXPECT_FALSE(cached.At(spin, 0));
+            EXPECT_EQ(cached.At(spin, r), local);
+            for (double time : {-5., 2., -8., -5.}) {
+                for (double phi : {-32., -std::numbers::pi, 0., std::numbers::pi, 64.}) {
+                    EXPECT_EQ(spot.TemperatureFactor(*omega, spin, time, 0, r, phi, &cached),
+                              spot.TemperatureFactor(*omega, spin, time, 0, r, phi));
+                }
+            }
+        }
+    }
     for (double spin : {-.5, 0., .9}) {
         const auto omega = spot.Frequency(spin);
         ASSERT_TRUE(omega);
