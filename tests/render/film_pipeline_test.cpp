@@ -192,6 +192,36 @@ TEST_F(FilmSimulationTest, Halation_RedBias) {
     EXPECT_GE(buffer[sample_idx + 0], buffer[sample_idx + 2]);  // R >= B.
 }
 
+TEST_F(FilmSimulationTest, FilmHalosRetainDistinctHighlightColoursAndSpatialScales) {
+    config.halation_radius = 5;
+    config.bloom_radius = 5;
+    config.bloom_threshold = .5f;
+    config.bloom_intensity = .5f;
+    config.halation_threshold = .2f;
+    config.halation_strength = .75f;
+    config.halation_color_r = 1;
+    config.halation_color_g = .5f;
+    config.halation_color_b = .25f;
+    pipeline->SetConfig(config);
+    constexpr int size = 65;
+    auto pixels = createTestBuffer(size, size, 0, 0, 0, .75f);
+    const auto at = [](int x, int y) { return 4 * ((32 + y) * size + 32 + x); };
+    pixels[at(0, 0)] = 2;
+    pixels[at(0, 0) + 1] = 1;
+    auto bloom = pixels;
+    pipeline->ApplyBloom(bloom.data(), size, size);
+    pipeline->ApplyHalation(pixels.data(), size, size);
+    EXPECT_NEAR(bloom[at(5, 0)], bloom[at(3, 4)], 1e-9);
+    EXPECT_NEAR(pixels[at(5, 0)], pixels[at(3, 4)], 1e-9);
+    EXPECT_NEAR(bloom[at(10, 0)] / bloom[at(5, 0)], std::exp(-75. / 60.), 1e-6);
+    EXPECT_NEAR(pixels[at(10, 0)] / pixels[at(5, 0)], std::exp(-75. / 20.), 1e-6);
+    EXPECT_EQ(bloom[at(5, 0) + 2], 0);
+    EXPECT_EQ(bloom[at(5, 0) + 1], .5f * bloom[at(5, 0)]);
+    EXPECT_EQ(pixels[at(5, 0) + 2], .25f * pixels[at(5, 0)]);
+    EXPECT_EQ(pixels[at(5, 0) + 3], .75f);
+    EXPECT_EQ(bloom[at(5, 0) + 3], .75f);
+}
+
 TEST_F(FilmSimulationTest, Vignette_DarkensCorners) {
     int width = 64, height = 64;
     auto buffer = createTestBuffer(width, height, 1.0f, 1.0f, 1.0f);

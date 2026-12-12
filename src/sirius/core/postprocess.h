@@ -5,6 +5,7 @@
 // approximate Narkowicz fit described below, not an ACES Output Transform.
 
 #include "sirius/base/contracts.h"
+#include "sirius/core/gaussian_halo.h"
 
 #include <algorithm>
 #include <array>
@@ -197,7 +198,7 @@ inline void Apply(float& r, float& g, float& b, TonemapType type, float exposure
 
 }  // namespace tonemap
 
-// Separable box-blur bloom over an RGBA float buffer.
+// Gaussian bloom over an RGBA float buffer.
 class BloomFilter {
   public:
     // Add a bloom halo to an RGBA float buffer (4 floats per pixel) in place.
@@ -211,74 +212,15 @@ class BloomFilter {
             return;
         }
 
-        // Extract bright pixels
-        std::vector<float> bright(buffer.size(), 0.0f);
-        for (int y = 0; y < height; ++y) {
-            for (int x = 0; x < width; ++x) {
-                int idx = (y * width + x) * 4;
-                float luminance =
-                    0.2126f * buffer[idx] + 0.7152f * buffer[idx + 1] + 0.0722f * buffer[idx + 2];
-
-                if (luminance > config.bloom_threshold) {
-                    float factor = (luminance - config.bloom_threshold) / luminance;
-                    bright[idx] = buffer[idx] * factor;
-                    bright[idx + 1] = buffer[idx + 1] * factor;
-                    bright[idx + 2] = buffer[idx + 2] * factor;
-                }
-            }
-        }
-
-        // Simple box blur for bloom (separable)
-        std::vector<float> blurred(buffer.size(), 0.0f);
-        int radius = config.bloom_radius;
-
-        // Horizontal pass
-        for (int y = 0; y < height; ++y) {
-            for (int x = 0; x < width; ++x) {
-                float sum_r = 0, sum_g = 0, sum_b = 0;
-                int count = 0;
-                for (int dx = -radius; dx <= radius; ++dx) {
-                    int nx = std::clamp(x + dx, 0, width - 1);
-                    int idx = (y * width + nx) * 4;
-                    sum_r += bright[idx];
-                    sum_g += bright[idx + 1];
-                    sum_b += bright[idx + 2];
-                    count++;
-                }
-                int idx = (y * width + x) * 4;
-                blurred[idx] = sum_r / count;
-                blurred[idx + 1] = sum_g / count;
-                blurred[idx + 2] = sum_b / count;
-            }
-        }
-
-        // Vertical pass
-        bright = blurred;
-        for (int y = 0; y < height; ++y) {
-            for (int x = 0; x < width; ++x) {
-                float sum_r = 0, sum_g = 0, sum_b = 0;
-                int count = 0;
-                for (int dy = -radius; dy <= radius; ++dy) {
-                    int ny = std::clamp(y + dy, 0, height - 1);
-                    int idx = (ny * width + x) * 4;
-                    sum_r += bright[idx];
-                    sum_g += bright[idx + 1];
-                    sum_b += bright[idx + 2];
-                    count++;
-                }
-                int idx = (y * width + x) * 4;
-                blurred[idx] = sum_r / count;
-                blurred[idx + 1] = sum_g / count;
-                blurred[idx + 2] = sum_b / count;
-            }
-        }
-
-        // Add bloom to original
-        for (std::size_t i = 0; i < buffer.size(); i += 4) {
-            buffer[i] += blurred[i] * config.bloom_intensity;
-            buffer[i + 1] += blurred[i + 1] * config.bloom_intensity;
-            buffer[i + 2] += blurred[i + 2] * config.bloom_intensity;
-        }
+        // Preserve the per-axis variance of the former radius-r box.
+        const double r = config.bloom_radius;
+        AddGaussianHalo(buffer.data(), width, height, r * (r + 1) / 3, config.bloom_intensity,
+                        [&](const float* p) -> std::array<float, 3> {
+                            const float luminance = .2126f * p[0] + .7152f * p[1] + .0722f * p[2];
+                            if (luminance <= config.bloom_threshold) return {};
+                            const float factor = (luminance - config.bloom_threshold) / luminance;
+                            return {p[0] * factor, p[1] * factor, p[2] * factor};
+                        });
     }
 };
 

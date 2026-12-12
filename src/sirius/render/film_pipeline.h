@@ -13,12 +13,13 @@
 // stock, development, scanner, projector, or film-gate model.
 
 #include "sirius/base/contracts.h"
+#include "sirius/core/gaussian_halo.h"
 #include "sirius/render/film_config.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
-#include <vector>
 
 namespace sirius::render {
 
@@ -98,37 +99,16 @@ class FilmPipeline {
     // Halation: light scatter from the film base, red-biased highlight bloom.
     void ApplyHalation(float* pixels, int width, int height) {
         RequireFrame(pixels, width, height);
-        std::vector<float> highlight(width * height * 3, 0.0f);
-
-        for (int y = 0; y < height; ++y) {
-            for (int x = 0; x < width; ++x) {
-                int idx = (y * width + x) * 4;
-                float L =
-                    0.299f * pixels[idx] + 0.587f * pixels[idx + 1] + 0.114f * pixels[idx + 2];
-
-                if (L > config_.halation_threshold) {
-                    float excess = L - config_.halation_threshold;
-                    int hidx = (y * width + x) * 3;
-                    highlight[hidx + 0] = excess * config_.halation_color_r;
-                    highlight[hidx + 1] = excess * config_.halation_color_g;
-                    highlight[hidx + 2] = excess * config_.halation_color_b;
-                }
-            }
-        }
-
-        int radius = static_cast<int>(config_.halation_radius);
-        std::vector<float> blurred(width * height * 3, 0.0f);
-        BoxBlur(highlight.data(), blurred.data(), width, height, 3, radius);
-
-        for (int y = 0; y < height; ++y) {
-            for (int x = 0; x < width; ++x) {
-                int idx = (y * width + x) * 4;
-                int hidx = (y * width + x) * 3;
-                pixels[idx + 0] += blurred[hidx + 0] * config_.halation_strength;
-                pixels[idx + 1] += blurred[hidx + 1] * config_.halation_strength;
-                pixels[idx + 2] += blurred[hidx + 2] * config_.halation_strength;
-            }
-        }
+        const double r = config_.halation_radius;
+        core::AddGaussianHalo(
+            pixels, width, height, r * (r + 1) / 3, config_.halation_strength,
+            [&](const float* p) -> std::array<float, 3> {
+                const float luminance = .299f * p[0] + .587f * p[1] + .114f * p[2];
+                if (luminance <= config_.halation_threshold) return {};
+                const float excess = luminance - config_.halation_threshold;
+                return {excess * config_.halation_color_r, excess * config_.halation_color_g,
+                        excess * config_.halation_color_b};
+            });
     }
 
     // Colour grade: exposure, saturation, filmic S-curve, contrast.
@@ -194,46 +174,18 @@ class FilmPipeline {
         }
     }
 
-    // Bloom: soft glow extracted from bright areas, multi-pass blurred.
+    // Bloom: soft glow extracted from bright areas, Gaussian blurred.
     void ApplyBloom(float* pixels, int width, int height) {
         RequireFrame(pixels, width, height);
-        std::vector<float> bright(width * height * 3, 0.0f);
-
-        for (int y = 0; y < height; ++y) {
-            for (int x = 0; x < width; ++x) {
-                int idx = (y * width + x) * 4;
-                int bidx = (y * width + x) * 3;
-
-                float L = std::max({pixels[idx], pixels[idx + 1], pixels[idx + 2]});
-                if (L > config_.bloom_threshold) {
-                    float excess = L - config_.bloom_threshold;
-                    bright[bidx + 0] = pixels[idx + 0] * excess;
-                    bright[bidx + 1] = pixels[idx + 1] * excess;
-                    bright[bidx + 2] = pixels[idx + 2] * excess;
-                }
-            }
-        }
-
-        std::vector<float> blurred(width * height * 3);
-        std::copy(bright.begin(), bright.end(), blurred.begin());
-
-        int radius = static_cast<int>(config_.bloom_radius);
-        for (int i = 0; i < 3; ++i) {
-            std::vector<float> temp(width * height * 3);
-            BoxBlur(blurred.data(), temp.data(), width, height, 3, radius);
-            std::copy(temp.begin(), temp.end(), blurred.begin());
-        }
-
-        for (int y = 0; y < height; ++y) {
-            for (int x = 0; x < width; ++x) {
-                int idx = (y * width + x) * 4;
-                int bidx = (y * width + x) * 3;
-
-                pixels[idx + 0] += blurred[bidx + 0] * config_.bloom_intensity;
-                pixels[idx + 1] += blurred[bidx + 1] * config_.bloom_intensity;
-                pixels[idx + 2] += blurred[bidx + 2] * config_.bloom_intensity;
-            }
-        }
+        // Match the combined variance of three former box passes.
+        const double r = config_.bloom_radius;
+        core::AddGaussianHalo(pixels, width, height, r * (r + 1), config_.bloom_intensity,
+                              [&](const float* p) -> std::array<float, 3> {
+                                  const float excess =
+                                      std::max({p[0], p[1], p[2]}) - config_.bloom_threshold;
+                                  if (excess <= 0) return {};
+                                  return {p[0] * excess, p[1] * excess, p[2] * excess};
+                              });
     }
 
     const FilmConfig& Config() const { return config_; }
@@ -296,41 +248,6 @@ class FilmPipeline {
     float Smoothstep(float edge0, float edge1, float x) const {
         float t = std::clamp((x - edge0) / (edge1 - edge0), 0.0f, 1.0f);
         return t * t * (3.0f - 2.0f * t);
-    }
-
-    // Separable box blur (horizontal then vertical pass).
-    void BoxBlur(const float* src, float* dst, int width, int height, int channels, int radius) {
-        std::vector<float> temp(width * height * channels);
-
-        for (int y = 0; y < height; ++y) {
-            for (int x = 0; x < width; ++x) {
-                for (int c = 0; c < channels; ++c) {
-                    float sum = 0.0f;
-                    int count = 0;
-                    for (int dx = -radius; dx <= radius; ++dx) {
-                        int sx = std::clamp(x + dx, 0, width - 1);
-                        sum += src[(y * width + sx) * channels + c];
-                        count++;
-                    }
-                    temp[(y * width + x) * channels + c] = sum / count;
-                }
-            }
-        }
-
-        for (int y = 0; y < height; ++y) {
-            for (int x = 0; x < width; ++x) {
-                for (int c = 0; c < channels; ++c) {
-                    float sum = 0.0f;
-                    int count = 0;
-                    for (int dy = -radius; dy <= radius; ++dy) {
-                        int sy = std::clamp(y + dy, 0, height - 1);
-                        sum += temp[(sy * width + x) * channels + c];
-                        count++;
-                    }
-                    dst[(y * width + x) * channels + c] = sum / count;
-                }
-            }
-        }
     }
 
     FilmConfig config_;

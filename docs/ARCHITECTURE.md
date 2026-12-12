@@ -470,6 +470,23 @@ metrics use the legacy trace shader with separately governed residency tiles
 and submission bands. The external Vulkan session constructs no duplicate CPU
 scene before selecting its route.
 
+After the temporal resolve, the display path applies HDR bloom before
+tone mapping. The optional film finish has its own halation and bloom
+stages. All three extract different highlight signals and use the same
+separable Gaussian in `core/gaussian_halo.h`. With radius r in pixels,
+HDR bloom and halation use per-axis variance r(r + 1)/3. Film bloom
+uses r(r + 1), preserving the target spread of three successive passes.
+The sampled kernel is normalized after truncation at five standard
+deviations rounded up to whole pixels. Reflection at pixel edges preserves
+constant fields and total highlight energy up to floating-point rounding.
+The filter leaves alpha alone. EXR output bypasses the display pipeline.
+
+For horizontal reach k, the filter keeps min(height, 2k + 1) RGB rows
+plus two scratch rows, horizontal padding and kernel weights. With the
+session radius of 12, k is 37 and the 3840-wide filter uses about 3.4 MiB
+of scratch space. Each input row is extracted once before the original
+pixels are updated in place.
+
 Screen axes use the same least-aligned celestial tangent basis on host and
 device. Thin and volumetric disk contributions accumulate along accepted
 observer-to-scene segments before terminal horizon classification; captured

@@ -220,6 +220,85 @@ TEST_F(BloomFilterTests, BrightPixelsCauseBloom) {
     EXPECT_GT(buffer[neighbour], 0.0f) << "Bloom should spread to neighbours";
 }
 
+TEST_F(BloomFilterTests, PointResponseIsRadialAndPreservesEnergyAtEdges) {
+    PostProcessConfig config;
+    config.enable_bloom = true;
+    config.bloom_threshold = 0;
+    config.bloom_intensity = 1;
+    config.bloom_radius = 12;
+    constexpr int side = 101;
+    for (const int centre : {0, side / 2, side - 1}) {
+        std::vector<float> pixels(side * side * 4, 0);
+        pixels[4 * (centre * side + centre)] = 1;
+        BloomFilter::Apply(pixels, side, side, config);
+        double energy = 0;
+        for (int i = 0; i < side * side; ++i) {
+            energy += pixels[4 * i];
+            ASSERT_EQ(pixels[4 * i + 1], 0);
+            ASSERT_EQ(pixels[4 * i + 2], 0);
+            ASSERT_EQ(pixels[4 * i + 3], 0);
+        }
+        EXPECT_NEAR(energy, 2., 1e-6);
+        if (centre == side / 2) {
+            const auto at = [&](int x, int y) {
+                return pixels[4 * ((centre + y) * side + centre + x)];
+            };
+            EXPECT_GT(at(5, 0), at(10, 0));
+            EXPECT_NEAR(at(5, 0), at(3, 4), 1e-9);
+            EXPECT_NEAR(at(10, 0), at(-6, -8), 1e-9);
+            EXPECT_NEAR(at(10, 0) / at(5, 0), std::exp(-75. / 104.), 1e-6);
+            EXPECT_GT(at(13, 0), 0);
+        }
+    }
+}
+
+TEST_F(BloomFilterTests, RollingRowsMatchDirectTwoDimensionalConvolution) {
+    PostProcessConfig config;
+    config.enable_bloom = true;
+    config.bloom_threshold = .25f;
+    config.bloom_radius = 2;
+    config.bloom_intensity = .5f;
+    // Variance 2, support ceil(5 sqrt(2)). Use repeated edge reflection
+    // and a direct 2D sum independent of the rolling separable implementation.
+    for (int width : {1, 5, 19}) {
+        const int height = width == 5 ? 1 : 41;
+        std::vector<float> pixels(4 * width * height);
+        for (int i = 0; i < width * height; ++i) {
+            const float level = ((i * 37) % 61) / 16.f;
+            for (int c = 0; c < 3; ++c) pixels[4 * i + c] = level;
+            pixels[4 * i + 3] = i / 1024.f;
+        }
+        const auto original = pixels;
+        BloomFilter::Apply(pixels, width, height, config);
+        const auto mirror = [](int x, int n) {
+            while (x < 0 || x >= n) x = x < 0 ? -x - 1 : 2 * n - 1 - x;
+            return x;
+        };
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x) {
+                double sum = 0, norm = 0;
+                for (int j = -8; j <= 8; ++j)
+                    for (int i = -8; i <= 8; ++i) {
+                        const double weight = std::exp(-(i * i + j * j) / 4.);
+                        const int index = mirror(y + j, height) * width + mirror(x + i, width);
+                        sum += weight * std::max(0., original[4 * index] - .25);
+                        norm += weight;
+                    }
+                const int p = 4 * (y * width + x);
+                for (int c = 0; c < 3; ++c)
+                    ASSERT_NEAR(pixels[p + c], original[p + c] + .5 * sum / norm, 1e-6);
+                ASSERT_EQ(pixels[p + 3], original[p + 3]);
+            }
+    }
+    for (int radius : {0, 256}) {
+        config.bloom_radius = radius;
+        std::vector<float> pixel{2, 2, 2, .75f};
+        BloomFilter::Apply(pixel, 1, 1, config);
+        EXPECT_NEAR(pixel[0], 2.875, 1e-5);
+        EXPECT_EQ(pixel[3], .75f);
+    }
+}
+
 // =============================================================================
 // ColourGrading Tests
 // =============================================================================

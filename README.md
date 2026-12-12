@@ -538,7 +538,7 @@ evolution. To render it with the hot spot map, run
 
 ```bash
 sirius render --cpu -m Kerr -a 0.9 -w 128 -h 128 -s 1 --tile-size 16 \
-  --sequence scripts/scenes/kerr-pulses.json --bloom 0.015 --orbit-cache-mib 1 \
+  --sequence scripts/scenes/kerr-pulses.json --orbit-cache-mib 1 \
   --orbit-map-in renders/parts/hot.map -o 'renders/parts/pulse-{frame}.png'
 python3 scripts/assemble-sequence.py 'renders/parts/pulse-{frame}.png' \
   --frames 0 96 --fps 24 -o renders/parts/pulse.png
@@ -557,6 +557,16 @@ within the shutter, Sirius renders poses separately. The extra accumulator
 then uses 24 bytes per pixel (about 190 MiB at 3840 × 2160). EXR records
 the shutter and sampled poses in `siriusSequenceFrame`. Use TrueColor for
 this mode. The physical disk clock is independent of playback fps.
+
+#### Highlight glow
+
+The viewer and display outputs use Gaussian bloom. The filter reflects
+light at image edges and preserves alpha. Use `--bloom` to adjust strength,
+`--bloom-threshold` to select highlights or `--no-bloom` to turn off HDR
+bloom. The optional film finish controls its own halation and bloom.
+These effects change display pixels. Linear EXRs retain the original
+radiance, so pre-existing transfer maps remain reusable. Display images
+rendered with the earlier box filter will differ.
 
 ## Testing
 

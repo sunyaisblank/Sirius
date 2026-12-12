@@ -99,6 +99,8 @@ set_tests_properties(
     BloomFilterTests.DisabledBloomLeavesBufferUnchanged
     BloomFilterTests.ZeroIntensityBloomLeavesUnchanged
     BloomFilterTests.BrightPixelsCauseBloom
+    BloomFilterTests.PointResponseIsRadialAndPreservesEnergyAtEdges
+    BloomFilterTests.RollingRowsMatchDirectTwoDimensionalConvolution
     PROPERTIES LABELS "Mandatory;Correctness"
 )
 
@@ -1439,6 +1441,7 @@ set_tests_properties(
     FilmSimulationTest.DisabledVignetteAndBloomRequireNeutralControls
     FilmSimulationTest.Exposure_Negative_Darkens
     FilmSimulationTest.Exposure_Positive_Brightens
+    FilmSimulationTest.FilmHalosRetainDistinctHighlightColoursAndSpatialScales
     FilmSimulationTest.FullPipeline_DoesNotCrash
     FilmSimulationTest.Grain_AddsNoise
     FilmSimulationTest.Grain_DifferentFrames_DifferentNoise
