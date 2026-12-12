@@ -1450,6 +1450,9 @@ set_tests_properties(
     CpuTraceBoundary.PastRadialHorizonIsAnAcceptedFiniteOutgoingEvent
     CpuTraceBoundary.RejectedOutwardRayNearHorizonDoesNotInventCapture
     CpuTraceBoundary.UnrepresentedPastHorizonLaunchDeclinesBeforeIntegration
+    EllisFiniteSky.CriticalAndInvalidLaunchesReturnToTheCartesianTracer
+    EllisFiniteSky.MatchesCartesianTraceOfBoostedDisplacedCameraOnBothSheets
+    EllisFiniteSky.MatchesIndependentProperDistanceQuadratureAcrossTheCriticalCurve
     FilmSimulationTest.DefaultAndPresetConfigsUseOnlyRepresentedControls
     FilmSimulationTest.DisabledGrainRequiresNeutralControls
     FilmSimulationTest.DisabledHalationRequiresNeutralControls

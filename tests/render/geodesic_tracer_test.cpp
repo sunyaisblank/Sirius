@@ -7,6 +7,7 @@
 #include "sirius/backend/cpu/geodesic_tracer.h"
 
 #include "sirius/core/camera.h"
+#include "sirius/core/ellis_sky.h"
 #include "sirius/core/metrics/kerr_schild_family.h"
 #include "sirius/core/metrics/morris_thorne_family.h"
 #include "sirius/render/trace_domain.h"
@@ -17,6 +18,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <format>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -860,6 +862,122 @@ class MorrisThorneTracerTest : public ::testing::Test {
     std::unique_ptr<GeodesicTracer> m_Tracer;
     std::unique_ptr<PinholeCamera> m_Camera;
 };
+
+TEST(EllisFiniteSky, MatchesIndependentProperDistanceQuadratureAcrossTheCriticalCurve) {
+    // Integrate directly in proper distance L. L=q cosh(t) on a returning
+    // leg and L=q sinh(t) through the throat remove the turning singularity.
+    // These tests never call an elliptic integral for the reference.
+    for (double b : {0.1, 1., 1000.}) {
+        for (double ratio : {0., .25, .99999, 1.00001, 1.7, 4.9}) {
+            for (int sign : {-1, 1}) {
+                const double h = b * ratio, rho = 5 * b, far = 7 * b;
+                const double r = rho + b * b / (4 * rho), end = far + b * b / (4 * far);
+                const double sine = h / r, speed = rho / r;
+                Vec4 position{}, tangent{};
+                position(1) = rho;
+                tangent(0) = -1;
+                tangent(1) = sign * speed * std::sqrt(1 - sine * sine);
+                tangent(2) = speed * sine;
+                const auto sky = relativity::EllisFiniteSky(position, tangent, b, far);
+                ASSERT_TRUE(sky) << b << " " << ratio;
+                EXPECT_EQ(sky->opposite, sign < 0 && ratio < 1);
+                const double q = std::sqrt(std::abs((h - b) * (h + b)));
+                const auto leg = [&](double x) {
+                    const double l = x - b * b / (4 * x);
+                    const double t = ratio > 1 ? std::acosh(l / q) : std::asinh(l / q);
+                    constexpr int intervals = 4096;
+                    double sum = 0;
+                    for (int i = 0; i <= intervals; ++i) {
+                        const double u = t * i / intervals;
+                        const double distance = q * (ratio > 1 ? std::cosh(u) : std::sinh(u));
+                        const int weight = i == 0 || i == intervals ? 1 : i % 2 ? 4 : 2;
+                        sum += weight * h / std::hypot(b, distance);
+                    }
+                    return t * sum / (3 * intervals);
+                };
+                const double angle = leg(far) - sign * leg(rho) + std::asin(h / end);
+                EXPECT_NEAR(sky->direction(1), std::cos(angle), 2e-9) << ratio;
+                EXPECT_NEAR(sky->direction(2), std::sin(angle), 2e-9) << ratio;
+                EXPECT_DOUBLE_EQ(sky->direction(3), 0);
+            }
+        }
+    }
+}
+
+TEST(EllisFiniteSky, CriticalAndInvalidLaunchesReturnToTheCartesianTracer) {
+    Vec4 x{}, v{};
+    x(1) = 5;
+    const double r = 5.05;
+    v(0) = -1;
+    for (double h : {1 - 1e-10, 1., 1 + 1e-10}) {
+        v(1) = -5 / r * std::sqrt(1 - h * h / (r * r));
+        v(2) = 5 * h / (r * r);
+        EXPECT_FALSE(relativity::EllisFiniteSky(x, v, 1, 200));
+        v(1) = -v(1);
+        EXPECT_TRUE(relativity::EllisFiniteSky(x, v, 1, 200));
+    }
+    v(1) = 0;
+    v(2) = 5 / r;
+    EXPECT_TRUE(relativity::EllisFiniteSky(x, v, 1, 200));
+    EXPECT_FALSE(relativity::EllisFiniteSky(x, v, 1, 5));
+    v(0) = -2;
+    EXPECT_FALSE(relativity::EllisFiniteSky(x, v, 1, 200));
+    v(0) = std::numeric_limits<double>::quiet_NaN();
+    EXPECT_FALSE(relativity::EllisFiniteSky(x, v, 1, 200));
+}
+
+TEST(EllisFiniteSky, MatchesCartesianTraceOfBoostedDisplacedCameraOnBothSheets) {
+    MorrisThorneCartesian metric(MorrisThorneParams::Ellis(1));
+    TracerConfig config;
+    config.enable_disk = false;
+    config.wormhole_topology = WormholeTopology::TwoSheet;
+    config.escape_radius = 200;
+    config.max_steps = 20000;
+    config.integrator.abs_tolerance = config.integrator.rel_tolerance = 1e-11f;
+    config.integrator.initial_step = 0.1f;
+    config.integrator.max_step = 2;
+    GeodesicTracer tracer(&metric, config);
+    CameraConfig observer;
+    observer.r = 5;
+    observer.theta = 1.23;
+    observer.phi = -.78;
+    observer.width = observer.height = 32;
+    observer.fov = 48;
+    observer.beta_x = .15;
+    observer.beta_y = -.06;
+    observer.beta_z = .03;
+    ThinLensCamera camera(observer);
+    int opposite = 0, same = 0;
+    double maximum = 0;
+    for (int y : {2, 12, 16, 19, 28})
+        for (int x : {3, 11, 15, 20, 29}) {
+            const auto projection =
+                camera.ProjectFilmForObserver(x + .25, y + .75, .74f, .29f, FilmRoll(32));
+            ASSERT_TRUE(projection);
+            const auto& ray = projection->ray;
+            const auto launch = LaunchCameraRay(metric, 0, ray);
+            ASSERT_TRUE(launch);
+            const auto sky = relativity::EllisFiniteSky(launch->position, launch->tangent, 1,
+                                                        config.escape_radius);
+            ASSERT_TRUE(sky);
+            const auto integrated = tracer.Trace(ray);
+            ASSERT_EQ(integrated.outcome, TraceResult::Outcome::Escaped);
+            ASSERT_FALSE(integrated.numerical_failure);
+            EXPECT_EQ(sky->opposite,
+                      integrated.asymptotic_sheet == TraceResult::AsymptoticSheet::Opposite);
+            if (sky->opposite)
+                ++opposite;
+            else
+                ++same;
+            for (int axis = 1; axis <= 3; ++axis)
+                maximum = std::max(
+                    maximum, std::abs(sky->direction(axis) - integrated.final_direction(axis)));
+        }
+    EXPECT_GT(opposite, 0);
+    EXPECT_GT(same, 0);
+    RecordProperty("max_cartesian_direction_error", std::format("{:.17g}", maximum));
+    EXPECT_LT(maximum, 1e-6);
+}
 
 TEST_F(MorrisThorneTracerTest, CentralRayTerminatesAtExplicitThroatBoundary) {
     CameraRay ray = m_Camera->GenerateRay(32, 32, 0.5f, 0.5f);

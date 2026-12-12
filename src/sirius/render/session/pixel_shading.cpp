@@ -2,7 +2,9 @@
 // This file owns source/disk sampling; session lifecycle and publication stay
 // in render_session.cpp.
 
+#include "sirius/core/camera_launch.h"
 #include "sirius/core/constants.h"
+#include "sirius/core/ellis_sky.h"
 #include "sirius/core/metrics/kerr_schild_family.h"
 #include "sirius/core/spectral/blackbody.h"
 #include "sirius/render/pixel_sampling.h"
@@ -611,19 +613,49 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                             return;
                         }
                         trace_result = std::move(*traced->front());
-                    } else if (flat_texture_frame_) {
-                        // Each film and pupil sample keeps its own lens direction.
-                        // The Cartesian tangent remains constant through escape.
-                        const auto& n = camera_ray.direction;
-                        const auto tangent = core::relativity::PastDirectedCameraRay(
-                            *flat_texture_frame_, {n(1), n(2), n(3)});
+                    } else if (fixed_launch_frame_ || ellis_sky_) {
+                        core::Vec4 position = fixed_launch_position_;
+                        std::optional<core::Vec4> tangent;
+                        if (fixed_launch_frame_) {
+                            const auto& n = camera_ray.direction;
+                            tangent = core::relativity::PastDirectedCameraRay(*fixed_launch_frame_,
+                                                                              {n(1), n(2), n(3)});
+                        } else {
+                            // A finite aperture displaces the observer. Retain the
+                            // same metric-aware launch as the Cartesian tracer.
+                            const auto launch = core::LaunchCameraRay(*metric_, 0.0, camera_ray);
+                            if (launch) {
+                                position = launch->position;
+                                tangent = launch->tangent;
+                            }
+                        }
                         if (!tangent || !((*tangent)(0) < 0)) {
-                            fail_sample("invalid flat-space camera tangent");
+                            fail_sample("invalid camera launch");
                             return;
                         }
-                        trace_result.outcome = TraceResult::Outcome::Escaped;
-                        for (int axis = 1; axis <= 3; ++axis)
-                            trace_result.final_direction(axis) = (*tangent)(axis) / -(*tangent)(0);
+                        if (ellis_sky_) {
+                            const auto sky = core::relativity::EllisFiniteSky(
+                                position, *tangent, config_.throat_radius,
+                                tracer->GetConfig().escape_radius);
+                            if (!sky) {
+                                trace_result = tracer->Trace(camera_ray);
+                            } else if (sky->opposite && config_.wormhole_topology ==
+                                                            WormholeTopology::OneSheetCapture) {
+                                trace_result.outcome = TraceResult::Outcome::Throat;
+                            } else {
+                                trace_result.outcome = TraceResult::Outcome::Escaped;
+                                trace_result.final_direction = sky->direction;
+                                if (sky->opposite)
+                                    trace_result.asymptotic_sheet =
+                                        TraceResult::AsymptoticSheet::Opposite;
+                            }
+                        } else {
+                            // The flat Cartesian tangent remains constant through escape.
+                            trace_result.outcome = TraceResult::Outcome::Escaped;
+                            for (int axis = 1; axis <= 3; ++axis)
+                                trace_result.final_direction(axis) =
+                                    (*tangent)(axis) / -(*tangent)(0);
+                        }
                     } else if (certify_dark_capture) {
                         auto traced = tracer->TraceImageRay(camera_ray);
                         if (!traced) return;

@@ -96,7 +96,7 @@ violation required by Einstein's equation rather than merely reproducing its
 coordinate shape. Nonzero constant lapse, non-Ellis shape, and irrelevant
 shape-callback requests are outside the live parameter surface and decline.
 The declared
-`OneSheetCapture` topology finds the observer-nearest root of the accepted
+In the Cartesian tracer, the `OneSheetCapture` topology finds the observer-nearest root of the accepted
 cubic-Hermite segment against the throat, including enter/exit and tangent
 contacts whose endpoints remain outside, clips every downstream consumer to
 that event, and publishes the distinct dark `Throat` outcome rather than an
@@ -108,6 +108,12 @@ Jacobian $I-2nn^T$, and the same catalogue is used on both ends as an explicit
 symmetric boundary condition. Distinct second-universe content remains
 unrepresented. The singular spherical areal chart and $\rho=0$ are never
 repaired by coordinate clamps.
+
+For disk-free CPU true-colour rendering without beams the separated Ellis
+integral may supply the terminal sky direction and sheet directly at the
+same finite boundary. A throat crossing remains dark in one-sheet mode.
+Full trajectories, event records and transported variations retain the
+Cartesian contract.
 
 The represented Alcubierre capability is
 $ds^2=-dt^2+[dx-v_s f(r_s)dt]^2+dy^2+dz^2$, with the bubble centre following

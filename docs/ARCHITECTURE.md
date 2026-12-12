@@ -317,8 +317,20 @@ Both sky directions rotate with the camera. At the opposite end the tracer
 has already applied the inversion's radial reflection, v − 2(n·v)n.
 Rotating n and v together rotates the reflected vector by the same amount.
 CPU replay therefore rotates the final unit direction once and samples
-the corresponding sky texture. A one-sheet throat hit stays dark. Both cached and uncached
-CPU Ellis renders use absolute and relative RK45 tolerances of 1e−11.
+the corresponding sky texture. A one-sheet throat hit stays dark.
+
+Disk-free CPU true-colour rays without beams need only a sheet and sky
+direction. For these rays, `EllisFiniteSky` uses the launch event and tangent
+to integrate the azimuth in the ray plane. With impact parameter h and
+inverse areal radius u the integrand is h / √((1 − b₀²u²)(1 − h²u²)).
+Carlson’s symmetric first integral gives the primitive at both finite
+endpoints. Inward rays join two legs at areal radius max(h, b₀). The final
+direction includes the outward angle asin(h / R_exit) in the exit chart.
+Thin-lens samples use the displaced pupil event and its local frame.
+
+Inward rays within 10⁻⁷ times the launch areal radius of critical impact,
+or launches outside the solver domain, fall back to Cartesian tracing.
+The Cartesian CPU Ellis path uses absolute and relative RK45 tolerances of 1e−11.
 The Cartesian error controller can choose different intervals at different
 orientations. Near the critical impact parameter, angular deflection
 amplifies those differences into visible texture shifts at looser tolerances.
@@ -435,7 +447,7 @@ scale. In axial maps positive values carry three binary64 direction
 components and shear. A distinct `spherical-v1` header tag selects the
 spherical record format. Its positive scale is h and its payload holds
 two octahedral direction pairs for n and v, each coordinate a binary64
-value in [−1, 1]. The separate `ellis-v1` tag binds the throat radius
+value in [−1, 1]. The separate `ellis-v2` tag binds the throat radius
 and topology. A scale of one or two identifies the observer or opposite
 sheet and precedes three binary64 unit direction components. The opposite
 sheet is valid only for traversing maps. Zero carries three binary32 radiance channels. Minus one carries

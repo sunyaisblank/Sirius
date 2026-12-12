@@ -494,8 +494,11 @@ The [five-second wormhole orbit](scripts/scenes/ellis-orbit.json) sweeps
 across the Ellis throat. In `TwoSheet` mode the central rays emerge into
 the opposite sky. Use `OneSheetCapture` for a dark throat. Both modes
 reuse inclination and azimuth changes on CPU. Changing the throat radius
-or topology requires a new map. Vulkan renders the wormhole directly
-without this cache.
+or topology requires a new map. Disk-free true-colour CPU renders without
+beams solve the sky direction directly at the finite escape boundary,
+with Cartesian tracing near critical impact. Rebuild older `ellis-v1`
+maps before replay. The new solver uses `ellis-v2`. Vulkan renders the
+wormhole directly without this cache.
 
 ```bash
 mkdir -p renders/ellis-orbit

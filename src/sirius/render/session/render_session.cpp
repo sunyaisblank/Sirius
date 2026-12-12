@@ -660,7 +660,7 @@ std::string OrbitCache::MapHeader(const Key& key) {
         out << "Sirius-CPU-orbit-v1 ";
     }
     if (key.metric == core::MetricId::MorrisThorne)
-        out << "ellis-v1 " << std::hexfloat << key.throat_radius << ' '
+        out << "ellis-v2 " << std::hexfloat << key.throat_radius << ' '
             << (key.topology == WormholeTopology::TwoSheet ? "two " : "one ");
     else if (key.spherical)
         out << "spherical-v1 ";
@@ -1065,22 +1065,26 @@ base::Expected<void> RenderSession::Initialise() {
         std::clog << ", theta=" << (camera_config.theta * 180.0 / math::kPi) << " deg" << std::endl;
     }
 
-    if (UsesFlatTextureEscape(config_)) {
-        // Cartesian Minkowski has a constant metric. The fixed orientation
-        // seeds and boost therefore give the same tetrad at every pupil
-        // position. Obtain it once from the selected physical launch path.
+    ellis_sky_ = config_.metric_id == MetricId::MorrisThorne &&
+                 config_.backend == RenderBackend::Cpu && !config_.enable_disk &&
+                 !config_.ray_bundles && config_.color_mode == core::color_modes::Mode::TrueColor;
+    if (UsesFlatTextureEscape(config_) ||
+        (ellis_sky_ && config_.lens_type != core::LensType::ThinLens)) {
+        // In flat space even displaced pupil events share one tetrad.
+        // In Ellis only projections with a fixed launch event can share it.
         const auto centre =
             camera_->ProjectFilmForObserver(0.5 * config_.width, 0.5 * config_.height);
         if (!metric_ || !centre || !centre->ray.active)
-            return base::Fail(base::ErrorDomain::kPhysics, "prepare flat texture",
-                              "invalid flat-space camera projection");
+            return base::Fail(base::ErrorDomain::kPhysics, "prepare shared camera frame",
+                              "invalid central camera projection");
         const auto launch = external_step_executor_
                                 ? external_step_executor_->Launch(*metric_, 0.0, centre->ray)
                                 : core::LaunchCameraRay(*metric_, 0.0, centre->ray);
         if (!launch || !(launch->tangent(0) < 0))
-            return base::Fail(base::ErrorDomain::kPhysics, "prepare flat texture",
-                              "invalid flat-space camera launch");
-        flat_texture_frame_ = launch->observer;
+            return base::Fail(base::ErrorDomain::kPhysics, "prepare shared camera frame",
+                              "invalid central camera launch");
+        fixed_launch_frame_ = launch->observer;
+        fixed_launch_position_ = launch->position;
     }
 
     // Geodesic tracer.
