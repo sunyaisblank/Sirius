@@ -239,7 +239,7 @@ cache uses the axial isometry. The local camera basis, velocity and pupil
 rotate with the observer. Null geodesics and their disk events therefore
 rotate by the same angle. A stationary axisymmetric disk has invariant
 temperature and frequency transfer at the rotated event. The distant
-texture is fixed in world coordinates. Each escape stores the tracer's
+texture is fixed in world coordinates. Each axial escape stores the tracer's
 Eulerian direction and two scalars describing the spatial metric at the
 terminal event. Each pose transforms this direction before texture sampling
 and before spatial or temporal averaging.
@@ -254,6 +254,16 @@ because removing the XY plane from the Z seed gives the same residual.
 This avoids reevaluating the metric or tracing a ray on a cache hit.
 The projection test compares against rotating the full terminal event
 and tangent and rebuilding the observer frame.
+
+With zero spin and no disk, arbitrary rotations preserve the scene
+geometry. Trace from inclination π/2 and azimuth zero. At escape the
+Schwarzschild spatial metric is I + h n nᵀ with h = 2M/r and radial unit
+vector n. For its upper Cholesky factor R the local sky components of a
+spatial chart vector v are Rv. Solve for v once. Rotate n and v about Y
+by the inclination offset and then about Z by the azimuth, rebuild R
+from the rotated n and project the rotated v. Texture lookup normalizes
+the result. The shutter can reuse these events across both angles.
+A disk or nonzero spin restricts reuse to axial rotations.
 
 For a prescribed orbiting hot spot, a disk slot instead retains the
 nearest opaque intersection's ingoing time, Cartesian azimuth, radius,
@@ -294,8 +304,10 @@ interval counts. Cache hits count distinct pose runs served without a
 trace. Progress and preview callbacks operate on finished exposure tiles.
 Other shutters use separate linear renders and a full-frame accumulator.
 
-Each process keeps one map keyed by camera parameters other than azimuth and arrival time,
-scene, sample count, dimensions and backend. The device key also binds the
+Each process keeps one map keyed by the reference camera, scene, sample
+count, dimensions and backend. The reference drops arrival time and
+azimuth and fixes inclination at π/2 for spherical maps only.
+The device key also binds the
 selected inventory, precision and spherical continuation policy. A fresh
 range uses the same zero-azimuth trace as a full run. An exclusive session
 owns the map while its workers fill disjoint sample slots. Only completion
@@ -305,8 +317,11 @@ buffer. Cancellation and failure cannot publish an incomplete map.
 Map persistence uses the same normalized key as in-memory reuse.
 The v1 header encodes the requested key with exact hexadecimal floating
 point values. Each 40-byte little-endian record starts with a binary64
-scale. Positive values carry three binary64 direction components and
-shear. Zero carries three binary32 radiance channels. Minus one carries
+scale. In axial maps positive values carry three binary64 direction
+components and shear. A distinct `spherical-v1` header tag selects the
+spherical record format. Its positive scale is h and its payload holds
+two octahedral direction pairs for n and v, each coordinate a binary64
+value in [−1, 1]. Zero carries three binary32 radiance channels. Minus one carries
 two binary64 event coordinates and three binary32 disk quantities.
 Unused bytes are zero. A SHA-256 digest covers header and records.
 The reader derives the record count from the validated scene and only

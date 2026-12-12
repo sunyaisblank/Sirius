@@ -1633,6 +1633,8 @@ set_tests_properties(
     RenderSessionProbe.OrbitCacheRejectsUnsupportedScenesAndDiscardsCancelledMap
     RenderSessionProbe.OrbitCacheShutterMatchesOrderedSpatialMeansOnBuildAndReplay
     RenderSessionProbe.OrbitCacheSkyFrameMatchesFullEulerianProjection
+    RenderSessionProbe.OrbitCacheSphericalFrameMatchesRotatedEulerianRays
+    RenderSessionProbe.OrbitCacheSphericalShutterMatchesIndependentThinLensAndFile
     RenderSessionProbe.PhysicalPointBlocksPreservePartialEdgesAndNonSquareSamples
     RenderSessionProbe.PhysicalPointDetectorCompletesAMovingThinLensKerrFrame
     RenderSessionProbe.PointStarfieldRejectsValuesItsGeneratorWouldClamp
@@ -1675,6 +1677,7 @@ set_tests_properties(
     VulkanRenderSession.KerrNearExtremalBardeenBoundaryAt1080p
     VulkanRenderSession.NonSquareMultisamplingCameraAndLensReachLiveKernel
     VulkanRenderSession.OrbitCacheSeparatesDeviceTransportFromCpuAndReusesEscapes
+    VulkanRenderSession.OrbitCacheSphericalTiltReplaysWithoutDeviceDispatch
     VulkanRenderSession.ProceduralVolumetricTurbulenceReachesLiveKernel
     VulkanRenderSession.RetainedMovingThinLensKerrDetectorMatchesCpuLinearRadiance
     VulkanRenderSession.ThinAndVolumetricDopplerSuppressionAffectLiveEmission

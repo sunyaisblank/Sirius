@@ -1341,6 +1341,48 @@ TEST(VulkanRenderSession, CpuVulkanAgreeOnMorrisThorneGeometryWithinStatisticalB
         << "throat-shadow fractions diverge between the backends";
 }
 
+TEST(VulkanRenderSession, OrbitCacheSphericalTiltReplaysWithoutDeviceDispatch) {
+    using namespace sirius::render;
+    const auto devices = EnumerateVulkanDevices();
+    ASSERT_TRUE(devices) << devices.error().Description();
+    if (devices->empty()) GTEST_SKIP() << "no Vulkan device present";
+    SessionConfig scene;
+    scene.backend = RenderBackend::Vulkan;
+    scene.metric_id = sirius::core::MetricId::Schwarzschild;
+    scene.black_hole_spin = 0;
+    scene.enable_disk = false;
+    scene.width = 2;
+    scene.height = 1;
+    scene.samples_per_pixel = 1;
+    scene.write_output = false;
+    auto texture = std::make_shared<StarfieldTexture>();
+    scene.orbit_cache = std::make_shared<OrbitCache>(OrbitCache::RequiredBytes(2, 1, 1));
+    DisplayBuffer display;
+    display.Initialise(2, 1);
+    const auto initial = RenderVulkanToDisplay(scene, display, {}, {}, {}, texture);
+    ASSERT_TRUE(initial) << initial.error().Description();
+    EXPECT_GT(initial->camera_batches, 0u);
+    const auto original = display.SnapshotFloatData();
+    scene.observer_inclination = .51;
+    scene.observer_azimuth = -.87;
+    const auto replay = RenderVulkanToDisplay(scene, display, {}, {}, {}, texture);
+    ASSERT_TRUE(replay) << replay.error().Description();
+    EXPECT_EQ(scene.orbit_cache->Builds(), 1u);
+    EXPECT_EQ(scene.orbit_cache->Hits(), 1u);
+    EXPECT_EQ(replay->queue_submissions, 0u);
+    EXPECT_EQ(replay->camera_batches, 0u);
+    const auto rotated = display.SnapshotFloatData();
+    EXPECT_NE(original, rotated);
+    scene.orbit_cache.reset();
+    const auto direct = RenderVulkanToDisplay(scene, display, {}, {}, {}, texture);
+    ASSERT_TRUE(direct) << direct.error().Description();
+    const auto independent = display.SnapshotFloatData();
+    ASSERT_EQ(independent.size(), 8u);
+    ASSERT_EQ(rotated.size(), independent.size());
+    for (std::size_t i = 0; i < rotated.size(); ++i)
+        EXPECT_NEAR(rotated[i], independent[i], 1e-5) << i;
+}
+
 TEST(VulkanRenderSession, OrbitCacheSeparatesDeviceTransportFromCpuAndReusesEscapes) {
     using namespace sirius::render;
     const auto devices = EnumerateVulkanDevices();

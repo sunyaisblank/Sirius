@@ -601,6 +601,20 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     EXPECT_EQ(zoom.at("batched_shutter_frames"), 0);
     EXPECT_EQ(zoom.at("shutter_accumulator_bytes"), 49766400);
 
+    std::ofstream(program) << R"({"fps":24,"frames":3,"shutter":{"angle":180,"samples":4},
+        "tracks":{"inclination":[[0,35],[2,145]],"azimuth":[[0,0],[2,60]]}})";
+    const auto sphere =
+        plan({"-a", "0", "--no-disk", "--orbit-cache-mib", "317", "--orbit-map-out", file});
+    EXPECT_EQ(sphere.at("orbit_cache").at("symmetry"), "spherical");
+    EXPECT_EQ(sphere.at("orbit_cache").at("builds_if_enabled"), 1);
+    EXPECT_EQ(sphere.at("orbit_cache").at("hits_if_enabled"), 9);
+    EXPECT_EQ(sphere.at("batched_shutter_frames"), 3);
+    EXPECT_EQ(sphere.at("shutter_accumulator_bytes"), 0);
+    for (const auto& axial : {plan({"-a", "0"}), plan({"-a", ".9", "--no-disk"})}) {
+        EXPECT_EQ(axial.at("orbit_cache").at("symmetry"), "axial");
+        EXPECT_EQ(axial.at("orbit_cache").at("builds_if_enabled"), 10);
+    }
+
     std::ofstream(program) << R"({"fps":24,"frames":8,
         "diskSpot":{"radiusM":6,"radialSigmaM":1,"angularSigmaDegrees":15,
                     "initialAzimuthDegrees":90,"temperatureRatio":2,"timePerFrameM":1},

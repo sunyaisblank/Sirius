@@ -636,6 +636,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     std::uint64_t map_bytes = 0, poses = 0, builds = 0;
     std::optional<std::string> cache_issue;
     std::optional<render::SessionCamera> last_map;
+    bool spherical = false;
     int shutter_frames = 0, batched_frames = 0;
     std::optional<std::filesystem::path> destination;
     if (map_path_ && !load_map_) {
@@ -658,6 +659,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         if (!session) return fail(session.error().Description());
         session->disk_spot = sequence->DiskSpot();
         if (auto issue = render::SessionConfigIssue(*session)) return fail(*issue);
+        spherical = render::OrbitCache::Spherical(*session);
         map_bytes = render::OrbitCache::RequiredBytes(session->width, session->height,
                                                       session->samples_per_pixel);
         // A plan can price an optional map without allocating it.
@@ -695,7 +697,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             if (orbit_budget_) {
                 auto centre = MakeSessionCamera(shot);
                 if (!centre) return fail(centre.error().Description());
-                shutter_reference = render::OrbitCache::ReferenceCamera(*centre);
+                shutter_reference = render::OrbitCache::ReferenceCamera(*centre, spherical);
             }
         }
         for (int i = 0; i < info.shutter.samples; ++i) {
@@ -717,7 +719,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             previous = *camera;
             ++poses;
             // Scene, dimensions and sampling are fixed across the program.
-            const auto reference = render::OrbitCache::ReferenceCamera(*camera);
+            const auto reference = render::OrbitCache::ReferenceCamera(*camera, spherical);
             if (shutter_reference != reference) shutter_reference.reset();
             if (last_map != reference) ++builds;
             last_map = reference;
@@ -763,6 +765,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         if (cache_issue) {
             cache["reason"] = *cache_issue;
         } else {
+            cache["symmetry"] = spherical ? "spherical" : "axial";
             cache["map_bytes"] = map_bytes;
             cache["minimum_mib"] = mib;
             cache["builds_if_enabled"] = builds;

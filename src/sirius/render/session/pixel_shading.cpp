@@ -131,12 +131,39 @@ std::optional<RenderSession::PixelResult> RenderSession::ShadeSpot(
     return PixelResult{rgb.r, rgb.g, rgb.b};
 }
 
+bool RenderSession::StoreOrbitSky(OrbitCache::Sample& sample, const TraceResult& result) const {
+    if (result.terminal_chart != TraceResult::TerminalChart::MetricNative) return false;
+    const auto& d = result.final_direction;
+    if (orbit_key_->spherical) {
+        const auto frame = core::relativity::SphericalSkyFrame::FromEscape(result.final_position, d,
+                                                                           config_.black_hole_mass);
+        if (!frame) return false;
+        sample.scale = frame->h;
+        std::construct_at(&sample.sphere, frame->axes);
+    } else {
+        core::Metric4d metric;
+        core::Tensor<core::Dual<double>, 4, 4, 4> derivatives;
+        metric_->Evaluate(result.final_position, metric, derivatives);
+        const auto frame = core::relativity::AxialSkyFrame::FromMetric(metric);
+        if (!frame) return false;
+        sample.scale = frame->scale;
+        sample.sky = {{d(1), d(2), d(3)}, frame->shear};
+    }
+    return true;
+}
+
 std::optional<RenderSession::PixelResult> RenderSession::ResolveOrbitSample(
     const OrbitCache::Sample& sample, const OrbitPose& pose) const {
     if (sample.scale == OrbitCache::Sample::kDisk) return ShadeSpot(sample.disk, pose);
     if (sample.scale == 0) return PixelResult{sample.rgb[0], sample.rgb[1], sample.rgb[2]};
-    const core::relativity::AxialSkyFrame frame{sample.sky.shear, sample.scale};
-    const auto direction = frame.Rotate(sample.sky.direction, pose.cosine, pose.sine);
+    std::optional<Vec4> direction;
+    if (orbit_key_->spherical) {
+        const core::relativity::SphericalSkyFrame frame{sample.scale, sample.sphere};
+        direction = frame.Rotate(pose.tilt_cosine, pose.tilt_sine, pose.cosine, pose.sine);
+    } else {
+        const core::relativity::AxialSkyFrame frame{sample.sky.shear, sample.scale};
+        direction = frame.Rotate(sample.sky.direction, pose.cosine, pose.sine);
+    }
     if (!direction) return std::nullopt;
     PixelResult pixel;
     SampleStarfield(*direction, pixel.r, pixel.g, pixel.b);
@@ -635,19 +662,8 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                             if (!physical_point_detector) {
                                 PixelResult esc;
                                 if (slot) {
-                                    if (trace_result.terminal_chart !=
-                                        TraceResult::TerminalChart::MetricNative)
-                                        return fail_sample("invalid orbit escape event");
-                                    core::Metric4d metric;
-                                    core::Tensor<core::Dual<double>, 4, 4, 4> derivatives;
-                                    metric_->Evaluate(trace_result.final_position, metric,
-                                                      derivatives);
-                                    const auto frame =
-                                        core::relativity::AxialSkyFrame::FromMetric(metric);
-                                    if (!frame) return fail_sample("invalid orbit sky frame");
-                                    const auto& d = trace_result.final_direction;
-                                    slot->scale = frame->scale;
-                                    slot->sky = {{d(1), d(2), d(3)}, frame->shear};
+                                    if (!StoreOrbitSky(*slot, trace_result))
+                                        return fail_sample("invalid orbit sky frame");
                                     const auto value =
                                         ResolveOrbitSample(*slot, orbit_poses_.front());
                                     if (!value) return fail_sample("invalid orbit sky projection");

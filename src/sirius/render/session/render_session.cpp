@@ -118,14 +118,15 @@ base::Expected<void> RenderSession::Configure(const SessionConfig& config) {
     if (const auto issue = SessionConfigIssue(config); issue.has_value()) {
         return base::Fail(base::ErrorDomain::kConfiguration, "configure render session", *issue);
     }
-    // A shutter which changes only arrival time and azimuth can resolve
-    // every pose from the same per-pixel events, even on a cold map.
+    // All poses related by scene symmetries share the per-pixel events.
+    const bool spherical = OrbitCache::Spherical(config);
     const bool exposure = config.frame_timing && !config.frame_timing->camera_samples.empty();
     const bool separate =
         exposure &&
         (!config.orbit_cache ||
          !std::ranges::all_of(config.frame_timing->camera_samples, [&](const auto& camera) {
-             return OrbitCache::ReferenceCamera(camera) == OrbitCache::ReferenceCamera(config);
+             return OrbitCache::ReferenceCamera(camera, spherical) ==
+                    OrbitCache::ReferenceCamera(config, spherical);
          }));
     if (external_step_executor_ &&
         (config.backend != RenderBackend::Vulkan || separate || device_workers_ < 1 ||
@@ -628,6 +629,7 @@ std::string OrbitCache::MapHeader(const Key& key) {
     } else {
         out << "Sirius-CPU-orbit-v1 ";
     }
+    if (key.spherical) out << "spherical-v1 ";
     out << std::hexfloat << key.width << ' ' << key.height << ' ' << key.spp << ' '
         << static_cast<int>(key.metric) << ' ' << key.mass << ' ' << key.spin << ' ' << key.disk
         << ' ' << key.beaming << ' ' << key.evolving << ' ' << static_cast<int>(key.model) << ' '
@@ -641,7 +643,7 @@ std::string OrbitCache::MapHeader(const Key& key) {
 
 // Transfer only active fields, with deterministic zero padding. In particular,
 // never write the inactive tail of the sample union or a compiler's struct layout.
-bool OrbitCache::TransferRecord(Sample& sample, Record& record, bool reading, bool evolving) {
+bool OrbitCache::TransferRecord(Sample& sample, Record& record, bool reading, const Key& key) {
     static_assert(sizeof(double) == 8 && sizeof(float) == 4 &&
                   std::numeric_limits<double>::is_iec559 && std::numeric_limits<float>::is_iec559);
     std::size_t offset = 0;
@@ -661,7 +663,7 @@ bool OrbitCache::TransferRecord(Sample& sample, Record& record, bool reading, bo
         return std::isfinite(value);
     };
     if (!field(sample.scale)) return false;
-    if (sample.scale == Sample::kDisk && evolving) {
+    if (sample.scale == Sample::kDisk && key.evolving) {
         if (reading) std::construct_at(&sample.disk);
         auto& d = sample.disk;
         if (!field(d.time) || !field(d.azimuth) || !field(d.radius) || !field(d.temperature) ||
@@ -671,6 +673,11 @@ bool OrbitCache::TransferRecord(Sample& sample, Record& record, bool reading, bo
         if (reading) std::construct_at(&sample.rgb);
         for (auto& channel : sample.rgb)
             if (!field(channel)) return false;
+    } else if (sample.scale > 0 && key.spherical) {
+        if (reading) std::construct_at(&sample.sphere);
+        for (auto& coordinate : sample.sphere)
+            if (!field(coordinate)) return false;
+        if (!core::relativity::SphericalSkyFrame{sample.scale, sample.sphere}.Valid()) return false;
     } else if (sample.scale > 0) {
         if (reading) std::construct_at(&sample.sky);
         for (auto& component : sample.sky.direction)
@@ -730,7 +737,7 @@ std::optional<std::string> OrbitCache::Load(const SessionConfig& config, const s
         Record record;
         Sample scratch;
         if (!in.read(reinterpret_cast<char*>(record.data()), record.size()) ||
-            !TransferRecord(verify_only ? scratch : loaded[i], record, true, key.evolving))
+            !TransferRecord(verify_only ? scratch : loaded[i], record, true, key))
             return "invalid orbit map sample";
         hash.Update(record);
     }
@@ -762,8 +769,7 @@ std::optional<std::string> OrbitCache::Save(const std::string& path) {
     hash.Update({reinterpret_cast<const std::uint8_t*>(header.data()), header.size()});
     for (auto& sample : samples_) {
         Record record{};
-        if (!TransferRecord(sample, record, false, key_->evolving))
-            return "invalid orbit map sample";
+        if (!TransferRecord(sample, record, false, *key_)) return "invalid orbit map sample";
         hash.Update(record);
         if (!out.write(reinterpret_cast<const char*>(record.data()), record.size()))
             return "cannot write orbit map";
@@ -778,10 +784,17 @@ std::optional<std::string> OrbitCache::Save(const std::string& path) {
     return {};
 }
 
+bool OrbitCache::Spherical(const SessionConfig& config) {
+    // A disk fixes an equatorial plane even for a nonrotating metric.
+    return !config.enable_disk &&
+           (config.metric_id == core::MetricId::Schwarzschild ||
+            (config.metric_id == core::MetricId::Kerr && config.black_hole_spin == 0));
+}
+
 OrbitCache::Key OrbitCache::MakeKey(const SessionConfig& config, std::optional<Device> device) {
     // Always trace at the same reference meridian, including standalone
     // ranges. Rotate escape events before projecting onto the fixed sky.
-    return Key{ReferenceCamera(config),
+    return Key{ReferenceCamera(config, Spherical(config)),
                config.width,
                config.height,
                config.samples_per_pixel,
@@ -791,6 +804,7 @@ OrbitCache::Key OrbitCache::MakeKey(const SessionConfig& config, std::optional<D
                config.enable_disk,
                config.doppler_beaming,
                config.disk_spot.has_value(),
+               Spherical(config),
                config.temperature_model,
                config.disk_temperature_scale,
                std::move(device)};
@@ -814,9 +828,17 @@ base::Expected<void> RenderSession::PrepareOrbit() {
     orbit_key_ = OrbitCache::MakeKey(config_, orbit_device_);
     const auto append_pose = [&](const SessionCamera& camera, std::size_t count) {
         const auto phi = camera.observer_azimuth;
-        if (!orbit_poses_.empty() && phi != orbit_poses_.front().azimuth) stationary_sky_ = false;
-        orbit_poses_.push_back({phi, camera.observer_time_m, std::cos(phi), std::sin(phi),
-                                static_cast<double>(count)});
+        const auto tilt = camera.observer_inclination - orbit_key_->camera.observer_inclination;
+        const OrbitPose pose{phi,           camera.observer_time_m,     std::cos(phi),
+                             std::sin(phi), static_cast<double>(count), std::cos(tilt),
+                             std::sin(tilt)};
+        if (!orbit_poses_.empty()) {
+            const auto& first = orbit_poses_.front();
+            if (phi != first.azimuth || pose.tilt_cosine != first.tilt_cosine ||
+                pose.tilt_sine != first.tilt_sine)
+                stationary_sky_ = false;
+        }
+        orbit_poses_.push_back(pose);
     };
     if (config_.frame_timing && !config_.frame_timing->camera_samples.empty()) {
         const auto& poses = config_.frame_timing->camera_samples;
@@ -918,7 +940,8 @@ base::Expected<void> RenderSession::Initialise() {
     // Camera.
     CameraConfig camera_config;
     camera_config.r = config_.observer_distance;
-    camera_config.theta = config_.observer_inclination;
+    camera_config.theta =
+        orbit_ ? orbit_key_->camera.observer_inclination : config_.observer_inclination;
     camera_config.phi = orbit_ ? 0.0 : config_.observer_azimuth;
     camera_config.fov = config_.camera_fov;
     camera_config.width = config_.width;

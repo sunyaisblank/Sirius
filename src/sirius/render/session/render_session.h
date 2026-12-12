@@ -35,7 +35,8 @@
 #include "sirius/core/observer_frame.h"
 #include "sirius/core/postprocess.h"            // Tonemapping types.
 #include "sirius/core/spectral/colour_modes.h"  // Colour modes.
-#include "sirius/core/starfield.h"              // Starfield configuration.
+#include "sirius/core/spherical_sky_frame.h"
+#include "sirius/core/starfield.h"  // Starfield configuration.
 
 #include <atomic>
 #include <condition_variable>
@@ -43,6 +44,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <numbers>
 #include <optional>
 #include <string>
 #include <thread>
@@ -132,7 +134,9 @@ struct SessionConfig;
 // sample slots and only a completed render makes the map reusable.
 class OrbitCache {
   public:
-    static SessionCamera ReferenceCamera(SessionCamera camera) {
+    static bool Spherical(const SessionConfig& config);
+    static SessionCamera ReferenceCamera(SessionCamera camera, bool spherical) {
+        if (spherical) camera.observer_inclination = std::numbers::pi / 2;
         camera.observer_azimuth = 0;
         camera.observer_time_m = 0;
         return camera;
@@ -172,7 +176,7 @@ class OrbitCache {
         std::array<double, 3> direction;
         double shear;
     };
-    // Positive scale is the sky frame's second Gram factor. Reserve the
+    // Positive scale is the axial Gram factor or spherical 2M/r. Reserve the
     // other two cases for a disk event and fixed radiance, keeping 40 B.
     struct Sample {
         static constexpr double kDisk = -1;
@@ -180,6 +184,7 @@ class OrbitCache {
         union {
             std::array<float, 3> rgb{};
             Sky sky;
+            core::relativity::SphericalSkyFrame::Record sphere;
             DiskEvent disk;
         };
     };
@@ -188,14 +193,14 @@ class OrbitCache {
         int width, height, spp;
         core::MetricId metric;
         double mass, spin;
-        bool disk, beaming, evolving;
+        bool disk, beaming, evolving, spherical;
         DiskTemperatureModel model;
         float temperature;
         std::optional<Device> device;
         bool operator==(const Key&) const = default;
     };
     using Record = std::array<std::uint8_t, 40>;
-    static bool TransferRecord(Sample&, Record&, bool reading, bool evolving);
+    static bool TransferRecord(Sample&, Record&, bool reading, const Key& key);
     static Key MakeKey(const SessionConfig& config, std::optional<Device> device = {});
     static std::string MapHeader(const Key& key);
     const std::size_t budget_;
@@ -472,6 +477,7 @@ class RenderSession {
                                                                backend::GeodesicTracer* tracer,
                                                                PixelBlock& cache) const;
     PixelResult ShadeDiskHit(const backend::TraceResult& result) const;
+    bool StoreOrbitSky(OrbitCache::Sample& sample, const backend::TraceResult& result) const;
     PixelResult ShadeEscaped(const backend::TraceResult& result) const;
 
     FSM fsm_;
@@ -505,6 +511,7 @@ class RenderSession {
     double spot_frequency_ = 0;
     struct OrbitPose {
         double azimuth, time, cosine, sine, weight;
+        double tilt_cosine = 1, tilt_sine = 0;
     };
     std::vector<OrbitPose> orbit_poses_;
     bool separate_exposure_ = false;

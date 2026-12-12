@@ -279,10 +279,27 @@ buffers, texture memory, device resources and output space are additional.
 The first pose traces the full scene at azimuth zero. Each subsequent pose
 reuses the stationary disk radiance and transforms each escaped ray into
 the new local observer frame before filtering the sky texture. This
-preserves the individual spatial and shutter samples. Changes to inclination,
-distance, optics, velocity, sampling, disk or metric settings require a fresh
-map. Display exposure can vary freely. By default each process builds
-its own map.
+preserves the individual spatial and shutter samples. Changing distance,
+optics, velocity, sampling, disk or metric settings requires a fresh map.
+Display exposure can vary freely. By default each process builds its own
+map.
+
+Inclination can also vary on a disk-free Schwarzschild or zero-spin Kerr
+shot. The [four-second arc](scripts/scenes/schwarzschild-arc.json) sweeps
+from 35° to 145° inclination while turning 105° in azimuth. One map traced
+from the equator covers all 96 frames and their shutter samples. A disk
+or nonzero spin fixes an axis and makes each new inclination a fresh
+trace. The JSON plan reports `spherical` or `axial` in `orbit_cache.symmetry`.
+Rebuild any previous disk-free zero-spin maps to use this projection.
+
+```bash
+mkdir -p renders/schwarzschild-arc
+sirius render --cpu -m Schwarzschild --no-disk -w 128 -h 128 -s 1 --tile-size 16 \
+  --sequence scripts/scenes/schwarzschild-arc.json --orbit-cache-mib 1 \
+  -o 'renders/schwarzschild-arc/arc-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/schwarzschild-arc/arc-{frame}.png' \
+  --frames 0 96 --fps 24 -o renders/schwarzschild-arc/preview.png
+```
 
 `--orbit-cache-mib` limits the host memory for one map. At 40 bytes per
 pixel per spatial sample, 1920 × 1080 at 4 spp needs 317 MiB, in addition
@@ -292,7 +309,7 @@ hits. EXR records the reference meridian and the requested observer pose.
 Use TrueColor with a sky texture and either a stationary thin disk or no
 disk. Point catalogues, bundles and volumetric emission require the full
 path. The cache is off by default. Independent integrations at other
-azimuths can differ numerically, particularly near critical rays.
+angles can differ numerically, particularly near critical rays.
 
 #### Sharing an orbit map across runs
 

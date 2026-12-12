@@ -1746,6 +1746,119 @@ TEST(RenderSessionProbe, OrbitCacheSkyFrameMatchesFullEulerianProjection) {
     }
 }
 
+TEST(RenderSessionProbe, OrbitCacheSphericalFrameMatchesRotatedEulerianRays) {
+    using namespace sirius::core;
+    using relativity::SphericalSkyFrame;
+    using sirius::backend::GeodesicTracer;
+    std::array<Vec4, 3> seeds{};
+    for (int i = 0; i < 3; ++i) seeds[i](i + 1) = 1;
+    KerrSchildFamily metric(KerrSchildParams::Schwarzschild(2));
+    for (const auto& xyz : {std::array{5., 0., 0.}, std::array{0., 0., -6.},
+                            std::array{3., 5., -4.}, std::array{1e-10, -2e-8, 80.}}) {
+        Vec4 x;
+        for (int i = 0; i < 3; ++i) x(i + 1) = xyz[i];
+        Metric4d g, inverse;
+        Tensor<Dual<double>, 4, 4, 4> dg;
+        metric.Evaluate(x, g, dg);
+        ASSERT_TRUE(metric.InverseMetric(x, inverse));
+        const auto observer = relativity::EulerianObserverFrame(g, inverse, seeds);
+        ASSERT_TRUE(observer);
+        for (const auto& d : {std::array{1., 0., 0.}, std::array{0., 0., -1.},
+                              std::array{.2, -.5, .7}, std::array{-.9, .3, -.2}}) {
+            const auto k = relativity::PastDirectedCameraRay(*observer, d);
+            ASSERT_TRUE(k);
+            const auto local = GeodesicTracer::ProjectTerminalSky(metric, x, *k);
+            ASSERT_TRUE(local);
+            const auto frame = SphericalSkyFrame::FromEscape(x, *local, 2);
+            ASSERT_TRUE(frame);
+            for (double tilt : {-1.56, -.4, 0., 1.2, 1.56})
+                for (double phi : {-3.1, -.4, 0., .7, 2.4}) {
+                    double c = std::cos(tilt), s = std::sin(tilt), u = std::cos(phi),
+                           v = std::sin(phi);
+                    auto rotate = [&](Vec4 t) {
+                        const auto x1 = c * t(1) + s * t(3), y = t(2), z = c * t(3) - s * t(1);
+                        t(1) = u * x1 - v * y;
+                        t(2) = v * x1 + u * y;
+                        t(3) = z;
+                        return t;
+                    };
+                    const auto expected =
+                        GeodesicTracer::ProjectTerminalSky(metric, rotate(x), rotate(*k));
+                    const auto actual = frame->Rotate(c, s, u, v);
+                    ASSERT_TRUE(expected && actual);
+                    const auto scale = std::hypot((*actual)(1), (*actual)(2), (*actual)(3));
+                    for (int j = 1; j < 4; ++j)
+                        EXPECT_NEAR((*expected)(j), (*actual)(j) / scale, 2e-14);
+                }
+        }
+    }
+}
+
+TEST(RenderSessionProbe, OrbitCacheSphericalShutterMatchesIndependentThinLensAndFile) {
+    using namespace sirius::render;
+    const ScopedTemporaryDirectory directory("sirius-spherical");
+    auto texture = std::make_shared<StarfieldTexture>();
+    SessionConfig scene;
+    scene.width = 5;
+    scene.height = 4;
+    scene.tile_size = 2;
+    scene.samples_per_pixel = 2;
+    scene.metric_id = sirius::core::MetricId::Schwarzschild;
+    scene.black_hole_spin = 0;
+    scene.enable_disk = false;
+    scene.camera_beta_up = .07;
+    scene.camera_beta_right = -.1;
+    scene.lens_type = sirius::core::LensType::ThinLens;
+    scene.observer_distance = 30;
+    scene.observer_inclination = .4;
+    scene.observer_azimuth = .31;
+    auto second = scene;
+    second.observer_inclination = 2.43;
+    int index = 0;
+    const auto render = [&](SessionConfig config) {
+        config.output_path = (directory.path() / (std::to_string(index++) + ".exr")).string();
+        RenderSession session(texture);
+        EXPECT_TRUE(session.Configure(config));
+        EXPECT_EQ(session.Execute(), SessionState::Complete) << session.GetErrorMessage();
+        return session.GetDisplayBuffer().SnapshotFloatData();
+    };
+    const auto a = render(scene);
+    const auto b = render(second);
+    ASSERT_EQ(a.size(), 80u);
+    ASSERT_EQ(b.size(), a.size());
+    ASSERT_NE(a, b);
+    auto shutter = scene;
+    shutter.frame_timing = {1, 24, 180, {scene, second}};
+    const auto bytes = OrbitCache::RequiredBytes(5, 4, 2);
+    ASSERT_EQ(bytes, 1600u);
+    auto cache = std::make_shared<OrbitCache>(bytes);
+    shutter.orbit_cache = cache;
+    const auto mean = render(shutter);
+    ASSERT_EQ(mean.size(), a.size());
+    EXPECT_EQ(cache->Builds(), 1u);
+    EXPECT_EQ(cache->Hits(), 1u);
+    for (std::size_t i = 0; i < a.size(); ++i) EXPECT_NEAR(mean[i], .5 * (a[i] + b[i]), 1e-5) << i;
+    const auto path = (directory.path() / "sphere.map").string();
+    ASSERT_FALSE(cache->Save(path));
+    second.orbit_cache = cache;
+    const auto replay = render(second);
+    ASSERT_EQ(replay.size(), b.size());
+    for (std::size_t i = 0; i < b.size(); ++i) EXPECT_NEAR(replay[i], b[i], 1e-5) << i;
+    auto loaded = std::make_shared<OrbitCache>(bytes);
+    second.orbit_cache = loaded;
+    ASSERT_FALSE(loaded->Load(second, path));
+    EXPECT_EQ(render(second), replay);
+    shutter.orbit_cache = loaded;
+    EXPECT_EQ(render(shutter), mean);
+    EXPECT_EQ(loaded->Builds(), 0u);
+    EXPECT_EQ(loaded->Hits(), 3u);
+    second.enable_disk = true;
+    EXPECT_TRUE(loaded->Load(second, path));
+    second.enable_disk = false;
+    second.observer_distance += 1;
+    EXPECT_TRUE(loaded->Load(second, path));
+}
+
 TEST(RenderSessionProbe, OrbitCacheMatchesIndependentRotatedKerrCameraAndShutter) {
     using sirius::render::OrbitCache;
     const ScopedTemporaryDirectory directory("sirius-orbit");
