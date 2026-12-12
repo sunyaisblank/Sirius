@@ -9,6 +9,7 @@ namespace sirius::core::relativity {
 struct SchwarzschildSky {
     Vec4 position{};
     Vec4 direction{};
+    double sweep = 0;
     bool captured = false;
 };
 
@@ -66,6 +67,7 @@ struct SchwarzschildSky {
     const double start_gap = (.5 * b / (d - q)) * w * w / (q - a);
     const double sweep = leg(end, c - end) - std::copysign(leg(q, start_gap), w);
     if (!std::isfinite(sweep)) return {};
+    sky.sweep = sweep;
     const auto along = cross(normal, n);
     const double cs = std::cos(sweep), sn = std::sin(sweep);
     const double H = 2 * mass / boundary;

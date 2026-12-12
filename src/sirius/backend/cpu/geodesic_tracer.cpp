@@ -2305,6 +2305,41 @@ GeodesicTracer::DiskFrequencySample GeodesicTracer::ComputeDiskFrequencySample(
     return DiskFrequencySample{*transfer, static_cast<float>(emission_cosine)};
 }
 
+std::optional<TraceResult::DiskCrossing> GeodesicTracer::SampleSchwarzschildDisk(
+    const Vec4& position, const Vec4& tangent) {
+    const auto* family = dynamic_cast<const KerrSchildFamily*>(metric_);
+    if (!family || !config_.enable_disk || config_.enable_volumetric ||
+        config_.enable_polarisation || config_.enable_ray_bundles || !FiniteVector(position) ||
+        !FiniteVector(tangent) || position(3) != 0 || tangent(0) >= 0)
+        return {};
+    const auto& params = family->GetParams();
+    const double radius = std::hypot(position(1), position(2));
+    if (!(params.M > 0 && params.a == 0 && params.Q == 0 && params.Lambda == 0 &&
+          radius >= config_.disk_inner && radius <= config_.disk_outer && radius > 3 * params.M))
+        return {};
+    // Check the ingoing Kerr-Schild null constraint before using the
+    // tracer's frequency transfer, which requires a physical photon.
+    const double radial = (position(1) * tangent(1) + position(2) * tangent(2)) / radius;
+    const double k = tangent(0) + radial;
+    const double spatial =
+        tangent(1) * tangent(1) + tangent(2) * tangent(2) + tangent(3) * tangent(3);
+    const double temporal = tangent(0) * tangent(0);
+    if (!(std::abs(spatial - temporal + (2 * params.M / radius) * k * k) <= 1e-9 * temporal))
+        return {};
+    CacheMetricParameters();
+    TraceResult::DiskCrossing hit{};
+    hit.r = static_cast<float>(radius);
+    hit.phi = static_cast<float>(std::atan2(position(2), position(1)));
+    hit.temperature = ComputeDiskTemperature(hit.r);
+    const auto sample = ComputeDiskFrequencySample(hit.r, hit.phi, tangent, 1);
+    hit.full_redshift = static_cast<float>(sample.transfer.full_g);
+    hit.zamo_redshift = static_cast<float>(sample.transfer.zamo_g);
+    hit.redshift = config_.doppler_beaming ? hit.full_redshift : hit.zamo_redshift;
+    hit.emission_cosine = sample.emission_cosine;
+    hit.valid = true;
+    return hit;
+}
+
 // =============================================================================
 // Store the circular-emitter physical branch and the explicit ZAMO diagnostic.
 // =============================================================================

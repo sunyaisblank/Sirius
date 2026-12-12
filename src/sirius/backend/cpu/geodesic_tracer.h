@@ -404,6 +404,11 @@ class GeodesicTracer {
     // result.outcome describes the termination condition.
     TraceResult Trace(const sirius::core::CameraRay& camera_ray);
 
+    // Shade a first opaque Schwarzschild event supplied in ingoing
+    // coordinates, with past tangent normalised to unit camera frequency.
+    std::optional<TraceResult::DiskCrossing> SampleSchwarzschildDisk(
+        const sirius::core::Vec4& position, const sirius::core::Vec4& tangent);
+
     // An empty result certifies capture with no intervening source radiance.
     // Other rays
     // retain the ordinary trace, including cancellation and error state.

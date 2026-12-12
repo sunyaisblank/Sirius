@@ -6,6 +6,7 @@
 #include "sirius/core/constants.h"
 #include "sirius/core/ellis_sky.h"
 #include "sirius/core/metrics/kerr_schild_family.h"
+#include "sirius/core/schwarzschild_disk.h"
 #include "sirius/core/schwarzschild_sky.h"
 #include "sirius/core/spectral/blackbody.h"
 #include "sirius/render/pixel_sampling.h"
@@ -638,10 +639,27 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                             const auto sky = core::relativity::SchwarzschildFiniteSky(
                                 position, *tangent, config_.black_hole_mass,
                                 tracer->GetConfig().escape_radius);
-                            if (!sky) {
+                            std::optional<core::relativity::SchwarzschildDiskEvent> disk;
+                            std::optional<TraceResult::DiskCrossing> crossing;
+                            if (sky && config_.enable_disk) {
+                                const auto& settings = tracer->GetConfig();
+                                disk = core::relativity::SchwarzschildFirstDisk(
+                                    position, *tangent, config_.black_hole_mass,
+                                    settings.disk_inner, settings.disk_outer, *sky);
+                                if (disk && disk->hit)
+                                    crossing = tracer->SampleSchwarzschildDisk(disk->position,
+                                                                               disk->tangent);
+                            }
+                            if (!sky ||
+                                (config_.enable_disk && (!disk || (disk->hit && !crossing)))) {
                                 auto traced = tracer->TraceImageRay(camera_ray);
                                 if (!traced) return;
                                 trace_result = std::move(*traced);
+                            } else if (crossing) {
+                                trace_result.outcome = TraceResult::Outcome::DiskHit;
+                                trace_result.num_disk_crossings = 1;
+                                trace_result.disk_crossings[0] = *crossing;
+                                trace_result.final_position = disk->position;
                             } else if (sky->captured) {
                                 trace_result.outcome = TraceResult::Outcome::Horizon;
                             } else {

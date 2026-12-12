@@ -312,7 +312,7 @@ EXR sequence metadata records active angles in degrees at the frame
 centre and shutter poses. Omitted angles default to zero. The `sky_gain` and
 `opposite_sky_gain` fields default to one when absent.
 
-For disk-free Schwarzschild CPU true-colour texture shots without beams,
+For Schwarzschild CPU true-colour texture shots without beams or volume,
 `SchwarzschildFiniteSky` uses the actual pupil launch in the public ingoing
 Kerr-Schild chart. With b = L/(ME) and q = bM/r the squared azimuthal
 derivative of q is 1 − q² + 2q³/b. Outside r = 3M, inward rays below
@@ -323,7 +323,29 @@ Reconstruct the escape position and the ingoing Eulerian sky direction
 at the finite outer sphere for direct sampling and orbit replay.
 A launch at or inside 3M, an impact within 10⁻⁷ r/M of √27, outward
 subcritical motion or an unsupported state uses Cartesian tracing.
-This solver provides no time of flight, disk events or variations.
+The vacuum solution supplies the total sweep for escapes and the capture
+decision for rays that would otherwise reach the horizon.
+
+For a thin disk, `SchwarzschildFirstDisk` checks equatorial nodes in
+increasing orbital angle, spaced π apart. The first node inside the opaque
+annulus wins. After an inward subcritical ray passes the inner edge no
+later crossing can hit the disk. With u = M/r and primes denoting orbital
+angle derivatives, advance u″ = 3u² − u by local Taylor series through
+radial turns. Check the last two terms and radial first integral at each
+step. Coplanar motion, uncertain edges and numerical declines return the
+entire launch to Cartesian tracing.
+
+For w = −b u′, integrate the regular remainder of Schwarzschild time,
+
+    d(t_S/M + w/u + 2 atanh(w))/dφ = −b u − 6/(b(1−2u)).
+
+Restore the endpoint terms and the ingoing chart shift 2M log(r/M − 2)
+at both ends. The resulting event carries the actual ingoing time,
+position and tangent. Apply the existing temperature and frequency
+transfer at unit camera frequency. The `schwarzschild-disk-v1` tag keeps
+older CPU disk maps separate from the new event calculation. Full
+trajectories, polarisation, beams and point detectors retain their existing
+transport paths.
 
 In the isotropic Ellis chart the spatial metric is conformally Cartesian.
 Both sky directions rotate with the camera. At the opposite end the tracer

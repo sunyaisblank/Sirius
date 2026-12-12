@@ -662,6 +662,8 @@ std::string OrbitCache::MapHeader(const Key& key) {
     if (key.metric == core::MetricId::MorrisThorne)
         out << "ellis-v2 " << std::hexfloat << key.throat_radius << ' '
             << (key.topology == WormholeTopology::TwoSheet ? "two " : "one ");
+    else if (!key.device && key.metric == core::MetricId::Schwarzschild && key.disk)
+        out << "schwarzschild-disk-v1 ";
     else if (key.spherical)
         out << (!key.device && key.metric == core::MetricId::Schwarzschild ? "spherical-v2 "
                                                                            : "spherical-v1 ");
@@ -1066,10 +1068,10 @@ base::Expected<void> RenderSession::Initialise() {
         std::clog << ", theta=" << (camera_config.theta * 180.0 / math::kPi) << " deg" << std::endl;
     }
 
-    separated_sky_ = (config_.metric_id == MetricId::MorrisThorne ||
+    separated_sky_ = ((config_.metric_id == MetricId::MorrisThorne && !config_.enable_disk) ||
                       (config_.metric_id == MetricId::Schwarzschild && !config_.point_starfield)) &&
-                     config_.backend == RenderBackend::Cpu && !config_.enable_disk &&
-                     !config_.ray_bundles &&
+                     config_.backend == RenderBackend::Cpu && !config_.enable_volumetric_disk &&
+                     !config_.enable_polarisation && !config_.ray_bundles &&
                      config_.color_mode == core::color_modes::Mode::TrueColor;
     if (UsesFlatTextureEscape(config_) ||
         (separated_sky_ && config_.lens_type != core::LensType::ThinLens)) {

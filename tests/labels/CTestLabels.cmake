@@ -1528,6 +1528,9 @@ set_tests_properties(
     SchwarzschildFiniteSky.DeclinesCriticalAndInvalidLaunches
     SchwarzschildFiniteSky.MatchesCartesianTraceOfBoostedDisplacedCameraAcrossTheShadow
     SchwarzschildFiniteSky.MatchesPlanarOrbitAcrossMassAndTurningBranches
+    SchwarzschildFirstDisk.DeclinesCoplanarAmbiguousEdgeAndNonNullSamples
+    SchwarzschildFirstDisk.FollowsHolesAndTurnsWithRetardedIngoingTime
+    SchwarzschildFirstDisk.MovingPupilMatchesCartesianFirstEventsAndFrequencyTransfer
     ShadowBoundary.KerrNearExtremalMatchesBardeenWithinOnePixelAt1080p
     ShadowBoundary.RetainedFp32ProductsKerrNearExtremalBardeenBoundaryAt1080p
     ShadowBoundary.RetainedFp64ProductsKerrNearExtremalBardeenBoundaryAt1080p

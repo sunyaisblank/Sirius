@@ -10,6 +10,7 @@
 #include "sirius/core/ellis_sky.h"
 #include "sirius/core/metrics/kerr_schild_family.h"
 #include "sirius/core/metrics/morris_thorne_family.h"
+#include "sirius/core/schwarzschild_disk.h"
 #include "sirius/core/schwarzschild_sky.h"
 #include "sirius/render/trace_domain.h"
 
@@ -24,6 +25,7 @@
 #include <limits>
 #include <memory>
 #include <numbers>
+#include <tuple>
 
 namespace {
 
@@ -925,6 +927,148 @@ TEST(EllisFiniteSky, CriticalAndInvalidLaunchesReturnToTheCartesianTracer) {
     EXPECT_FALSE(relativity::EllisFiniteSky(x, v, 1, 200));
     v(0) = std::numeric_limits<double>::quiet_NaN();
     EXPECT_FALSE(relativity::EllisFiniteSky(x, v, 1, 200));
+}
+
+TEST(SchwarzschildFirstDisk, FollowsHolesAndTurnsWithRetardedIngoingTime) {
+    // Integrate u, u' and ingoing coordinate time directly in azimuth
+    // with RK4, independently of the production Taylor series and primitive.
+    for (const double mass : {.125, 1., 800.})
+        for (const auto& [b, node, order] :
+             std::array{std::tuple{6., .5, 0}, std::tuple{6., 1.2, 1}, std::tuple{5.5, 1.8, 1},
+                        std::tuple{4., .2, 0}, std::tuple{4., 1.5, -1}, std::tuple{8., .05, 1}}) {
+            const double cs = std::cos(node), sn = std::sin(node);
+            Vec4 x{}, k{};
+            x(0) = 13 * mass;
+            x(1) = 30 * mass * cs;
+            x(3) = 30 * mass * sn;
+            const double w = -std::sqrt(1 - (1 - 2. / 30) * b * b / 900);
+            k(0) = (2 * w / 30 - 1) / (1 - 2. / 30);
+            k(1) = w * cs + b * sn / 30;
+            k(3) = w * sn - b * cs / 30;
+            const auto sky = relativity::SchwarzschildFiniteSky(x, k, mass, 80 * mass);
+            ASSERT_TRUE(sky);
+            auto disk = relativity::SchwarzschildFirstDisk(x, k, mass, 6 * mass, 20 * mass, *sky);
+            ASSERT_TRUE(disk) << b << " " << node;
+            ASSERT_EQ(disk->hit, order >= 0) << b << " " << node;
+            if (order < 0) continue;
+            using State = std::array<double, 3>;
+            State state{1. / 30, -w / b, 13};
+            const auto rhs = [&](State y) {
+                const auto [u, v, time] = y;
+                return State{v, 3 * u * u - u, (-1 - 2 * u * b * v) / (b * u * u * (1 - 2 * u))};
+            };
+            for (int j = 0; j <= order; ++j) {
+                const double h = (j ? std::numbers::pi : node) / 20000;
+                const auto shift = [&](State d, double f) {
+                    for (int i = 0; i < 3; ++i) d[i] = state[i] + h * f * d[i];
+                    return d;
+                };
+                for (int i = 0; i < 20000; ++i) {
+                    auto a = rhs(state), c = rhs(shift(a, .5)), d = rhs(shift(c, .5)),
+                         e = rhs(shift(d, 1));
+                    for (int l = 0; l < 3; ++l)
+                        state[l] += h * (a[l] + 2 * c[l] + 2 * d[l] + e[l]) / 6;
+                }
+                if (j < order) {
+                    EXPECT_TRUE(1 / state[0] < 6 || 1 / state[0] > 20);
+                }
+            }
+            const double sign = order % 2 ? -1. : 1.;
+            EXPECT_NEAR(disk->position(1) / mass, sign / state[0], 1e-8);
+            EXPECT_NEAR(disk->position(0) / mass, state[2], 1e-8);
+            EXPECT_NEAR(disk->tangent(1), -sign * b * state[1], 1e-9);
+            EXPECT_NEAR(disk->tangent(3), -sign * b * state[0], 1e-9);
+        }
+}
+
+TEST(SchwarzschildFirstDisk, DeclinesCoplanarAmbiguousEdgeAndNonNullSamples) {
+    Vec4 x{}, k{};
+    x(1) = 10;
+    k(0) = -1.25;
+    k(2) = std::sqrt(1.25);
+    auto sky = relativity::SchwarzschildFiniteSky(x, k, 1, 60);
+    ASSERT_TRUE(sky);
+    EXPECT_FALSE(relativity::SchwarzschildFirstDisk(x, k, 1, 6, 20, *sky));
+    k(3) = k(2);
+    k(2) = 0;
+    sky = relativity::SchwarzschildFiniteSky(x, k, 1, 60);
+    ASSERT_TRUE(sky);
+    EXPECT_FALSE(relativity::SchwarzschildFirstDisk(x, k, 1, 6, 10, *sky));
+    auto disk = relativity::SchwarzschildFirstDisk(x, k, 1, 6, 20, *sky);
+    ASSERT_TRUE(disk && disk->hit);
+    EXPECT_EQ(disk->position(0), 0);
+    KerrSchildFamily metric(KerrSchildParams::Schwarzschild(1));
+    TracerConfig config;
+    config.enable_disk = true;
+    config.doppler_beaming = false;
+    GeodesicTracer tracer(&metric, config);
+    const auto sample = tracer.SampleSchwarzschildDisk(x, k);
+    ASSERT_TRUE(sample);
+    EXPECT_EQ(sample->redshift, sample->zamo_redshift);
+    EXPECT_NE(sample->redshift, sample->full_redshift);
+    k(3) = 0;
+    EXPECT_FALSE(tracer.SampleSchwarzschildDisk(x, k));
+}
+
+TEST(SchwarzschildFirstDisk, MovingPupilMatchesCartesianFirstEventsAndFrequencyTransfer) {
+    KerrSchildFamily metric(KerrSchildParams::Schwarzschild(1));
+    TracerConfig config;
+    config.enable_disk = true;
+    config.escape_radius = 60;
+    config.max_steps = 20000;
+    config.integrator.abs_tolerance = config.integrator.rel_tolerance = 1e-11f;
+    config.integrator.initial_step = .1f;
+    config.integrator.max_step = 2;
+    GeodesicTracer tracer(&metric, config);
+    CameraConfig observer;
+    observer.r = 30;
+    observer.theta = 1.13;
+    observer.phi = -.78;
+    observer.width = observer.height = 32;
+    observer.fov = 65;
+    observer.beta_x = .1;
+    observer.beta_y = -.04;
+    observer.beta_z = .03;
+    ThinLensCamera camera(observer);
+    int hits = 0, misses = 0;
+    double max_time = 0;
+    for (int y : {2, 10, 15, 19, 24, 29})
+        for (int x : {2, 9, 15, 20, 28}) {
+            const auto projection =
+                camera.ProjectFilmForObserver(x + .25, y + .75, .74f, .29f, FilmRoll(21));
+            ASSERT_TRUE(projection);
+            const auto launch = LaunchCameraRay(metric, 0, projection->ray);
+            ASSERT_TRUE(launch);
+            auto sky = relativity::SchwarzschildFiniteSky(launch->position, launch->tangent, 1, 60);
+            ASSERT_TRUE(sky);
+            auto disk = relativity::SchwarzschildFirstDisk(launch->position, launch->tangent, 1, 6,
+                                                           20, *sky);
+            ASSERT_TRUE(disk) << x << " " << y;
+            const auto integrated = tracer.Trace(projection->ray);
+            ASSERT_FALSE(integrated.numerical_failure);
+            if (!disk->hit) {
+                EXPECT_EQ(integrated.outcome, sky->captured ? TraceResult::Outcome::Horizon
+                                                            : TraceResult::Outcome::Escaped);
+                ++misses;
+                continue;
+            }
+            ++hits;
+            ASSERT_EQ(integrated.outcome, TraceResult::Outcome::DiskHit);
+            max_time =
+                std::max(max_time, std::abs(integrated.final_position(0) - disk->position(0)));
+            auto sample = tracer.SampleSchwarzschildDisk(disk->position, disk->tangent);
+            ASSERT_TRUE(sample);
+            const auto& ref = integrated.disk_crossings[0];
+            EXPECT_NEAR(sample->r, ref.r, 3e-6);
+            EXPECT_NEAR(sample->temperature, ref.temperature, 2e-6);
+            EXPECT_NEAR(sample->full_redshift, ref.full_redshift, 2e-6);
+            EXPECT_NEAR(sample->zamo_redshift, ref.zamo_redshift, 2e-6);
+            EXPECT_NEAR(sample->emission_cosine, ref.emission_cosine, 2e-6);
+        }
+    EXPECT_GT(hits, 0);
+    EXPECT_GT(misses, 0);
+    EXPECT_LT(max_time, 1e-6);
+    RecordProperty("max_disk_time_error", std::format("{:.17g}", max_time));
 }
 
 TEST(SchwarzschildFiniteSky, MatchesCartesianTraceOfBoostedDisplacedCameraAcrossTheShadow) {

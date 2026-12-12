@@ -638,6 +638,27 @@ python3 scripts/assemble-sequence.py 'renders/parts/flare-{frame}.png' \
 
 #### Evolving disk emission
 
+The [Schwarzschild flare](scripts/scenes/schwarzschild-flare.json) follows
+a temperature enhancement as it shears across the disk, brightens and
+fades. Each shutter sample uses the emission time at the first visible
+disk crossing. The camera turns 69° over four seconds. One 36 MiB CPU
+cache covers all 384 poses at the settings below.
+
+```bash
+mkdir -p renders/schwarzschild-flare
+sirius render --cpu -m Schwarzschild --disk-temperature 4700 --bloom 0.14 \
+  --exposure 0.55 -w 640 -h 360 -s 4 --tile-size 16 --orbit-cache-mib 36 \
+  --sequence scripts/scenes/schwarzschild-flare.json \
+  -o 'renders/schwarzschild-flare/flare-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/schwarzschild-flare/flare-{frame}.png' \
+  --frames 0 96 --fps 24 -o renders/schwarzschild-flare/preview.png
+```
+
+Rebuild previously saved CPU Schwarzschild thin-disk maps. The new
+`schwarzschild-disk-v1` solver combines finite sky transport with
+ordered disk intersections for TrueColor texture shots without beams.
+It retains Cartesian tracing for degenerate launches and ambiguous edges.
+
 The [Kerr hot spot](scripts/scenes/kerr-hotspot.json) follows one orbit in
 four seconds at 24 fps. The camera is fixed. The image changes because
 each ray samples a moving temperature enhancement at its emission time.
