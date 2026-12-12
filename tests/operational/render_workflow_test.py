@@ -352,6 +352,13 @@ class RenderWorkflowTest(unittest.TestCase):
         job, _ = self.sequence_fixture()
         plan = dict(first=8, end=15, pose_runs=[[3, 1], [4, 3]], camera_poses=15,
                     spatial_runs=[[1, 16], [3, 2], [3, 1]], total_samples_per_pixel=35)
+        scan = dict(plan, row_pose_runs=[[5, 1], [2, 2]], total_samples_per_pixel=27)
+        self.assertEqual(list(job.sample_runs(scan)), [(1, 1, 16), (2, 1, 2), (1, 3, 2),
+                                                       (1, 3, 1), (2, 3, 2)])
+        self.assertEqual(job.pose_boundaries(scan, [1, 1])[1], (9, 1))
+        for invalid in (None, [[7, True]], [[7, 2]], [[6, 1]]):
+            with self.assertRaisesRegex(ValueError, "row pose"):
+                list(job.sample_runs(dict(plan, row_pose_runs=invalid)))
         poses = [0, 1, 2, 3, 6, 9, 12, 15]
         samples = [0, 16, 18, 20, 26, 29, 32, 35]
         for weights in ([1, 1], [1, 2, 3], [1] * 51, [2**59, 1, 2**60]):

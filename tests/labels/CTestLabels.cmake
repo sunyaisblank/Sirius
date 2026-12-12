@@ -152,6 +152,7 @@ set_tests_properties(
 )
 
 set_tests_properties(
+    CameraSequence.RollingShutterOffsetsAndLimits
     CameraSequence.ThermalAndAtmosphereCurvesSampleEveryPhaseAndResetAtCuts
     CameraSequence.SpatialSamplingUsesFrameCentreAndResetsAtCuts
     CameraSequence.UnwrappedFilmRollSamplesShutterAndResetsAtCuts
@@ -1695,6 +1696,7 @@ set_tests_properties(
     RenderSessionProbe.PointStarfieldRejectsValuesItsGeneratorWouldClamp
     RenderSessionProbe.PolarisedRequestsDeclineAndTwoSheetIsRepresented
     RenderSessionProbe.RetardedRingsMatchIndependentDiskTransferAndCachedShutter
+    RenderSessionProbe.RollingShutterMatchesIndividualExposuresAcrossUnevenBands
     RenderSessionProbe.SceneEvidenceBindsCanonicalTypedConfiguration
     RenderSessionProbe.SequenceCatalogueSharesImmutableSnapshotsAndRejectsInvalidRequests
     RenderSessionProbe.SharedCpuRowsPublishWholeClippedTilesOnce

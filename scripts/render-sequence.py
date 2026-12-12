@@ -81,7 +81,8 @@ def sample_runs(plan):
     # Older plans had constant spatial sampling and reported only pose counts.
     legacy = "spatial_runs" not in plan and "total_samples_per_pixel" not in plan
     spatial = [[frames, 1]] if legacy else plan.get("spatial_runs")
-    for label, runs in (("pose", poses), ("spatial", spatial)):
+    rows = plan.get("row_pose_runs", poses)
+    for label, runs in (("pose", poses), ("spatial", spatial), ("row pose", rows)):
         if (not isinstance(runs, list) or not runs
                 or any(not isinstance(run, list) or len(run) != 2
                        or any(type(n) is not int or n <= 0 for n in run)
@@ -92,14 +93,20 @@ def sample_runs(plan):
             or sum(n * count for n, count in poses) != plan["camera_poses"]):
         raise ValueError("invalid pose runs in sequence plan")
 
-    remaining = 0
+    remaining = row_remaining = 0
+    row_stream = iter(rows)
     stream = iter(spatial)
     for length, count in poses:
         while length:
             if not remaining:
                 remaining, spp = next(stream)
-            overlap = min(length, remaining)
-            yield overlap, count, count * spp
+            if not row_remaining:
+                row_remaining, per_row = next(row_stream)
+            if per_row > count:
+                raise ValueError("row pose count exceeds frame pose count")
+            overlap = min(length, remaining, row_remaining)
+            yield overlap, count, per_row * spp
+            row_remaining -= overlap
             length -= overlap
             remaining -= overlap
 
@@ -319,6 +326,7 @@ def plan_edit(path, root, request, weights, shared):
             if "spatial_runs" not in part or "total_samples_per_pixel" not in part:
                 raise ValueError("edit allocation requires spatial sample runs")
             pose_boundaries(part, [1])
+            plan.setdefault("row_pose_runs", []).extend(part.get("row_pose_runs", part["pose_runs"]))
             for name in ("pose_runs", "spatial_runs"):
                 plan.setdefault(name, []).extend(part[name])
             for name in ("camera_poses", "total_samples_per_pixel"):

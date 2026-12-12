@@ -324,6 +324,10 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
                 return "sequence frame must belong to its named shot";
         }
         const auto count = timing.camera_samples.size();
+        if (timing.bands < 1 || timing.bands > config.height || count % timing.bands != 0 ||
+            !std::isfinite(timing.readout_frames) || std::abs(timing.readout_frames) > 1 ||
+            (timing.bands == 1) != (timing.readout_frames == 0) || (timing.bands > 1 && count == 0))
+            return "invalid rolling shutter bands or readout duration";
         if (timing.scene_frame) {
             if (!core::ValidSceneFrame(*timing.scene_frame) ||
                 timing.scene_samples.size() != count ||
@@ -333,16 +337,19 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
         } else if (!timing.scene_samples.empty()) {
             return "source samples require a scene frame";
         }
-        if (!timing.shutter_profile.empty() && (timing.shutter_profile.size() != count ||
-                                                !core::ValidShutterProfile(timing.shutter_profile)))
+        if (!timing.shutter_profile.empty() &&
+            (timing.shutter_profile.size() != timing.SamplesPerBand() ||
+             !core::ValidShutterProfile(timing.shutter_profile)))
             return "invalid shutter profile or mismatched camera samples";
         if (count == 0) {
             if (timing.shutter_angle != 0) return "shutter angle requires camera samples";
         } else {
             if (config.color_mode != core::color_modes::Mode::TrueColor)
                 return "camera shutter requires TrueColor radiance";
+            const bool instantaneous = timing.bands > 1 && timing.SamplesPerBand() == 1;
             if (count < 2 || count > 4096 ||
-                !(timing.shutter_angle > 0 && timing.shutter_angle <= 360))
+                (instantaneous ? timing.shutter_angle != 0
+                               : !(timing.shutter_angle > 0 && timing.shutter_angle <= 360)))
                 return "invalid camera shutter angle or sample count";
             auto sample = config;
             sample.frame_timing.reset();
@@ -986,17 +993,21 @@ base::Expected<void> RenderSession::PrepareOrbit() {
             if (moved || pose.opposite_sky != first.opposite_sky) stationary_opposite_sky_ = false;
         }
         orbit_poses_.push_back(pose);
-        orbit_weight_ += weight;
+        ++orbit_bands_.back().count;
+        orbit_bands_.back().weight += weight;
     };
     if (config_.frame_timing && !config_.frame_timing->camera_samples.empty()) {
         const auto& poses = config_.frame_timing->camera_samples;
+        const auto stride = config_.frame_timing->SamplesPerBand();
         for (std::size_t start = 0; start < poses.size();) {
+            if (start % stride == 0) orbit_bands_.push_back({orbit_poses_.size(), 0, 0});
             auto end = start + 1;
-            while (end < poses.size() && poses[start] == poses[end]) ++end;
+            while (end % stride != 0 && poses[start] == poses[end]) ++end;
             append_pose(poses[start], config_.frame_timing->PoseWeight(start, end));
             start = end;
         }
     } else {
+        orbit_bands_.push_back({0, 0, 0});
         append_pose(config_, 1);
     }
     // A replay-only owner skipped kernel preparation. An explicit import
@@ -1398,19 +1409,28 @@ void RenderSession::RenderExposure() {
     shot.output_path = SessionConfig{}.output_path;
     const auto pixels = static_cast<std::size_t>(shot.width) * shot.height;
     std::vector<double> sum(3 * pixels);
-    double total_weight = 0;
+    const auto& timing = *config_.frame_timing;
+    const auto stride = timing.SamplesPerBand();
+    std::vector<double> weights(timing.bands);
     for (std::size_t start = 0; start < cameras.size();) {
         if (IsStopping()) break;
         const auto& camera = cameras[start];
         // The spatial sample pattern is fixed. A hold or clamped
         // endpoint can occupy many identical consecutive shutter intervals.
         auto end = start + 1;
-        while (end < cameras.size() && cameras[end] == camera) ++end;
-        const auto weight = config_.frame_timing->PoseWeight(start, end);
-        total_weight += weight;
+        const int band = static_cast<int>(start / stride);
+        const int first_row = timing.FirstRow(band, shot.height);
+        const int end_row = timing.FirstRow(band + 1, shot.height);
+        while (end % stride != 0 && cameras[end] == camera) ++end;
+        const auto weight = timing.PoseWeight(start, end);
+        weights[band] += weight;
         static_cast<SessionCamera&>(shot) = camera;
         auto sample = std::make_shared<RenderSession>(starfield_);
         sample->linear_only_ = true;
+        if (timing.bands > 1 && !shot.orbit_cache && shot.backend == RenderBackend::Cpu) {
+            sample->first_row_ = first_row;
+            sample->end_row_ = end_row;
+        }
         if (auto result = sample->Configure(shot); !result) {
             RecordFailure(result.error());
             fsm_.Process(SessionEvent::Error);
@@ -1436,7 +1456,9 @@ void RenderSession::RenderExposure() {
         }
         if (!sample->GetDisplayBuffer().ReadFloatData([&](std::span<const float> data) {
                 if (data.size() != 4 * pixels) return false;
-                for (std::size_t i = 0; i < pixels; ++i)
+                const auto begin = static_cast<std::size_t>(first_row) * shot.width;
+                const auto limit = static_cast<std::size_t>(end_row) * shot.width;
+                for (std::size_t i = begin; i < limit; ++i)
                     for (std::size_t c = 0; c < 3; ++c) sum[3 * i + c] += weight * data[4 * i + c];
                 return true;
             })) {
@@ -1449,10 +1471,16 @@ void RenderSession::RenderExposure() {
     if (!IsStopping()) {
         display_.Initialise(shot.width, shot.height);
         display_.MutateFloatData([&](std::vector<float>& data) {
-            for (std::size_t i = 0; i < pixels; ++i) {
-                for (std::size_t c = 0; c < 3; ++c)
-                    data[4 * i + c] = static_cast<float>(sum[3 * i + c] / total_weight);
-                data[4 * i + 3] = 1.0f;
+            for (int band = 0; band < timing.bands; ++band) {
+                const auto begin =
+                    static_cast<std::size_t>(timing.FirstRow(band, shot.height)) * shot.width;
+                const auto limit =
+                    static_cast<std::size_t>(timing.FirstRow(band + 1, shot.height)) * shot.width;
+                for (std::size_t i = begin; i < limit; ++i) {
+                    for (std::size_t c = 0; c < 3; ++c)
+                        data[4 * i + c] = static_cast<float>(sum[3 * i + c] / weights[band]);
+                    data[4 * i + 3] = 1.0f;
+                }
             }
         });
     }

@@ -818,7 +818,7 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                                                                   hit.r, hit.temperature,
                                                                   hit.redshift};
                                 const auto value = ShadeDiskEvent(
-                                    event, orbit_ ? orbit_poses_.front()
+                                    event, orbit_ ? FirstOrbitPose(py_coord)
                                                   : OrbitPose{.azimuth = 0,
                                                               .time = config_.observer_time_m,
                                                               .cosine = 1,
@@ -856,7 +856,7 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                                         for (int i = 0; i < 3; ++i)
                                             layer.rgb[i] = trace_result.volumetric_emission[i];
                                     }
-                                    if (!ResolveOrbitSample(*slot, orbit_poses_.front(), esc))
+                                    if (!ResolveOrbitSample(*slot, FirstOrbitPose(py_coord), esc))
                                         return fail_sample("invalid orbit sky projection");
                                 } else {
                                     esc = ShadeEscaped(trace_result);
@@ -946,6 +946,8 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
         std::array<DiskScratch, 8> colours{};
         std::size_t output = 0;
         for (int y = tile.y; y < tile.y + tile.height; ++y) {
+            const auto& band = OrbitBandAt(y);
+            const auto poses = std::span(orbit_poses_).subspan(band.start, band.count);
             auto slot = (static_cast<std::size_t>(y) * config_.width + tile.x) * spp;
             for (int x = tile.x; x < tile.x + tile.width; ++x, slot += spp) {
                 if (IsStopping())
@@ -957,8 +959,8 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
                 }
                 PixelResult mean{};
                 std::array<double, 3> exposure{};
-                for (std::size_t i = 0; i < orbit_poses_.size(); ++i) {
-                    const auto& pose = orbit_poses_[i];
+                for (std::size_t i = 0; i < poses.size(); ++i) {
+                    const auto& pose = poses[i];
                     if (i == 0 && !reuse_orbit_) {
                         mean = cache.pixels[0];
                     } else {
@@ -982,7 +984,7 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
                         mean = {sum.r * inverse, sum.g * inverse, sum.b * inverse};
                     }
                     if (i == 0) {
-                        if (orbit_poses_.size() == 1) break;
+                        if (poses.size() == 1) break;
                         // A hold in sky orientation only needs repeated work
                         // for pixels containing evolving disk events.
                         const auto samples = orbit_samples_.subspan(slot, spp);
@@ -1000,10 +1002,10 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
                     exposure[0] += pose.weight * mean.r;
                     exposure[1] += pose.weight * mean.g;
                     exposure[2] += pose.weight * mean.b;
-                    if (i + 1 == orbit_poses_.size())
-                        mean = {static_cast<float>(exposure[0] / orbit_weight_),
-                                static_cast<float>(exposure[1] / orbit_weight_),
-                                static_cast<float>(exposure[2] / orbit_weight_)};
+                    if (i + 1 == poses.size())
+                        mean = {static_cast<float>(exposure[0] / band.weight),
+                                static_cast<float>(exposure[1] / band.weight),
+                                static_cast<float>(exposure[2] / band.weight)};
                 }
                 pixels[output++] = mean.r;
                 pixels[output++] = mean.g;
@@ -1016,7 +1018,10 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
     const int edge = UsesPhysicalPointDetector() ? kPointDetectorBlockEdge : 1;
     // Walk block intersections rather than image rows so the bounded cache is
     // sufficient even at high SPP. Anchors always refer to the complete frame.
-    for (int y = (tile.y / edge) * edge; y < tile.y + tile.height; y += edge) {
+    const int first = std::max(tile.y, first_row_);
+    const int end = end_row_ ? std::min(tile.y + tile.height, end_row_) : tile.y + tile.height;
+    if (first >= end) return pixels;
+    for (int y = (first / edge) * edge; y < end; y += edge) {
         for (int x = (tile.x / edge) * edge; x < tile.x + tile.width; x += edge) {
             if (IsStopping())
                 return base::Fail(base::ErrorDomain::kPhysics, "shade tile", "render cancelled");
@@ -1025,8 +1030,7 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
                                         std::min(edge, config_.height - y), tracer, cache);
                 if (!block) return std::unexpected(block.error());
             }
-            for (int py = std::max(y, tile.y); py < std::min(y + edge, tile.y + tile.height);
-                 ++py) {
+            for (int py = std::max(y, first); py < std::min(y + edge, end); ++py) {
                 for (int px = std::max(x, tile.x); px < std::min(x + edge, tile.x + tile.width);
                      ++px) {
                     const auto& pixel = cache.pixels[(py - y) * cache.width + px - x];

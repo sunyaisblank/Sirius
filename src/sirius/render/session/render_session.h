@@ -360,10 +360,16 @@ struct SessionConfig : SessionCamera {
         std::vector<core::ShutterSample> shutter_profile{};
         std::optional<double> scene_frame{};
         std::vector<double> scene_samples{};
+        // Samples are band-major, ordered top to bottom even when time runs upward.
+        int bands = 1;
+        double readout_frames = 0;
+        std::size_t SamplesPerBand() const { return camera_samples.size() / bands; }
+        int FirstRow(int band, int height) const { return (band * height + bands - 1) / bands; }
         double PoseWeight(std::size_t first, std::size_t end) const {
             if (shutter_profile.empty()) return static_cast<double>(end - first);
             double weight = 0;
-            for (; first < end; ++first) weight += shutter_profile[first].weight;
+            for (; first < end; ++first)
+                weight += shutter_profile[first % shutter_profile.size()].weight;
             return weight;
         }
     };
@@ -582,6 +588,8 @@ class RenderSession {
     void ScheduleNextTile();
     void RenderExposure();
     bool linear_only_ = false;
+    // Only an uncached CPU exposure child may omit rows.
+    int first_row_ = 0, end_row_ = 0;
     std::atomic<std::shared_ptr<RenderSession>> active_sample_;
     void RenderTile(Tile* tile);
     void PublishCompletedTile(int x, int y, int width, int height, std::span<const float> rgba);
@@ -661,7 +669,16 @@ class RenderSession {
         float temperature_scale = core::kDefaultDiskTemperatureKelvin;
     };
     std::vector<OrbitPose> orbit_poses_;
-    double orbit_weight_ = 0;
+    struct OrbitBand {
+        std::size_t start, count;
+        double weight;
+    };
+    std::vector<OrbitBand> orbit_bands_;
+    const OrbitBand& OrbitBandAt(int y) const {
+        return orbit_bands_[orbit_bands_.size() == 1 ? 0
+                                                     : y * orbit_bands_.size() / config_.height];
+    }
+    const OrbitPose& FirstOrbitPose(int y) const { return orbit_poses_[OrbitBandAt(y).start]; }
     bool separate_exposure_ = false;
     core::SkyOrientation sky_, opposite_sky_;
     bool stationary_sky_ = true, stationary_opposite_sky_ = true;

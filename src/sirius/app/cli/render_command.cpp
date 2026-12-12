@@ -697,7 +697,8 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     render::OrbitMapSet<std::pair<render::SessionCamera, int>, Estimate> maps(orbit_budget_);
     std::optional<std::string> cache_issue;
     bool spherical = false, thermal = false;
-    int shutter_frames = 0, batched_frames = 0;
+    int shutter_frames = 0, batched_frames = 0, scanned_frames = 0;
+    std::vector<std::pair<int, int>> row_pose_runs;
     std::vector<std::pair<int, int>> pose_runs, spatial_runs;
     const auto append_run = [](auto& runs, int value) {
         if (runs.empty() || runs.back().second != value)
@@ -777,14 +778,18 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
                             compatible.error().Description());
         }
 #endif
-        if (info.shutter.samples > 1 && shot.color_mode != "TrueColor")
+        if (info.shutter.PoseCount() > 1 && shot.color_mode != "TrueColor")
             return fail("camera shutter requires TrueColor radiance");
+        if (info.shutter.bands > shot.render.height)
+            return fail("shutter bands cannot exceed the image height");
+        if (info.shutter.bands > 1) ++scanned_frames;
         const auto before = poses;
+        int band_poses = 0, max_row_poses = 0;
         // A persisted map must cover every shutter pose of its frame.
         bool single_map = true;
         std::optional<render::SessionCamera> previous;
         std::optional<render::SessionCamera> shutter_reference;
-        if (plan_sequence_ && info.shutter.samples > 1) {
+        if (plan_sequence_ && info.shutter.PoseCount() > 1) {
             ++shutter_frames;
             if (orbit_budget_) {
                 auto centre = MakeSessionCamera(shot);
@@ -793,11 +798,11 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
                     render::OrbitCache::ReferenceCamera(*centre, spherical, thermal);
             }
         }
-        for (int i = 0; i < info.shutter.samples; ++i) {
-            if (info.shutter.samples == 1 && !plan_sequence_ && !map_path_) break;
+        for (int i = 0; i < info.shutter.PoseCount(); ++i) {
+            if (info.shutter.PoseCount() == 1 && !plan_sequence_ && !map_path_) break;
             const auto pose =
-                info.shutter.samples > 1 ? sequence->SampleShutter(shot, index, i) : shot;
-            if (info.shutter.samples > 1) {
+                info.shutter.PoseCount() > 1 ? sequence->SampleShutter(shot, index, i) : shot;
+            if (info.shutter.PoseCount() > 1) {
                 const auto issues = ConfigLoader::Validate(pose);
                 if (!issues.empty())
                     return fail("frame " + std::to_string(index) + " shutter sample " +
@@ -808,7 +813,12 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             if (!camera) return fail(camera.error().Description());
             camera->observer_time_m = sequence->ObserverTime(index, i);
             // RenderExposure coalesces adjacent equal poses within a frame.
+            if (i % info.shutter.samples == 0) {
+                previous.reset();
+                band_poses = 0;
+            }
             if (previous == *camera) continue;
+            max_row_poses = std::max(max_row_poses, ++band_poses);
             previous = *camera;
             ++poses;
             // A different spatial pattern invalidates the ray map even at a fixed pose.
@@ -823,10 +833,11 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         }
         // Count adjacent equal shutter poses just once. The full sequence
         // fits in 64 bits per pixel even with 4096 x 4096 samples per frame.
-        samples += (poses - before) * spp;
+        samples += static_cast<std::uint64_t>(max_row_poses) * spp;
         if (pose_runs_) {
             append_run(pose_runs, static_cast<int>(poses - before));
             append_run(spatial_runs, spp);
+            append_run(row_pose_runs, max_row_poses);
         }
         if (map_runs_) {
             auto& file = maps.Current().file;
@@ -909,10 +920,12 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
                                    {"shutter_frames", shutter_frames},
                                    {"batched_shutter_frames", batched_frames},
                                    {"shutter_accumulator_bytes", accumulator_bytes}};
+            if (scanned_frames) plan["rolling_shutter_frames"] = scanned_frames;
             if (map_runs_) plan["map_runs"] = map_runs;
             if (pose_runs_) {
                 plan["pose_runs"] = pose_runs;
                 plan["spatial_runs"] = spatial_runs;
+                if (scanned_frames) plan["row_pose_runs"] = row_pose_runs;
             }
             std::cout << plan.dump(2) << '\n';
         } else {
@@ -970,9 +983,11 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
         if (!info.name.empty()) timing.shot = {info.name, info.first, info.frames};
         timing.scene_frame = info.scene_frame;
         timing.shutter_angle = info.shutter.angle;
+        timing.bands = info.shutter.bands;
+        timing.readout_frames = info.shutter.readout_frames;
         if (info.shutter.profile) timing.shutter_profile = *info.shutter.profile;
-        if (info.shutter.samples > 1) {
-            for (int i = 0; i < info.shutter.samples; ++i) {
+        if (info.shutter.PoseCount() > 1) {
+            for (int i = 0; i < info.shutter.PoseCount(); ++i) {
                 const auto pose = program.SampleShutter(config, frame->index, i);
                 auto camera = MakeSessionCamera(pose);
                 if (!camera)
@@ -1055,9 +1070,13 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
                                          {"first", info.first},
                                          {"frames", info.frames},
                                          {"frame", frame->index - info.first}};
-            if (info.shutter.samples > 1)
+            if (info.shutter.PoseCount() > 1)
                 j["sequence"]["shutter"] = {{"angle", info.shutter.angle},
                                             {"samples", info.shutter.samples}};
+            if (info.shutter.bands > 1) {
+                j["sequence"]["shutter"]["bands"] = info.shutter.bands;
+                j["sequence"]["shutter"]["readout_frames"] = info.shutter.readout_frames;
+            }
             if (info.shutter.profile)
                 for (const auto& sample : *info.shutter.profile)
                     j["sequence"]["shutter"]["profile"].push_back({sample.phase, sample.weight});

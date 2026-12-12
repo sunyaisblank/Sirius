@@ -1112,8 +1112,8 @@ sequence with a shutter. Both override the corresponding shutter settings
 at the frame centre, using the same local frame numbers as camera tracks.
 
 - `shutterAngle` changes the exposure duration in degrees. Keys and Bézier
-  controls must stay in [0, 360]. At zero Sirius renders a single sharp
-  pose, omits shutter metadata and skips the temporal integration. A changing
+  controls must stay in [0, 360]. At zero a global shutter renders a single
+  sharp pose and a rolling shutter retains one pose per band. A changing
   angle preserves the brightness of a constant source.
 - `shutterSamples` sets the number of uniformly spaced samples. Each key
   holds its integer count from 2 to 4096 until the next key. Use
@@ -1133,6 +1133,28 @@ from opening to closing. Phases must increase strictly between 0 and 1.
 Each weight is positive and within the normal binary32 range. The renderer
 divides by the sum of the weights, so scaling all weights equally preserves
 the exposure. The EXR shutter metadata and final CLI JSON retain the profile.
+
+For a rolling shutter add both `bands` and `readoutFrames` to the shutter.
+The [Kerr scan](scripts/scenes/kerr-scan.json) uses 192 horizontal bands
+and a readout lasting 0.9 frames. At 192 rows every row has its own time.
+Positive values scan down and negative values scan up. The magnitude
+must be greater than zero and at most one. Use 2 to image-height bands
+with at most 4096 total samples across bands per frame. Each band uses
+the same sample count or weighted profile. For instantaneous sampling
+set `"angle": 0, "samples": 1`.
+
+```bash
+sirius render --cpu -m Kerr -a 0.9 -w 384 -h 192 -s 4 --tile-size 16 \
+  --bloom 0.11 --exposure 0.68 --orbit-cache-mib 16 \
+  --sequence scripts/scenes/kerr-scan.json -o 'renders/scan/scan-{frame}.png'
+```
+
+Check `--plan-sequence --pose-runs` before increasing the number of bands.
+The plan counts all poses in `pose_runs` and the maximum per row in
+`row_pose_runs`. Worker allocation uses the latter with spatial sampling.
+A shared orbit map keeps this example to one geometry pass. Separate
+Vulkan exposures and changing orbit maps can require full frames for
+individual band poses, so try a few bands first on those paths.
 
 The [two-pulse example](scripts/scenes/kerr-pulses.json) samples the start
 and end of a full-frame exposure. The second pulse contributes twice as

@@ -11,6 +11,31 @@
 
 namespace sirius::app::test {
 
+TEST(CameraSequence, RollingShutterOffsetsAndLimits) {
+    std::istringstream input(
+        R"({"frames":3,"fps":24,"shutter":{"angle":180,"bands":3,"readoutFrames":0.75,"profile":[[0.25,1],[0.75,3]]},"tracks":{"shutterAngle":[[0,0],[1,180]],"diskTemperature":[[0,4000],[2,6000]]}})");
+    const auto seq = CameraSequence::Read(input);
+    ASSERT_TRUE(seq) << seq.error();
+    auto scan = seq->ShotAt(1).shutter;
+    EXPECT_EQ(scan.PoseCount(), 6);
+    EXPECT_DOUBLE_EQ(scan.Offset(0), -.375);
+    EXPECT_DOUBLE_EQ(scan.Offset(5), .375);
+    EXPECT_EQ(seq->SampleShutter(SiriusConfig::Defaults(), 1, 0).metric.disk_temperature, 4625);
+    scan.readout_frames = -.75;
+    EXPECT_DOUBLE_EQ(scan.Offset(0), .125);
+    EXPECT_EQ(seq->ShotAt(0).shutter.PoseCount(), 3);
+    EXPECT_DOUBLE_EQ(seq->ShotAt(0).shutter.Offset(2), .25);
+    for (const char* bad :
+         {R"("bands":1,"readoutFrames":1)", R"("bands":2,"readoutFrames":0)",
+          R"("bands":2,"readoutFrames":-1.1)", R"("bands":2049,"readoutFrames":1)", R"("bands":3)",
+          R"("readoutFrames":1)"}) {
+        std::istringstream invalid(
+            std::string(R"({"frames":3,"fps":24,"shutter":{"angle":180,"samples":2,)") + bad +
+            R"(},"tracks":{"fov":[[0,50]]}})");
+        EXPECT_FALSE(CameraSequence::Read(invalid)) << bad;
+    }
+}
+
 TEST(CameraSequence, ThermalAndAtmosphereCurvesSampleEveryPhaseAndResetAtCuts) {
     std::istringstream input(R"({"fps":24,"shutter":{"angle":360,"samples":2},"shots":[
         {"name":"flare","frames":3,"tracks":{"diskTemperature":[[0,3000],[2,11000]],

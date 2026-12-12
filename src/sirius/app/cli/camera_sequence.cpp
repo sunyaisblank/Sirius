@@ -143,11 +143,23 @@ core::OrbitingSpot ParseSpot(const Json& value) {
 }
 
 CameraSequence::Shutter ParseShutter(const Json& value) {
-    if (!value.is_object() || value.size() != 2 || !value.contains("angle") ||
-        !value.at("angle").is_number() || !(value.contains("samples") || value.contains("profile")))
+    const bool scan = value.contains("readoutFrames");
+    if (!value.is_object() || value.size() != (scan ? 4u : 2u) || !value.contains("angle") ||
+        scan != value.contains("bands") || !value.at("angle").is_number() ||
+        !(value.contains("samples") || value.contains("profile")))
         throw std::invalid_argument("shutter requires angle and either samples or profile");
     CameraSequence::Shutter shutter;
     shutter.angle = value.at("angle").get<double>();
+    if (scan) {
+        if (!value.at("readoutFrames").is_number())
+            throw std::invalid_argument("readoutFrames must be numeric");
+        shutter.readout_frames = value.at("readoutFrames").get<double>();
+        shutter.bands = Index(value.at("bands"));
+        if (!(std::abs(shutter.readout_frames) > 0 && std::abs(shutter.readout_frames) <= 1) ||
+            shutter.bands < 2 || shutter.bands > 4096)
+            throw std::invalid_argument(
+                "expected 2..4096 bands and signed readoutFrames with magnitude in (0,1]");
+    }
     if (value.contains("profile")) {
         const auto& entries = value.at("profile");
         if (!entries.is_array() || entries.size() < 2 || entries.size() > 4096)
@@ -169,9 +181,11 @@ CameraSequence::Shutter ParseShutter(const Json& value) {
     } else {
         shutter.samples = Index(value.at("samples"));
     }
-    if (shutter.samples < 2 || shutter.samples > 4096 ||
+    if (scan && shutter.angle == 0 && shutter.samples == 1) return shutter;
+    if (shutter.samples < 2 || shutter.samples > 4096 / shutter.bands ||
         !(shutter.angle > 0 && shutter.angle <= 360))
-        throw std::invalid_argument("expected 2..4096 shutter samples and angle in (0, 360]");
+        throw std::invalid_argument(
+            "expected at least two shutter samples, at most 4096 poses and angle in (0, 360]");
     return shutter;
 }
 
@@ -320,11 +334,12 @@ void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) {
             Key parsed{frame, key[1].get<double>()};
             if (count || spatial) {
                 const int minimum = spatial ? 1 : 2;
-                if (!key[1].is_number_unsigned() || parsed.value < minimum || parsed.value > 4096 ||
-                    (key.size() == 3 && key[2] != "hold"))
-                    throw std::invalid_argument(name + " expects integer counts in [" +
-                                                std::to_string(minimum) +
-                                                ",4096] and hold interpolation");
+                const int maximum = spatial ? 4096 : 4096 / shot.info.shutter.bands;
+                if (!key[1].is_number_unsigned() || parsed.value < minimum ||
+                    parsed.value > maximum || (key.size() == 3 && key[2] != "hold"))
+                    throw std::invalid_argument(
+                        name + " expects integer counts in [" + std::to_string(minimum) + "," +
+                        std::to_string(maximum) + "] and hold interpolation");
                 parsed.outgoing = Curve::Hold;
             } else if (key.size() == 3) {
                 const auto& curve = key[2];
@@ -416,8 +431,10 @@ double CameraSequence::ObserverTime(int frame, int sample) const {
 }
 
 double CameraSequence::Shutter::Offset(int sample) const {
-    const double phase = profile ? (*profile)[sample].phase : (sample + 0.5) / samples;
-    return (phase - 0.5) * (angle / 360.0);
+    const int local = sample % samples;
+    const double phase = profile ? (*profile)[local].phase : (local + 0.5) / samples;
+    const double centre = ((sample / samples + .5) / bands - .5) * readout_frames;
+    return centre + (phase - 0.5) * (angle / 360.0);
 }
 
 const CameraSequence::Shot& CameraSequence::FindShot(double frame) const {
@@ -431,10 +448,10 @@ const CameraSequence::Shot& CameraSequence::FindShot(double frame) const {
 CameraSequence::Shutter CameraSequence::Shot::ShutterAt(int local_frame) const {
     // All phases use the frame centre to resolve the same exposure interval.
     const double angle = shutter_angle ? shutter_angle->Evaluate(local_frame) : info.shutter.angle;
-    if (angle == 0) return {};
+    if (angle == 0) return {1, 0, {}, info.shutter.bands, info.shutter.readout_frames};
     const int samples = shutter_samples ? static_cast<int>(shutter_samples->Evaluate(local_frame))
                                         : info.shutter.samples;
-    return {samples, angle, info.shutter.profile};
+    return {samples, angle, info.shutter.profile, info.shutter.bands, info.shutter.readout_frames};
 }
 
 CameraSequence::ShotInfo CameraSequence::ShotAt(int frame) const {

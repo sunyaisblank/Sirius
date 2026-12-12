@@ -414,6 +414,48 @@ static sirius::core::DiskEmission EmissionRings() {
     return {2, {{2, {{-100, .5, Curve::Smooth}, {100, 1.5}}}, {20, {{-100, 1.5}, {100, 1}}}}};
 }
 
+TEST(RenderSessionProbe, RollingShutterMatchesIndividualExposuresAcrossUnevenBands) {
+    using namespace sirius::render;
+    const ScopedTemporaryDirectory directory("sirius-scan");
+    auto texture = std::make_shared<StarfieldTexture>();
+    int index = 0;
+    const auto render = [&](SessionConfig shot) {
+        shot.write_output = true;
+        shot.output_path = (directory.path() / (std::to_string(++index) + ".exr")).string();
+        RenderSession session(texture);
+        EXPECT_TRUE(session.Configure(shot));
+        EXPECT_EQ(session.Execute(), SessionState::Complete) << session.GetErrorMessage();
+        return session.GetDisplayBuffer().SnapshotFloatData();
+    };
+    auto a = DiskCompositionConfig(.7);
+    a.observer_azimuth = 0;
+    a.disk_emission = EmissionRings();
+    a.observer_time_m = 8;
+    auto b = a;
+    b.observer_time_m = 100;
+    auto shot = a;
+    shot.frame_timing = {27, 24, 180, {a, b}};
+    shot.frame_timing->shutter_profile = {{.25, 1}, {.75, 3}};
+    auto expected = render(shot);
+    shot.frame_timing->camera_samples = {b, a};
+    auto lower = render(shot);
+    ASSERT_NE(expected, lower);
+    ASSERT_EQ(expected.size(), 36u);
+    ASSERT_EQ(lower.size(), 36u);
+    std::copy(lower.begin() + 24, lower.end(), expected.begin() + 24);
+    shot.frame_timing->camera_samples = {a, b, b, a};
+    shot.frame_timing->bands = 2;
+    EXPECT_TRUE(SessionConfigIssue(shot));
+    shot.frame_timing->readout_frames = -.75;
+    EXPECT_EQ(render(shot), expected);
+    shot.orbit_cache = std::make_shared<OrbitCache>(OrbitCache::RequiredBytes(3, 3, 1));
+    EXPECT_EQ(render(shot), expected);
+    EXPECT_EQ(render(shot), expected);
+    const auto meta = nlohmann::json::parse(SequenceFrameJson(shot));
+    EXPECT_EQ(meta["shutter"]["poses"][2]["band"], 1);
+    EXPECT_EQ(meta["shutter"]["samples"], 2);
+}
+
 TEST(RenderSessionProbe, RetardedRingsMatchIndependentDiskTransferAndCachedShutter) {
     using namespace sirius::render;
     auto texture = std::make_shared<StarfieldTexture>();
@@ -662,6 +704,15 @@ TEST(RenderSessionProbe, DiskSpotVulkanRetainsEmissionTimeOnMapHits) {
         ASSERT_EQ(pixels.size(), previous.size());
         for (std::size_t i = 0; i < pixels.size(); ++i)
             EXPECT_EQ(pixels[i], static_cast<float>((3. * before[i] + 5. * previous[i]) / 8.)) << i;
+        config.frame_timing = {2, 24, 0, {earlier, config}};
+        config.frame_timing->bands = 2;
+        config.frame_timing->readout_frames = .75;
+        const auto scan = RenderVulkanToDisplay(config, display, {}, {}, {}, texture);
+        ASSERT_TRUE(scan) << scan.error().Description();
+        EXPECT_EQ(scan->queue_submissions, 0u);
+        auto expected = before;
+        std::copy(previous.begin() + 24, previous.end(), expected.begin() + 24);
+        EXPECT_EQ(display.SnapshotFloatData(), expected);
     }
 
 #else

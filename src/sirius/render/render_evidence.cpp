@@ -199,8 +199,13 @@ std::string SequenceFrameJson(const SessionConfig& config) {
     if (!timing.camera_samples.empty()) {
         auto& shutter = frame["shutter"];
         shutter = {{"angle", timing.shutter_angle},
-                   {"samples", timing.camera_samples.size()},
+                   {"samples", timing.SamplesPerBand()},
                    {"filter", "centered_box_midpoints"}};
+        if (timing.bands > 1) {
+            shutter["bands"] = timing.bands;
+            shutter["readout_frames"] = timing.readout_frames;
+            shutter["row_order"] = "top_to_bottom";
+        }
         if (!timing.shutter_profile.empty()) {
             shutter["filter"] = "weighted_samples";
             for (const auto& sample : timing.shutter_profile)
@@ -218,6 +223,7 @@ std::string SequenceFrameJson(const SessionConfig& config) {
                                         {"aperture", pose.camera_aperture},
                                         {"focus_distance", pose.camera_focus_distance},
                                         {"focal_length", pose.camera_focal_length}});
+            if (timing.bands > 1) shutter["poses"].back()["band"] = i / timing.SamplesPerBand();
             if (timing.scene_frame)
                 shutter["poses"].back()["scene_frame"] = timing.scene_samples.at(i);
             RecordCameraControls(shutter["poses"].back(), pose);

@@ -527,6 +527,15 @@ when the binary32 emitted temperature, frequency shift and kelvin scale
 match bit for bit. Other colour parameters are fixed for the tile. Every
 shutter sample still participates in the ordered linear sum.
 
+Rolling shutter poses are stored in top-to-bottom band order. Row `y`
+belongs to band `b = floor(y * bands / height)`. The centre offset in
+playback frames is `((b + 0.5) / bands - 0.5) * readoutFrames`. Each phase
+adds its exposure offset before camera retiming and disk clock evaluation.
+Coalescing and linear weight normalisation restart at each band boundary.
+The shared orbit path selects a pose span by row. Separate CPU exposures
+without a cache restrict shading to intersecting detector blocks and
+accumulate only the band's rows. Postprocessing sees the assembled frame.
+
 Each shutter state includes disk temperature scale and the atmospheric
 height ratio, flaring exponent and reference optical depth. EXR sequence
 metadata records these inputs for the centre and each phase. A temperature

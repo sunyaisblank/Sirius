@@ -31,6 +31,9 @@ class CameraSequence {
         double angle = 0;
         // A timeline may share one profile across many short shots.
         std::shared_ptr<const std::vector<core::ShutterSample>> profile{};
+        int bands = 1;
+        double readout_frames = 0;
+        int PoseCount() const { return samples * bands; }
         double Offset(int sample) const;
     };
     struct ShotInfo {
