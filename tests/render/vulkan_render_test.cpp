@@ -1353,6 +1353,44 @@ TEST(VulkanRenderSession, CpuVulkanAgreeOnMorrisThorneGeometryWithinStatisticalB
         << "throat-shadow fractions diverge between the backends";
 }
 
+TEST(VulkanRenderSession, DirectSequenceRefreshesSameSizePointCatalogue) {
+    using namespace sirius::render;
+    const auto devices = EnumerateVulkanDevices();
+    ASSERT_TRUE(devices) << devices.error().Description();
+    if (devices->empty()) GTEST_SKIP() << "no Vulkan device present";
+    ScopedEnvironmentVariable precision("SIRIUS_PRECISION", "fp32");
+    SessionConfig scene;
+    scene.backend = RenderBackend::Vulkan;
+    scene.metric_id = sirius::core::MetricId::Alcubierre;
+    scene.warp_velocity = 0;
+    scene.black_hole_mass = 0;
+    scene.enable_disk = false;
+    scene.width = scene.height = 8;
+    scene.samples_per_pixel = 1;
+    scene.point_starfield = true;
+    scene.point_starfield_config.star_count = 4096;
+    DisplayBuffer display;
+    display.Initialise(scene.width, scene.height);
+    auto texture = std::make_shared<StarfieldTexture>();
+    const auto first = RenderVulkanToDisplay(scene, display, {}, {}, {}, texture);
+    ASSERT_TRUE(first) << first.error().Description();
+    ASSERT_TRUE(first->point_catalogue_uploaded);
+    EXPECT_FALSE(first->starfield_uploaded);
+    const auto original = display.SnapshotFloatData();
+    const auto repeat = RenderVulkanToDisplay(scene, display, {}, {}, {}, texture);
+    ASSERT_TRUE(repeat) << repeat.error().Description();
+    if (OrbitCache::ResolveVulkanDevice()) {
+        EXPECT_FALSE(repeat->point_catalogue_uploaded);
+    }
+    EXPECT_EQ(original, display.SnapshotFloatData());
+    ++scene.point_starfield_config.seed;
+    const auto changed = RenderVulkanToDisplay(scene, display, {}, {}, {}, texture);
+    ASSERT_TRUE(changed) << changed.error().Description();
+    EXPECT_TRUE(changed->point_catalogue_uploaded);
+    EXPECT_EQ(first->explicit_buffer_allocation_bytes, changed->explicit_buffer_allocation_bytes);
+    EXPECT_NE(original, display.SnapshotFloatData());
+}
+
 TEST(VulkanRenderSession, DirectEllisRollAndSheetGainsFollowEachEscape) {
     using namespace sirius::render;
     const auto devices = EnumerateVulkanDevices();
@@ -1377,6 +1415,8 @@ TEST(VulkanRenderSession, DirectEllisRollAndSheetGainsFollowEachEscape) {
     auto texture = std::make_shared<StarfieldTexture>();
     const auto original = RenderVulkanToDisplay(scene, display, {}, {}, {}, texture);
     ASSERT_TRUE(original) << original.error().Description();
+    EXPECT_TRUE(original->starfield_uploaded);
+    EXPECT_FALSE(original->point_catalogue_uploaded);
     EXPECT_FALSE(original->retained_intervals);
     const auto before = display.SnapshotFloatData();
     const auto first = scene;
@@ -1386,7 +1426,8 @@ TEST(VulkanRenderSession, DirectEllisRollAndSheetGainsFollowEachEscape) {
     const auto rolled = RenderVulkanToDisplay(scene, display, {}, {}, {}, texture);
     ASSERT_TRUE(rolled) << rolled.error().Description();
     EXPECT_EQ(rolled->explicit_buffer_allocation_bytes, original->explicit_buffer_allocation_bytes);
-    if (original->initialization_dispatches != 0 && OrbitCache::ResolveVulkanDevice()) {
+    if (OrbitCache::ResolveVulkanDevice()) {
+        EXPECT_FALSE(rolled->starfield_uploaded);
         EXPECT_EQ(rolled->initialization_dispatches, 0);
     }
     const auto after = display.SnapshotFloatData();

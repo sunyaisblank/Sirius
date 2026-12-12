@@ -1082,6 +1082,34 @@ TEST(RenderSessionProbe, CompletionCallbackCanReenterLifecycleWithoutDeadlock) {
     EXPECT_FALSE(callback_configured);
 }
 
+TEST(RenderSessionProbe, SequenceCatalogueSharesImmutableSnapshotsAndRejectsInvalidRequests) {
+    sirius::render::StarfieldTexture texture;
+    sirius::core::PointStarfieldConfig request;
+    request.star_count = 100000;
+    auto concurrent =
+        std::async(std::launch::async, [&texture, request] { return texture.Catalogue(request); });
+    const auto first = texture.Catalogue(request);
+    ASSERT_TRUE(first);
+    EXPECT_EQ(first, concurrent.get());
+    ASSERT_EQ(first->Size(), request.star_count);
+    const auto initial_direction = first->Stars().front().direction_x;
+    auto invalid = request;
+    invalid.star_count = 0;
+    EXPECT_FALSE(texture.Catalogue(invalid));
+    EXPECT_EQ(first, texture.Catalogue(request));
+    ++request.seed;
+    const auto changed = texture.Catalogue(request);
+    ASSERT_TRUE(changed);
+    EXPECT_NE(first, changed);
+    EXPECT_NE(initial_direction, changed->Stars().front().direction_x);
+    EXPECT_EQ(initial_direction, first->Stars().front().direction_x);
+    request.max_distance_pc /= 2;
+    const auto nearer = texture.Catalogue(request);
+    ASSERT_TRUE(nearer);
+    EXPECT_NE(changed, nearer);
+    EXPECT_LT(nearer->Stars().front().distance_pc, changed->Stars().front().distance_pc);
+}
+
 TEST(RenderSessionProbe, PointStarfieldRejectsValuesItsGeneratorWouldClamp) {
     SessionConfig config;
     config.point_starfield = true;

@@ -370,6 +370,16 @@ struct DirectRenderOwner;
 // A sequence owns one decoded background. Once published, the pixels and
 // dimensions stay immutable until the last participating session releases them.
 class StarfieldTexture {
+  public:
+    // Keep one immutable catalogue per sequence. Existing readers retain
+    // their snapshot when a new configuration replaces the cached entry.
+    [[nodiscard]] std::shared_ptr<const core::StarfieldSpatialIndex> Catalogue(
+        const core::PointStarfieldConfig& config);
+
+  private:
+    bool Load(const std::string& path, bool verbose);
+    core::PointStarfieldConfig catalogue_config_;
+    std::shared_ptr<const core::StarfieldSpatialIndex> catalogue_;
     friend class RenderSession;
     friend struct DirectRenderOwner;
     std::shared_ptr<DirectRenderOwner> idle_direct_;
@@ -564,7 +574,6 @@ class RenderSession {
     // Starfield background texture (equirectangular RGBA).
     std::shared_ptr<StarfieldTexture> starfield_;
 
-    bool LoadStarfieldTexture(const std::string& path);
     void SampleStarfield(const core::SkyOrientation& sky, const core::Vec4& ray, float& r, float& g,
                          float& b) const;
 
@@ -572,7 +581,7 @@ class RenderSession {
     // the per-ray beam footprint (ray bundles on) or a pinhole sigma (bundles
     // off, the flicker baseline).
     std::unique_ptr<core::StarfieldGenerator> star_generator_;
-    std::unique_ptr<core::StarfieldSpatialIndex> star_index_;
+    std::shared_ptr<const core::StarfieldSpatialIndex> star_index_;
     std::shared_ptr<const KerrDetectorCatalogue> kerr_detector_catalogue_;
     mutable std::atomic<unsigned> active_point_detector_batches_{0};
     double pixel_angular_size_ = 0.0;  // fov / height, radians.

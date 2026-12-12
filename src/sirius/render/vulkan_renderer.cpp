@@ -34,8 +34,6 @@
 #include "sirius/render/trace_continuation.h"
 #include "sirius/render/trace_domain.h"
 
-#include "stb_image.h"
-
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -70,6 +68,18 @@ struct DirectRenderOwner {
     backend::KernelHandle kernel;
     std::array<std::uint64_t, 7> sizes;
     std::array<backend::BufferHandle, 7> bindings;
+
+    // An empty key denotes the sequence's immutable texture. A point
+    // catalogue can change content without changing any buffer size.
+    std::optional<core::PointStarfieldConfig> uploaded_catalogue;
+
+    static std::span<const unsigned char> Sky(StarfieldTexture& texture, int& width, int& height) {
+        const auto path = base::ResolveResource("assets/Starfield.png");
+        if (!path || !texture.Load(path->string(), false)) return {};
+        width = texture.width_;
+        height = texture.height_;
+        return {texture.pixels_.get(), static_cast<std::size_t>(width) * height * 4};
+    }
 
     static std::shared_ptr<DirectRenderOwner> Take(StarfieldTexture& texture) {
         std::lock_guard lock(texture.mutex_);
@@ -236,32 +246,6 @@ struct KernelScene {
     file.seekg(0);
     file.read(reinterpret_cast<char*>(words.data()), static_cast<std::streamsize>(size));
     return words;
-}
-
-// Loads and packs the equirectangular starfield to one uint32 (RGBA8) per texel,
-// matching the CPU path's byte layout. Returns an empty vector when the required
-// asset is missing or unreadable; the caller declines the request.
-[[nodiscard]] std::vector<std::uint32_t> LoadStarfield(int& out_width, int& out_height) {
-    const auto path = base::ResolveResource("assets/Starfield.png");
-    if (!path) {
-        out_width = 0;
-        out_height = 0;
-        return {};
-    }
-    int channels = 0;
-    unsigned char* pixels =
-        stbi_load(path->string().c_str(), &out_width, &out_height, &channels, 4);
-    if (pixels == nullptr) return {};
-    const auto texels = static_cast<std::size_t>(out_width) * out_height;
-    std::vector<std::uint32_t> packed(texels);
-    for (std::size_t i = 0; i < texels; ++i) {
-        packed[i] = static_cast<std::uint32_t>(pixels[i * 4 + 0]) |
-                    (static_cast<std::uint32_t>(pixels[i * 4 + 1]) << 8) |
-                    (static_cast<std::uint32_t>(pixels[i * 4 + 2]) << 16) |
-                    (static_cast<std::uint32_t>(pixels[i * 4 + 3]) << 24);
-    }
-    stbi_image_free(pixels);
-    return packed;
 }
 
 // Fills the scene-invariant slots of the params buffer (everything except the
@@ -1164,23 +1148,26 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(
     // must not load or require an unused texture.
     int sf_w = 0;
     int sf_h = 0;
-    std::vector<std::uint32_t> starfield;
+    if (!texture) texture = std::make_shared<StarfieldTexture>();
+    std::span<const unsigned char> starfield;
     const bool use_starfield = !config.point_starfield;
     if (use_starfield) {
-        starfield = LoadStarfield(sf_w, sf_h);
+        starfield = DirectRenderOwner::Sky(*texture, sf_w, sf_h);
         if (starfield.empty()) {
             return Fail(ErrorDomain::kIo, "load Vulkan starfield",
                         "required runtime resource assets/Starfield.png is missing or unreadable");
         }
     }
     const std::uint64_t params_overhead = kParamCount * sizeof(float);
-    const std::uint64_t starfield_bytes = starfield.size() * sizeof(std::uint32_t);
-    std::unique_ptr<core::StarfieldSpatialIndex> point_index;
+    const std::uint64_t starfield_bytes = starfield.size_bytes();
+    std::optional<core::PointStarfieldConfig> catalogue_key;
+    std::shared_ptr<const core::StarfieldSpatialIndex> point_index;
     if (config.point_starfield) {
-        const core::StarfieldConfig catalogue_config =
-            core::ExpandPointStarfieldConfig(config.point_starfield_config);
-        core::StarfieldGenerator generator(catalogue_config);
-        point_index = std::make_unique<core::StarfieldSpatialIndex>(generator.GenerateCatalogue());
+        catalogue_key = config.point_starfield_config;
+        point_index = texture->Catalogue(*catalogue_key);
+        if (!point_index)
+            return Fail(ErrorDomain::kPhysics, "load Vulkan catalogue",
+                        "unrepresented point-starfield parameters");
     }
     const std::uint64_t point_bytes =
         (point_index ? point_index->Size() : 0) * sizeof(core::StarEntry) +
@@ -1264,10 +1251,8 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(
     const std::uint64_t radiance_capacity =
         static_cast<std::uint64_t>(edge) * edge * 4 * sizeof(float);
 
-    const std::vector<std::uint32_t> dummy_star = {0u};
-    const std::span<const std::uint32_t> star_span =
-        use_starfield ? std::span<const std::uint32_t>(starfield)
-                      : std::span<const std::uint32_t>(dummy_star);
+    const std::array<unsigned char, 4> dummy_star{};
+    const auto star_span = use_starfield ? starfield : std::span<const unsigned char>(dummy_star);
     const std::array<float, 8> dummy_point_star{};
     const std::array<std::uint32_t, 2> dummy_offsets{};
     const std::array<std::uint32_t, 1> dummy_indices{};
@@ -1314,24 +1299,40 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(
             bindings[i] = *buffer;
         }
     }
-    // Refresh all scene inputs. Init overwrites the active continuation
+    // Init overwrites the active continuation
     // records and the first spatial sample replaces prior radiance.
     const auto& [radiance_buf, params_buf, star_buf, point_star_buf, point_offset_buf,
                  point_index_buf, continuation_buf] = bindings;
-    if (auto w = device.WriteBuffer(star_buf, std::as_bytes(star_span)); !w) {
-        return std::unexpected(w.error());
-    }
-    const auto raw_point_stars = point_star_span.empty()
-                                     ? std::as_bytes(std::span<const float>(dummy_point_star))
-                                     : std::as_bytes(point_star_span);
-    if (auto w = device.WriteBuffer(point_star_buf, raw_point_stars); !w) {
-        return std::unexpected(w.error());
-    }
-    if (auto w = device.WriteBuffer(point_offset_buf, std::as_bytes(point_offset_span)); !w) {
-        return std::unexpected(w.error());
-    }
-    if (auto w = device.WriteBuffer(point_index_buf, std::as_bytes(point_index_span)); !w) {
-        return std::unexpected(w.error());
+    const bool upload_source = !reused || owner->uploaded_catalogue != catalogue_key;
+    if (upload_source) {
+        // The shader reads R in the least-significant byte. On little-endian
+        // hosts the decoder output already has the required packed layout.
+        std::vector<std::uint32_t> packed;
+        auto sky_bytes = std::as_bytes(star_span);
+        if constexpr (std::endian::native != std::endian::little) {
+            packed.resize(star_span.size() / 4);
+            for (std::size_t i = 0; i < packed.size(); ++i)
+                for (unsigned c = 0; c < 4; ++c)
+                    packed[i] |= static_cast<std::uint32_t>(star_span[4 * i + c]) << (8 * c);
+            sky_bytes = std::as_bytes(std::span(packed));
+        }
+        if (auto w = device.WriteBuffer(star_buf, sky_bytes); !w) {
+            return std::unexpected(w.error());
+        }
+        const auto raw_point_stars = point_star_span.empty()
+                                         ? std::as_bytes(std::span<const float>(dummy_point_star))
+                                         : std::as_bytes(point_star_span);
+        if (auto w = device.WriteBuffer(point_star_buf, raw_point_stars); !w) {
+            return std::unexpected(w.error());
+        }
+        if (auto w = device.WriteBuffer(point_offset_buf, std::as_bytes(point_offset_span)); !w) {
+            return std::unexpected(w.error());
+        }
+        if (auto w = device.WriteBuffer(point_index_buf, std::as_bytes(point_index_span)); !w) {
+            return std::unexpected(w.error());
+        }
+
+        owner->uploaded_catalogue = catalogue_key;
     }
 
     std::clog << "[Vulkan] explicit buffer allocations: " << device.BufferAllocationBytes()
@@ -1606,8 +1607,8 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(
     stats.explicit_buffer_allocation_bytes = device.BufferAllocationBytes();
     stats.continuation_capacity = state_capacity;
     stats.precision = *rung;
-    stats.starfield_uploaded = use_starfield;
-    stats.point_catalogue_uploaded = config.point_starfield;
+    stats.starfield_uploaded = upload_source && use_starfield;
+    stats.point_catalogue_uploaded = upload_source && config.point_starfield;
     stats.tiles_rendered = tiles_total;
     stats.work_tile_edge = plan->tile_edge;
     stats.band_dispatches = band_dispatches;

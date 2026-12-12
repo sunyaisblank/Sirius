@@ -1189,9 +1189,11 @@ base::Expected<void> RenderSession::Initialise() {
     // The background texture is a physics input, not decorative packaging:
     // substituting grey changes every escaped ray. Missing resources
     // therefore fail initialisation instead of quietly changing the scene.
+    if (!starfield_) starfield_ = std::make_shared<StarfieldTexture>();
     const auto starfield =
         config_.point_starfield ? std::nullopt : base::ResolveResource("assets/Starfield.png");
-    if (!config_.point_starfield && (!starfield || !LoadStarfieldTexture(starfield->string()))) {
+    if (!config_.point_starfield &&
+        (!starfield || !starfield_->Load(starfield->string(), verbose))) {
         return base::Fail(
             base::ErrorDomain::kIo, "load render resource",
 #if SIRIUS_RELEASE_RESOURCE_LOCKED
@@ -1206,12 +1208,12 @@ base::Expected<void> RenderSession::Initialise() {
     // once. The beam footprint (ray bundles on) or a pinhole sigma (bundles
     // off) filters it per escaping ray.
     kerr_detector_catalogue_.reset();
+    star_index_.reset();
     if (config_.point_starfield) {
         const core::StarfieldConfig scfg =
             core::ExpandPointStarfieldConfig(config_.point_starfield_config);
         star_generator_ = std::make_unique<core::StarfieldGenerator>(scfg);
-        star_index_ =
-            std::make_unique<core::StarfieldSpatialIndex>(star_generator_->GenerateCatalogue());
+        star_index_ = starfield_->Catalogue(config_.point_starfield_config);
         if (external_step_executor_ && UsesPhysicalPointDetector() && !config_.enable_disk &&
             config_.black_hole_spin > 0.0 && FixedPointDetectorLens(*camera_))
             kerr_detector_catalogue_ = PrepareKerrDetectorCatalogue(*star_index_);
@@ -1559,14 +1561,25 @@ void RenderSession::RenderVulkanPath() {
 // =============================================================================
 // Starfield texture loading.
 // =============================================================================
-bool RenderSession::LoadStarfieldTexture(const std::string& path) {
-    if (!starfield_) starfield_ = std::make_shared<StarfieldTexture>();
-    auto& texture = *starfield_;
-    std::lock_guard lock(texture.mutex_);
-    if (texture.pixels_) return texture.path_ == path;
+std::shared_ptr<const core::StarfieldSpatialIndex> StarfieldTexture::Catalogue(
+    const core::PointStarfieldConfig& config) {
+    if (!core::IsRepresentedPointStarfieldConfig(config)) return {};
+    std::lock_guard lock(mutex_);
+    if (!catalogue_ || catalogue_config_ != config) {
+        const core::StarfieldGenerator generator(core::ExpandPointStarfieldConfig(config));
+        catalogue_ =
+            std::make_shared<const core::StarfieldSpatialIndex>(generator.GenerateCatalogue());
+        catalogue_config_ = config;
+    }
+    return catalogue_;
+}
+
+bool StarfieldTexture::Load(const std::string& path, bool verbose) {
+    std::lock_guard lock(mutex_);
+    if (pixels_) return path_ == path;
 
     int channels;
-    auto* data = stbi_load(path.c_str(), &texture.width_, &texture.height_, &channels, 4);
+    auto* data = stbi_load(path.c_str(), &width_, &height_, &channels, 4);
     if (!data) {
         std::cerr << "[Session] Failed to load starfield texture: " << path << std::endl;
         std::cerr << "[Session] STB error: " << stbi_failure_reason() << std::endl;
@@ -1575,13 +1588,12 @@ bool RenderSession::LoadStarfieldTexture(const std::string& path) {
 
     // Keep the decoder allocation directly instead of copying a second RGBA image.
     std::shared_ptr<const unsigned char[]> pixels(data, stbi_image_free);
-    texture.path_ = path;
-    texture.pixels_ = std::move(pixels);
-    if (config_.verbose_diagnostics) {
-        const auto size = static_cast<std::size_t>(texture.width_) *
-                          static_cast<std::size_t>(texture.height_) * 4;
-        std::clog << "[Session] Loaded starfield texture: " << texture.width_ << "x"
-                  << texture.height_ << " RGBA (" << (size / 1024 / 1024) << " MiB)" << std::endl;
+    path_ = path;
+    pixels_ = std::move(pixels);
+    if (verbose) {
+        const auto size = static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_) * 4;
+        std::clog << "[Session] Loaded starfield texture: " << width_ << "x" << height_ << " RGBA ("
+                  << (size / 1024 / 1024) << " MiB)" << std::endl;
     }
 
     return true;

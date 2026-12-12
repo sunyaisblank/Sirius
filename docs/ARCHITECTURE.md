@@ -331,7 +331,13 @@ Each caller takes exclusive ownership before submitting work. Overlapping
 calls create separate devices. Reuse requires a unique device and driver
 identity, matching device inventory, index, precision, exact kernel bytes
 and identical buffer sizes. Each pose checks the current allocation
-limit, uploads the scene and starts fresh continuations. The first sample
+limit, uploads fresh pose parameters and starts new continuations. CPU,
+retained and direct sessions share the immutable RGBA decode at one
+resolved path and a single indexed point catalogue keyed by the complete
+request. Readers retain their snapshot across catalogue replacement.
+Direct Vulkan uploads these read-only source buffers on device creation
+or source change, including seed changes at identical byte counts.
+Little-endian hosts upload RGBA directly from the decoder. The first sample
 overwrites radiance. Only successful renders return the owner to the
 sequence, which releases it when the last texture reference goes away.
 

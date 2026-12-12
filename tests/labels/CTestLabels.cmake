@@ -1668,6 +1668,7 @@ set_tests_properties(
     RenderSessionProbe.PointStarfieldRejectsValuesItsGeneratorWouldClamp
     RenderSessionProbe.PolarisedRequestsDeclineAndTwoSheetIsRepresented
     RenderSessionProbe.SceneEvidenceBindsCanonicalTypedConfiguration
+    RenderSessionProbe.SequenceCatalogueSharesImmutableSnapshotsAndRejectsInvalidRequests
     RenderSessionProbe.SharedCpuRowsPublishWholeClippedTilesOnce
     RenderSessionProbe.StartIsAsynchronousAndCancellationIsTerminalWithoutOutput
     RenderSessionProbe.TypedNumericBoundariesMatchTheExternalConfigurationBoundary
@@ -1698,6 +1699,7 @@ set_tests_properties(
     VulkanRenderSession.CpuVulkanAgreeOnMorrisThorneGeometryWithinStatisticalBounds
     VulkanRenderSession.CpuVulkanPointCatalogueAgreeOnFlatScene
     VulkanRenderSession.DirectEllisRollAndSheetGainsFollowEachEscape
+    VulkanRenderSession.DirectSequenceRefreshesSameSizePointCatalogue
     VulkanRenderSession.DirectWarpMovingThinLensMatchesRotatedFlatSky
     VulkanRenderSession.DispatchSubdivisionPreservesExactCameraAndCatalogueOutput
     VulkanRenderSession.FlatTextureUsesDeviceLaunchAndMatchesIntegratedMovingThinLens
