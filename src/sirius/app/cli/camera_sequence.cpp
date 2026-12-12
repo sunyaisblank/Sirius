@@ -234,7 +234,7 @@ std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& in
                     "shot duration must be positive and timeline at most 100000000 frames");
             sequence.ParseTracks(shot, entry.at("tracks"));
             sequence.frames_ += shot.info.frames;
-            if (!shot.disk_frame && !sequence.spots_.empty() &&
+            if (!shot.disk_frame && !shot.scene_frame && !sequence.spots_.empty() &&
                 !std::isfinite(sequence.frames_ * sequence.spots_.front().time_per_frame_m))
                 throw std::invalid_argument("diskSpot time exceeds the represented range");
             sequence.shots_.push_back(std::move(shot));
@@ -273,17 +273,19 @@ void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) {
             throw std::invalid_argument(name + " requires a shutter");
         if (count && shot.info.shutter.profile)
             throw std::invalid_argument("shutterSamples cannot resize a weighted shutter profile");
-        if (!angle && !count && !spatial && name != "diskFrame" && channel == kChannels.end())
+        const bool playback = angle || count || spatial || name == "sceneFrame";
+        if (!playback && name != "diskFrame" && channel == kChannels.end())
             throw std::invalid_argument("unknown track " + name);
         if (!keys.is_array() || keys.empty())
             throw std::invalid_argument(name + " requires at least one key");
+        // Source curves may describe a longer take than the edited shot.
+        const int limit = playback || !tracks.contains("sceneFrame") ? shot.info.frames : 100000000;
         Keyframes track;
         for (const auto& key : keys) {
             if (!key.is_array() || (key.size() != 2 && key.size() != 3) || !TrackValue(key[1]))
                 throw std::invalid_argument(name + " expects [frame, value, optional curve]");
             const int frame = Index(key[0]);
-            if (frame >= shot.info.frames ||
-                (!track.keys.empty() && frame <= track.keys.back().frame))
+            if (frame >= limit || (!track.keys.empty() && frame <= track.keys.back().frame))
                 throw std::invalid_argument(name + " key indices must increase within the shot");
             Key parsed{frame, key[1].get<double>()};
             if (count || spatial) {
@@ -315,7 +317,20 @@ void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) {
         if (track.keys.back().outgoing == Curve::Bezier)
             throw std::invalid_argument(name + " bezier segment needs an end key");
         track.CompileMonotone();
-        if (angle) {
+        if (name == "sceneFrame") {
+            for (const auto& key : track.keys) {
+                for (double value : {key.value, key.control1, key.control2}) {
+                    if (!core::ValidSceneFrame(value))
+                        throw std::invalid_argument(
+                            "sceneFrame keys and controls must be in [0,99999999]");
+                    if (!tracks.contains("diskFrame") && !spots_.empty() &&
+                        !std::isfinite((shot.info.first + value) * spots_.front().time_per_frame_m))
+                        throw std::invalid_argument(
+                            "sceneFrame exceeds the represented disk time range");
+                }
+            }
+            shot.scene_frame = std::move(track);
+        } else if (angle) {
             // Keep the entire curve in range, including unrendered portions of a shot.
             for (const auto& key : track.keys)
                 for (double value : {key.value, key.control1, key.control2})
@@ -351,14 +366,21 @@ const CameraSequence::ShotInfo* CameraSequence::NamedShot(const std::string& nam
     return nullptr;
 }
 
+double CameraSequence::SceneFrame(int frame, int sample) const {
+    const auto& shot = FindShot(frame);
+    const int local = frame - shot.info.first;
+    return shot.SceneFrame(local + (sample < 0 ? 0 : shot.ShutterAt(local).Offset(sample)));
+}
+
 double CameraSequence::ObserverTime(int frame, int sample) const {
     if (spots_.empty()) return 0;
     const auto& shot = FindShot(frame);
     const double offset = sample < 0 ? 0 : shot.ShutterAt(frame - shot.info.first).Offset(sample);
-    // Keys use local playback frames. Values always address the shared disk clock.
-    const double source = shot.disk_frame
-                              ? shot.disk_frame->Evaluate((frame - shot.info.first) + offset)
-                              : frame + offset;
+    const double scene = shot.SceneFrame((frame - shot.info.first) + offset);
+    // Preserve the original global clock arithmetic for unedited shots.
+    const double source = shot.disk_frame    ? shot.disk_frame->Evaluate(scene)
+                          : shot.scene_frame ? shot.info.first + scene
+                                             : frame + offset;
     return source * spots_.front().time_per_frame_m;
 }
 
@@ -388,6 +410,7 @@ CameraSequence::ShotInfo CameraSequence::ShotAt(int frame) const {
     const auto& shot = FindShot(frame);
     auto info = shot.info;
     info.shutter = shot.ShutterAt(frame - info.first);
+    if (shot.scene_frame) info.scene_frame = shot.SceneFrame(frame - info.first);
     return info;
 }
 
@@ -456,6 +479,10 @@ SiriusConfig CameraSequence::SampleShutter(const SiriusConfig& base, int frame, 
     return shot.Evaluate(base, local, shot.ShutterAt(local).Offset(sample));
 }
 
+double CameraSequence::Shot::SceneFrame(double playback) const {
+    return scene_frame ? scene_frame->Evaluate(playback) : playback;
+}
+
 SiriusConfig CameraSequence::Shot::Evaluate(const SiriusConfig& base, double local_frame,
                                             double offset) const {
     SiriusConfig config = base;
@@ -467,8 +494,8 @@ SiriusConfig CameraSequence::Shot::Evaluate(const SiriusConfig& base, double loc
     // early phases precede a sample-count key.
     if (spatial_samples)
         config.render.samples_per_pixel = static_cast<int>(spatial_samples->Evaluate(local_frame));
-    for (const auto& track : tracks)
-        track.apply(config, track.curve.Evaluate(local_frame + offset));
+    const double scene = SceneFrame(local_frame + offset);
+    for (const auto& track : tracks) track.apply(config, track.curve.Evaluate(scene));
     return config;
 }
 

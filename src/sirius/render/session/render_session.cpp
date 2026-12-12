@@ -318,6 +318,15 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
                 return "sequence frame must belong to its named shot";
         }
         const auto count = timing.camera_samples.size();
+        if (timing.scene_frame) {
+            if (!core::ValidSceneFrame(*timing.scene_frame) ||
+                timing.scene_samples.size() != count ||
+                !std::all_of(timing.scene_samples.begin(), timing.scene_samples.end(),
+                             core::ValidSceneFrame))
+                return "invalid scene frame or mismatched source samples";
+        } else if (!timing.scene_samples.empty()) {
+            return "source samples require a scene frame";
+        }
         if (!timing.shutter_profile.empty() && (timing.shutter_profile.size() != count ||
                                                 !core::ValidShutterProfile(timing.shutter_profile)))
             return "invalid shutter profile or mismatched camera samples";

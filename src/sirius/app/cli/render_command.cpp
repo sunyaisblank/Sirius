@@ -965,6 +965,7 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
         timing.fps = program.Fps();
         const auto& info = program.ShotAt(frame->index);
         if (!info.name.empty()) timing.shot = {info.name, info.first, info.frames};
+        timing.scene_frame = info.scene_frame;
         timing.shutter_angle = info.shutter.angle;
         if (info.shutter.profile) timing.shutter_profile = *info.shutter.profile;
         if (info.shutter.samples > 1) {
@@ -976,6 +977,8 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
                                                camera.error().Description());
                 camera->observer_time_m = program.ObserverTime(frame->index, i);
                 timing.camera_samples.push_back(*camera);
+                if (info.scene_frame)
+                    timing.scene_samples.push_back(program.SceneFrame(frame->index, i));
             }
         }
     }
@@ -1043,6 +1046,7 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
                                                 {"hits", cache->Hits()},
                                                 {"budget_bytes", cache->Budget()}};
             const auto& info = frame->program.ShotAt(frame->index);
+            if (info.scene_frame) j["sequence"]["scene_frame"] = *info.scene_frame;
             if (!info.name.empty())
                 j["sequence"]["shot"] = {{"name", info.name},
                                          {"first", info.first},

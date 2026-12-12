@@ -174,6 +174,7 @@ std::string SequenceFrameJson(const SessionConfig& config) {
             frame["orbit_reference_roll_degrees"] = reference.camera_roll_degrees;
     }
     const auto& timing = *config.frame_timing;
+    if (timing.scene_frame) frame["scene_frame"] = *timing.scene_frame;
     if (timing.shot) {
         const auto& shot = *timing.shot;
         frame["shot"] = {{"name", shot.name}, {"first", shot.first}, {"frames", shot.frames},
@@ -189,7 +190,8 @@ std::string SequenceFrameJson(const SessionConfig& config) {
             for (const auto& sample : timing.shutter_profile)
                 shutter["profile"].push_back({sample.phase, sample.weight});
         }
-        for (const auto& pose : timing.camera_samples) {
+        for (std::size_t i = 0; i < timing.camera_samples.size(); ++i) {
+            const auto& pose = timing.camera_samples[i];
             shutter["poses"].push_back({{"distance", pose.observer_distance},
                                         {"inclination_radians", pose.observer_inclination},
                                         {"azimuth_radians", pose.observer_azimuth},
@@ -200,6 +202,8 @@ std::string SequenceFrameJson(const SessionConfig& config) {
                                         {"aperture", pose.camera_aperture},
                                         {"focus_distance", pose.camera_focus_distance},
                                         {"focal_length", pose.camera_focal_length}});
+            if (timing.scene_frame)
+                shutter["poses"].back()["scene_frame"] = timing.scene_samples.at(i);
             RecordCameraControls(shutter["poses"].back(), pose);
             record_disk(shutter["poses"].back(), pose);
             if (!config.disk_spots.empty())

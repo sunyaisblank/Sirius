@@ -619,6 +619,15 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     EXPECT_EQ(held.at("pose_runs"), nlohmann::json::parse("[[2,1],[1,2],[1,1]]"));
     EXPECT_EQ(held.at("camera_poses"), 5);
 
+    std::ofstream(program) << R"({"fps":24,"frames":6,"shutter":{"angle":180,"samples":4},
+        "tracks":{"sceneFrame":[[0,0],[1,8],[4,8],[5,0]],"azimuth":[[0,0],[8,80]]}})";
+    const auto scene_clock = plan({"--pose-runs", "--orbit-cache-mib", "317"});
+    EXPECT_EQ(scene_clock.at("pose_runs"), nlohmann::json::parse("[[2,3],[2,1],[2,3]]"));
+    EXPECT_EQ(scene_clock.at("camera_poses"), 14);
+    EXPECT_EQ(scene_clock.at("orbit_cache").at("hits_if_enabled"), 13);
+    EXPECT_EQ(plan({"--pose-runs", "--frames", "2", "5"}).at("pose_runs"),
+              nlohmann::json::parse("[[2,1],[1,3]]"));
+
     std::ofstream(program) << R"({"fps":24,"frames":4,"shutter":{"angle":180,"samples":2},
         "tracks":{"azimuth":[[0,0],[3,30]],"samplesPerPixel":[[0,1],[1,4],[3,1]]}})";
     const auto varying = plan({"--pose-runs", "--orbit-cache-mib", "317"});

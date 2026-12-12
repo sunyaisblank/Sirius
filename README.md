@@ -861,6 +861,39 @@ each ray's travel delay to evaluate emission. The camera and shutter still
 follow playback time. This is an editing control. Rewind leaves the orbital
 physics and light propagation unchanged.
 
+#### Retiming a complete take
+
+The [four-second return shot](scripts/scenes/kerr-return.json) uses one
+`sceneFrame` track to move through 120 source-frame intervals, pause and
+play backwards. Edit this curve to change the timing of the camera, sky,
+temperature, atmosphere and orbiting spot together.
+
+```json
+"sceneFrame": [[0, 0, "smooth"], [42, 120], [53, 120, "smooth"], [95, 0]]
+```
+
+The first number in each pair is the shot-local playback frame. The second
+is the shot-local source frame. Values and Bézier controls can be fractional
+and must lie in [0, 99999999]. With this track, scene keys may extend past
+the edited duration, up to source frame 99999999. Cuts, output numbering,
+`samplesPerPixel`, `shutterAngle` and `shutterSamples` stay on playback time.
+
+Each shutter phase independently looks up its source frame before sampling
+scene curves. A `diskFrame` curve then maps that source frame to the absolute
+disk clock. Without it the disk clock equals the shot's first global frame
+plus the source frame. A cut resets the mapping. CLI JSON and EXR record
+`scene_frame` at the centre of a retimed exposure. EXR also records the
+source position of each shutter pose.
+
+```bash
+mkdir -p renders/kerr-return
+sirius render --cpu -m Kerr -a 0.9 -w 640 -h 360 -s 4 \
+  --sequence scripts/scenes/kerr-return.json --orbit-cache-mib 80 \
+  -o 'renders/kerr-return/loop-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/kerr-return/loop-{frame}.png' \
+  --frames 0 96 --fps 24 -o renders/kerr-return/preview.png
+```
+
 #### Multi-shot timelines
 
 The [four-second timeline](scripts/scenes/timeline.json) cuts from a wide

@@ -21,6 +21,7 @@ class CameraSequence {
     bool AnimatesAtmosphere() const { return atmosphere_; }
     int Frames() const { return frames_; }
     const std::vector<core::OrbitingSpot>& DiskSpots() const { return spots_; }
+    double SceneFrame(int frame, int sample = -1) const;
     double ObserverTime(int frame, int sample = -1) const;
     double Fps() const { return fps_; }
     struct Shutter {
@@ -35,6 +36,7 @@ class CameraSequence {
         int first = 0;
         int frames = 0;
         Shutter shutter;
+        std::optional<double> scene_frame;
     };
     const ShotInfo* NamedShot(const std::string& name) const;
     // Includes the effective shutter for this frame. NamedShot gives shot defaults.
@@ -65,6 +67,8 @@ class CameraSequence {
         ShotInfo info;
         std::string lens;
         std::vector<Track> tracks;
+        std::optional<Keyframes> scene_frame;
+        double SceneFrame(double playback) const;
         std::optional<Keyframes> disk_frame, shutter_angle, shutter_samples, spatial_samples;
         Shutter ShutterAt(int local_frame) const;
         SiriusConfig Evaluate(const SiriusConfig& base, double local_frame,

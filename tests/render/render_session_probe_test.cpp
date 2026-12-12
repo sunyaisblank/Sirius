@@ -435,7 +435,16 @@ TEST(RenderSessionProbe, DiskSpotRetardedRadianceMatchesIndependentEventsAndCach
         // Same camera at two distinct emission times. The sum is formed in
         // scene-linear light and the shutter cannot coalesce the two times.
         config.frame_timing = {27, 24, 180, {config, later}};
+        config.frame_timing->scene_frame = 24.5;
+        config.frame_timing->scene_samples = {25, 24};
+        auto malformed = config;
+        malformed.frame_timing->scene_samples.pop_back();
+        EXPECT_FALSE(RenderSession(texture).Configure(malformed));
+        malformed.frame_timing->scene_samples.push_back(-1);
+        EXPECT_FALSE(RenderSession(texture).Configure(malformed));
         const auto metadata = nlohmann::json::parse(SequenceFrameJson(config));
+        EXPECT_EQ(metadata["scene_frame"], 24.5);
+        EXPECT_EQ(metadata["shutter"]["poses"][1]["scene_frame"], 24);
         EXPECT_EQ(metadata["scene"]["disk_spot"]["observer_time_m"], 8);
         EXPECT_EQ(metadata["shutter"]["poses"][1]["observer_time_m"], 100);
         const ScopedTemporaryDirectory directory("sirius-disk-spot");

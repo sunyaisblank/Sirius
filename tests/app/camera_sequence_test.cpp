@@ -178,6 +178,67 @@ TEST(CameraSequence, DiskSpotClockSpansCutsAndShutterSubframes) {
     }
 }
 
+TEST(CameraSequence, SceneClockRetimesEveryPhaseButLeavesSamplingOnPlaybackTime) {
+    auto program = nlohmann::json::parse(R"({"fps":24,
+      "diskSpot":{"radiusM":8,"radialSigmaM":1,"angularSigmaDegrees":30,
+                  "initialAzimuthDegrees":90,"temperatureRatio":2,"timePerFrameM":4},
+      "shutter":{"angle":360,"samples":2},
+      "shots":[{"name":"before","frames":3,"tracks":{"azimuth":[[0,0]]}},
+               {"name":"reverse","frames":5,"tracks":{
+                    "sceneFrame":[[0,8],[2,4],[4,4]],"azimuth":[[0,0],[8,80]],
+                    "diskTemperature":[[0,2000],[8,10000]],"hOverR":[[0,0.1],[8,0.9]],
+                    "skyGain":[[0,0],[8,4]],"samplesPerPixel":[[0,2],[2,8]],
+                    "shutterAngle":[[0,360,"hold"],[2,180]],"shutterSamples":[[0,2],[2,4]]}},
+               {"name":"after","frames":2,"tracks":{"azimuth":[[0,90]]}}]})");
+    const auto read = [&]() {
+        std::istringstream input(program.dump());
+        return CameraSequence::Read(input);
+    };
+    const auto sequence = read();
+    ASSERT_TRUE(sequence) << sequence.error();
+    const auto base = SiriusConfig::Defaults();
+    EXPECT_FALSE(sequence->ShotAt(2).scene_frame);
+    EXPECT_EQ(sequence->ShotAt(4).scene_frame, 6);
+    EXPECT_EQ(sequence->Sample(base, 4.25).observer.azimuth, 55);
+    EXPECT_EQ(sequence->ObserverTime(4), 36);
+    for (int i = 0; i < 2; ++i) {
+        const auto pose = sequence->SampleShutter(base, 4, i);
+        EXPECT_EQ(sequence->SceneFrame(4, i), i ? 5.5 : 6.5);
+        EXPECT_EQ(sequence->ObserverTime(4, i), i ? 34 : 38);
+        EXPECT_EQ(pose.observer.azimuth, i ? 55 : 65);
+        EXPECT_EQ(pose.observer.sky.gain, i ? 2.75 : 3.25);
+        EXPECT_EQ(pose.metric.disk_temperature, i ? 7500 : 8500);
+        EXPECT_FLOAT_EQ(pose.volumetric.h_over_r, i ? .65f : .75f);
+        EXPECT_EQ(pose.render.samples_per_pixel, 2);
+    }
+    EXPECT_EQ(sequence->ShotAt(6).shutter.angle, 180);
+    EXPECT_EQ(sequence->ShotAt(6).shutter.samples, 4);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_EQ(sequence->SceneFrame(6, i), 4);
+        EXPECT_EQ(sequence->ObserverTime(6, i), 28);
+        EXPECT_EQ(sequence->SampleShutter(base, 6, i).render.samples_per_pixel, 8);
+    }
+    EXPECT_FALSE(sequence->ShotAt(8).scene_frame);
+    EXPECT_EQ(sequence->ObserverTime(8, 0), 31);
+    auto& tracks = program["shots"][1]["tracks"];
+    tracks["diskFrame"] = nlohmann::json::parse("[[0,10],[8,2]]");
+    const auto composed = read();
+    ASSERT_TRUE(composed) << composed.error();
+    EXPECT_EQ(composed->ObserverTime(4, 0), 14);
+    EXPECT_EQ(composed->ObserverTime(4, 1), 18);
+    tracks.erase("diskFrame");
+    for (const auto* invalid :
+         {"[[0,-1]]", "[[0,100000000]]", "[[5,4]]", R"([[0,0,["bezier",1,-1]],[4,3]])"}) {
+        tracks["sceneFrame"] = nlohmann::json::parse(invalid);
+        EXPECT_FALSE(read()) << invalid;
+    }
+    tracks.erase("sceneFrame");
+    EXPECT_FALSE(read());  // Source keys outside the edit require explicit retiming.
+    tracks["sceneFrame"] = nlohmann::json::parse("[[0,99]]");
+    program["diskSpot"]["timePerFrameM"] = 1e307;
+    EXPECT_FALSE(read());
+}
+
 TEST(CameraSequence, RetimeDiskIndependentlyAtEachShutterSample) {
     const auto read = [](const nlohmann::json& program) {
         std::istringstream input(program.dump());

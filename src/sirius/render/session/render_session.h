@@ -358,6 +358,8 @@ struct SessionConfig : SessionCamera {
         };
         std::optional<Shot> shot{};
         std::vector<core::ShutterSample> shutter_profile{};
+        std::optional<double> scene_frame{};
+        std::vector<double> scene_samples{};
         double PoseWeight(std::size_t first, std::size_t end) const {
             if (shutter_profile.empty()) return static_cast<double>(end - first);
             double weight = 0;

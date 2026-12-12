@@ -159,6 +159,7 @@ set_tests_properties(
     CameraSequence.DirectVulkanAcceptsFilmAndSkyTracksWithinSceneLimits
     CameraSequence.SkyOrientationPullsBackFixedCartesianAxesInReverseOrder
     CameraSequence.DiskSpotClockSpansCutsAndShutterSubframes
+    CameraSequence.SceneClockRetimesEveryPhaseButLeavesSamplingOnPlaybackTime
     CameraSequence.RetimeDiskIndependentlyAtEachShutterSample
     CameraSequence.DiskSpotsShareOneClockAndCombineOnlyExcessFlux
     CameraSequence.DiskSpotAdvectsAtLocalRateAndSamplesEmissionTimeKeys

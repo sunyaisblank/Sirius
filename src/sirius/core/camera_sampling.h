@@ -11,6 +11,9 @@
 
 namespace sirius::core {
 
+// Local time within a source take, including fractional shutter poses.
+inline bool ValidSceneFrame(double frame) { return frame >= 0 && frame <= 99999999; }
+
 // Phase runs from open to close. Keep samples strictly inside the exposure
 // so a full-frame shutter cannot cross a cut. The weight range leaves ample
 // headroom for products with binary32 radiance and their binary64 sum.
