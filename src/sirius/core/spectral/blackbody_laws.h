@@ -13,7 +13,7 @@
 
 #include "sirius/core/constants.h"
 
-#if defined(__GNUC__) && !defined(__clang__) && defined(__linux__) && defined(__x86_64__)
+#if defined(__GNUC__) && defined(__linux__) && defined(__x86_64__)
 #include <immintrin.h>
 #define SIRIUS_PACK_PLANCK
 #endif
@@ -154,6 +154,8 @@ inline constexpr double kBandWidth =
 
 struct PlanckBand {
     std::array<double, kBandNodes> metres{}, fifth{};
+    // Separate the wavelength-only factors for packed midpoint quadrature.
+    std::array<double, kBandNodes> exponent_kelvin{}, numerator{};
     std::array<PlanckWavelength, kBandNodes> nodes;
 
     template <std::size_t... I>
@@ -162,6 +164,8 @@ struct PlanckBand {
         for (int i = 0; i < kBandNodes; ++i) {
             metres[i] = nodes[i].metres;
             fifth[i] = nodes[i].fifth_power;
+            exponent_kelvin[i] = constants::physical::kPlanckC2 / metres[i];
+            numerator[i] = (constants::physical::kPlanckC1 * kBandWidth) / fifth[i];
         }
     }
 };
@@ -171,56 +175,65 @@ using BandWeights = std::array<float, kBandNodes>;
 // Evaluate four independent wavelengths per vector. Only publish a group
 // if the uncertainty interval fits one binary32 rounding bin at every node.
 // The scalar law handles all extreme temperatures and ambiguous boundaries.
-__attribute__((target("avx2,fma"), optimize("fp-contract=off"))) inline bool PackedBandWeights(
-    const PlanckBand& band, double kelvin, BandWeights& weights) {
+__attribute__((target("avx2,fma"))) inline bool PackedBandWeights(const PlanckBand& band,
+                                                                  double kelvin,
+                                                                  BandWeights& weights) {
     const auto one = _mm256_set1_pd(1.);
-    const auto t = _mm256_set1_pd(kelvin);
-    auto ambiguous = _mm_setzero_ps();
+    const auto inverse = _mm256_set1_pd(1. / kelvin);
+    auto certain = _mm_set1_epi32(-1);
 #pragma GCC unroll 4
     for (int i = 0; i < kBandNodes; i += 4) {
-        const auto product = _mm256_mul_pd(t, _mm256_loadu_pd(band.metres.data() + i));
-        const auto x = _mm256_div_pd(_mm256_set1_pd(constants::physical::kPlanckC2), product);
-        // x = n ln(2) + r, |r| < .347, 0 <= n <= 135. Taylor through
-        // degree 14 has remainder below 2e-19 here. Reconstruct expm1
-        // directly so that n=0 never subtracts nearly equal values.
-        const auto n = _mm256_round_pd(_mm256_mul_pd(x, _mm256_set1_pd(0x1.71547652b82fep+0)),
-                                       _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC);
+        const auto x = _mm256_mul_pd(inverse, _mm256_loadu_pd(band.exponent_kelvin.data() + i));
+        // x = n ln(2) + r, |r| < .347, 0 <= n <= 384. At the bias,
+        // binary64 spacing is one. Round x/log(2) to the nearest integer
+        // and use the low significand bits of bias+n to construct 2^n.
+        const auto bias = _mm256_set1_pd(0x1.8p52);
+        const auto rounded = _mm256_fmadd_pd(x, _mm256_set1_pd(0x1.71547652b82fep+0), bias);
+        const auto n = _mm256_sub_pd(rounded, bias);
         const auto r = _mm256_fnmadd_pd(n, _mm256_set1_pd(0x1.62e42fefa39efp-1), x);
         const auto scale = _mm256_castsi256_pd(_mm256_slli_epi64(
-            _mm256_cvtepi32_epi64(_mm256_cvttpd_epi32(_mm256_add_pd(n, _mm256_set1_pd(1023.)))),
-            52));
+            _mm256_add_epi64(_mm256_castpd_si256(rounded), _mm256_set1_epi64x(1023)), 52));
+        // Degree 12 leaves exp(.347)*.347^13/13! < 2.5e-16 absolute
+        // truncation error. Reconstruct expm1 directly near zero.
         static constexpr auto coefficients = [] {
-            std::array<double, 15> c{};
+            std::array<double, 13> c{};
             double factorial = 1;
-            for (int j = 1; j <= 14; ++j) c[j] = 1. / (factorial *= j);
+            for (int j = 1; j <= 12; ++j) c[j] = 1. / (factorial *= j);
             return c;
         }();
-        auto p = _mm256_set1_pd(coefficients[14]);
-#pragma GCC unroll 13
-        for (int j = 13; j >= 1; --j) p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(coefficients[j]));
+        auto p = _mm256_set1_pd(coefficients[12]);
+#pragma GCC unroll 11
+        for (int j = 11; j >= 1; --j) p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(coefficients[j]));
         const auto em1 = _mm256_fmadd_pd(scale, _mm256_mul_pd(p, r), _mm256_sub_pd(scale, one));
-        const auto denominator = _mm256_mul_pd(_mm256_loadu_pd(band.fifth.data() + i), em1);
-        const auto value = _mm256_mul_pd(
-            _mm256_set1_pd(kBandWidth),
-            _mm256_div_pd(_mm256_set1_pd(constants::physical::kPlanckC1), denominator));
-        // n times the rounded ln(2) contributes < 4e-15 absolute error.
-        // Allow 2^-42 relative for reduction, reconstruction, division
-        // and rounding differences with the scalar libm implementation.
-        const auto margin = _mm256_set1_pd(0x1p-42);
+        const auto value = _mm256_div_pd(_mm256_loadu_pd(band.numerator.data() + i), em1);
+        // Factoring C2/(lambda*T) changes x by at most six binary64
+        // rounding units relative to the scalar expression. With x < 267
+        // the relative sensitivity x/(1-exp(-x)) is below 268. Allow
+        // 2^-41 for that amplification, n*log(2) error (< 1e-14),
+        // polynomial evaluation, numerator factoring and scalar libm.
+        const auto margin = _mm256_set1_pd(0x1p-41);
         const auto lo = _mm256_cvtpd_ps(_mm256_fnmadd_pd(margin, value, value));
         const auto hi = _mm256_cvtpd_ps(_mm256_fmadd_pd(margin, value, value));
-        ambiguous = _mm_or_ps(ambiguous, _mm_cmpneq_ps(lo, hi));
+        certain =
+            _mm_and_si128(certain, _mm_cmpeq_epi32(_mm_castps_si128(lo), _mm_castps_si128(hi)));
         _mm_storeu_ps(weights.data() + i, lo);
     }
-    return _mm_movemask_ps(ambiguous) == 0;
+    return _mm_movemask_epi8(certain) == 0xffff;
 }
 #endif
 
 inline bool TryPackedPlanckBand(const PlanckBand& band, double kelvin, BandWeights& weights) {
 #ifdef SIRIUS_PACK_PLANCK
 #undef SIRIUS_PACK_PLANCK
-    return kelvin >= 400 && kelvin <= 1e9 && __builtin_cpu_supports("avx2") &&
-           __builtin_cpu_supports("fma") && _MM_GET_ROUNDING_MODE() == _MM_ROUND_NEAREST &&
+    if (!(kelvin > 0 && kelvin <= 1e9) || _MM_GET_ROUNDING_MODE() != _MM_ROUND_NEAREST)
+        return false;
+    if (kelvin < 140) {
+        // Even combining the largest numerator (380 nm) and smallest
+        // exponent (780 nm) gives < 1.3e-49, below half a binary32 subnormal.
+        weights.fill(0);
+        return true;
+    }
+    return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") &&
            PackedBandWeights(band, kelvin, weights);
 #else
     (void)band;

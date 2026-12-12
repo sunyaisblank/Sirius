@@ -13,6 +13,7 @@
 #include <array>
 #include <cmath>
 #include <iomanip>
+#include <limits>
 #include <sstream>
 
 // =========================================================================
@@ -58,11 +59,25 @@ TEST(SpectralEmissionTest, EveryVisibleWeightMatchesScalarIncludingRoundingBound
         }
     };
     for (int i = 0; i <= 16384; ++i) check(400. * std::exp2(i / 768.));
-    for (double t : {399.999, 400., 1.e9, 1.e9 + 1., 1.e-8, 1.e13}) check(t);
+    for (int i = 0; i <= 4096; ++i) check(140. + 260. * i / 4096.);
+    for (double t : {139.999, 140., 399.999, 400., 1.e9, 1.e9 + 1., 1.e-8, 1.e13}) check(t);
+    // Exercise both reductions at ties in x / log(2), including the
+    // n = 0 reconstruction and the coldest representable weights.
+    for (int i = 0; i < band::kBandNodes; ++i) {
+        for (int n : {0, 1, 2, 7, 31, 63, 127, 191, 255, 383}) {
+            const double t =
+                constants::physical::kPlanckC2 / (nodes.metres[i] * ((n + .5) * std::log(2.)));
+            check(std::nextafter(t, 0.));
+            check(t);
+            check(std::nextafter(t, 2 * t));
+        }
+    }
     // Invert the Planck law halfway between adjacent binary32 weights.
     // These cases exercise the scalar retry even on packed builds.
     for (int i = 0; i < band::kBandNodes; ++i) {
-        for (float weight : {1.e-6f, 1.f, 1234.f, 1.e7f}) {
+        for (float weight :
+             {std::numeric_limits<float>::denorm_min(), std::numeric_limits<float>::min(), 1.e-28f,
+              1.e-6f, 1.f, 1234.f, 1.e7f}) {
             const double midpoint = .5 * (double(weight) + std::nextafter(weight, 2 * weight));
             const double x = std::log1p(constants::physical::kPlanckC1 * band::kBandWidth /
                                         (nodes.fifth[i] * midpoint));
