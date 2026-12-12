@@ -23,6 +23,7 @@
 // Physics integration.
 #include "sirius/backend/cpu/geodesic_tracer.h"
 #include "sirius/backend/device.h"
+#include "sirius/core/axial_sky_frame.h"
 #include "sirius/core/camera.h"
 #include "sirius/core/observer_frame.h"
 #include "sirius/core/disk/disk_defaults.h"
@@ -145,10 +146,10 @@ class OrbitCache {
   private:
     friend class RenderSession;
     struct Sample {
-        // Cartesian escape position, or linear RGB for a terminal surface.
+        // Local Eulerian sky direction, or linear RGB for a terminal surface.
         std::array<double, 3> values{};
-        std::array<double, 4> tangent{};
-        bool sky = false;
+        core::relativity::AxialSkyFrame frame{};
+        bool IsSky() const { return frame.scale > 0; }
     };
     struct Key {
         SessionCamera camera;

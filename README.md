@@ -257,16 +257,32 @@ python3 scripts/assemble-sequence.py 'renders/kerr-orbit/kerr-{frame}.png' \
   --frames 0 48 --fps 24 -o renders/kerr-orbit/preview.png
 ```
 
+Add `--plan-sequence` to preflight the same output paths, shots and
+shutter samples without allocating a map or writing frames. Omit the
+budget to see the minimum first. For example, to size an HD render run
+
+```bash
+sirius --json render --cpu -m Kerr -a 0.9 -w 1920 -h 1080 -s 4 \
+  --sequence scripts/scenes/kerr-orbit.json --plan-sequence \
+  -o 'renders/kerr-orbit/hd-{frame}.exr'
+```
+
+The plan counts adjacent identical shutter poses once per frame and
+predicts one map build and 183 hits for this orbit. Each `--frames` range
+or `--shot` selection starts cold. Estimates assume one process and a
+stable backend and device. They cover map storage only. Frame buffers,
+texture memory, device resources and output space are additional.
+
 The first pose traces the full scene at azimuth zero. Each subsequent pose
-reuses the stationary disk radiance and rotates each escape position and tangent
-before projecting onto the fixed sky and filtering the texture. This
+reuses the stationary disk radiance and transforms each escaped ray into
+the new local observer frame before filtering the sky texture. This
 preserves the individual spatial and shutter samples. Changes to inclination,
 distance, optics, velocity, sampling, disk or metric settings require a fresh
 map. Display exposure can vary freely. Each process builds its own map,
 so keep a long orbit together on one worker when possible.
 
-`--orbit-cache-mib` limits the host memory for one map. At 64 bytes per
-pixel per spatial sample, 1920 × 1080 at 4 spp needs 507 MiB, in addition
+`--orbit-cache-mib` limits the host memory for one map. At 40 bytes per
+pixel per spatial sample, 1920 × 1080 at 4 spp needs 317 MiB, in addition
 to the render buffers and any shutter accumulator. The render declines
 before starting if the budget is insufficient. CLI JSON reports builds and
 hits. EXR records the reference meridian and the requested observer pose.

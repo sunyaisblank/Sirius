@@ -73,6 +73,7 @@ Render a black hole visualization using geodesic ray tracing.
 
 Sequence Options:
   --sequence <file>         Camera tracks or shots in JSON. Use {frame} in the output filename.
+  --plan-sequence           Check the selected range and estimate orbit reuse without rendering
   --orbit-cache-mib <MiB>   Reuse stationary Kerr/Schwarzschild rays across azimuth changes
   --shot <name>             Render one named shot using global frame numbers
   --frames <first> <end>    Zero-based range with exclusive end (default: whole sequence)
@@ -178,6 +179,7 @@ int RenderCommand::Execute(const std::vector<std::string>& args, const GlobalOpt
     // belongs to this invocation and must never leak from an earlier --gpu run.
     sequence_path_.reset();
     orbit_budget_ = 0;
+    plan_sequence_ = false;
     frame_range_.reset();
     shot_name_.reset();
     gpu_backend_requested_ = IsGpuBackendName(config.backend.preferred);
@@ -218,6 +220,9 @@ int RenderCommand::Execute(const std::vector<std::string>& args, const GlobalOpt
     }
 
     if (sequence_path_) return ExecuteSequence(config, globals);
+    if (plan_sequence_)
+        return cli::CommandFailure(globals.json_output, "arguments",
+                                   "--plan-sequence requires --sequence");
     if (orbit_budget_)
         return cli::CommandFailure(globals.json_output, "arguments",
                                    "--orbit-cache-mib requires --sequence");
@@ -249,6 +254,9 @@ std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std:
             } else if (arg == "--sequence" && i + 1 < args.size()) {
                 if (sequence_path_) return std::unexpected("duplicate --sequence");
                 sequence_path_ = args[++i];
+            } else if (arg == "--plan-sequence") {
+                if (plan_sequence_) return std::unexpected("duplicate --plan-sequence");
+                plan_sequence_ = true;
             } else if (arg == "--orbit-cache-mib" && i + 1 < args.size()) {
                 if (orbit_budget_) return std::unexpected("duplicate --orbit-cache-mib");
                 const int mib = ParseInteger(args[++i]);
@@ -610,12 +618,20 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     };
 
     std::shared_ptr<render::OrbitCache> orbit_cache;
-    if (orbit_budget_) {
-        orbit_cache = std::make_shared<render::OrbitCache>(orbit_budget_);
+    std::uint64_t map_bytes = 0, poses = 0, builds = 0;
+    std::optional<std::string> cache_issue;
+    std::optional<render::SessionCamera> last_map;
+    if (orbit_budget_ || plan_sequence_) {
         auto session = MakeSessionConfig(sample(first));
         if (!session) return fail(session.error().Description());
+        map_bytes = render::OrbitCache::RequiredBytes(session->width, session->height,
+                                                      session->samples_per_pixel);
+        // A plan can price an optional map without allocating it.
+        orbit_cache = std::make_shared<render::OrbitCache>(
+            orbit_budget_ ? orbit_budget_ : std::numeric_limits<std::size_t>::max());
         session->orbit_cache = orbit_cache;
-        if (auto issue = render::SessionConfigIssue(*session)) return fail(*issue);
+        cache_issue = render::SessionConfigIssue(*session);
+        if (cache_issue && orbit_budget_) return fail(*cache_issue);
     }
 
     // Check every requested sample, including coupled intermediate lens and speed
@@ -635,21 +651,64 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
                             compatible.error().Description());
         }
 #endif
-        if (info.shutter.samples > 1) {
-            if (shot.color_mode != "TrueColor")
-                return fail("camera shutter requires TrueColor radiance");
-            for (int i = 0; i < info.shutter.samples; ++i) {
-                const auto pose = sequence->SampleShutter(shot, index, i);
+        if (info.shutter.samples > 1 && shot.color_mode != "TrueColor")
+            return fail("camera shutter requires TrueColor radiance");
+        std::optional<render::SessionCamera> previous;
+        for (int i = 0; i < info.shutter.samples; ++i) {
+            if (info.shutter.samples == 1 && !plan_sequence_) break;
+            const auto pose =
+                info.shutter.samples > 1 ? sequence->SampleShutter(shot, index, i) : shot;
+            if (info.shutter.samples > 1) {
                 const auto issues = ConfigLoader::Validate(pose);
                 if (!issues.empty())
                     return fail("frame " + std::to_string(index) + " shutter sample " +
                                 std::to_string(i) + ": " + issues.front());
             }
+            if (!plan_sequence_) continue;
+            auto camera = MakeSessionCamera(pose);
+            if (!camera) return fail(camera.error().Description());
+            // RenderExposure coalesces adjacent equal poses within a frame.
+            if (previous == *camera) continue;
+            previous = *camera;
+            ++poses;
+            // Scene, dimensions and sampling are fixed across the program.
+            camera->observer_azimuth = 0;
+            if (last_map != *camera) ++builds;
+            last_map = *camera;
         }
         std::error_code ec;
         const auto status = std::filesystem::symlink_status(shot.render.output_path, ec);
         if (status.type() != std::filesystem::file_type::not_found)
             return fail("output exists or cannot be inspected: " + shot.render.output_path);
+    }
+    if (plan_sequence_) {
+        const auto mib = (map_bytes + 1048575) / 1048576;
+        nlohmann::json cache = {{"enabled", orbit_budget_ != 0}, {"eligible", !cache_issue}};
+        if (cache_issue) {
+            cache["reason"] = *cache_issue;
+        } else {
+            cache["map_bytes"] = map_bytes;
+            cache["minimum_mib"] = mib;
+            cache["builds_if_enabled"] = builds;
+            cache["hits_if_enabled"] = poses - builds;
+        }
+        if (globals.json_output) {
+            const nlohmann::json plan = {{"success", true},       {"state", "Planned"},
+                                         {"first", first},        {"end", end},
+                                         {"frames", end - first}, {"fps", sequence->Fps()},
+                                         {"camera_poses", poses}, {"orbit_cache", cache}};
+            std::cout << plan.dump(2) << '\n';
+        } else {
+            std::cout << "Planned frames [" << first << ", " << end << ") at " << sequence->Fps()
+                      << " fps, " << poses << " camera poses\n";
+            if (cache_issue)
+                std::cout << "Orbit cache unavailable. " << *cache_issue << '\n';
+            else
+                std::cout << "Orbit cache " << (orbit_budget_ ? "enabled" : "optional") << ", "
+                          << mib << " MiB minimum, " << builds << " builds and " << poses - builds
+                          << " hits if enabled\n";
+        }
+        return 0;
     }
     auto texture = std::make_shared<render::StarfieldTexture>();
     if (!globals.json_output)

@@ -517,6 +517,50 @@ TEST(ViewCommandOperational, VulkanRefinementPublishesProgressiveFrames) {
 
 namespace sirius::app::test {
 
+TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
+    const sirius::test::ScopedTemporaryDirectory dir("sirius-plan");
+    const auto program = dir.path() / "program.json";
+    std::ofstream(program) << R"({"fps":24,"shots":[
+        {"name":"orbit","frames":3,"shutter":{"angle":180,"samples":4},
+         "tracks":{"azimuth":[[0,0],[2,60]]}},
+        {"name":"cut","frames":2,"tracks":{"fov":[[0,33]]}}]})";
+    RenderCommand command;
+    GlobalOptions globals;
+    globals.json_output = true;
+    auto plan = [&](std::vector<std::string> args) {
+        auto config = SiriusConfig::Defaults();
+        args.insert(args.begin(), {"--cpu", "-m", "Kerr", "-w", "1920", "-h", "1080", "-s", "4",
+                                   "--sequence", program.string(), "--plan-sequence", "-o",
+                                   (dir.path() / "test-{frame}.png").string()});
+        testing::internal::CaptureStdout();
+        const int rc = command.Execute(args, globals, config);
+        const auto output = testing::internal::GetCapturedStdout();
+        const auto report = nlohmann::json::parse(output);
+        EXPECT_EQ(rc == 0, report.at("success").get<bool>());
+        return report;
+    };
+    const auto full = plan({});
+    EXPECT_EQ(full.at("state"), "Planned");
+    EXPECT_EQ(full.at("camera_poses"), 12);
+    const auto& cache = full.at("orbit_cache");
+    EXPECT_EQ(cache.at("minimum_mib"), 317);
+    EXPECT_EQ(cache.at("map_bytes"), 331776000);
+    EXPECT_EQ(cache.at("builds_if_enabled"), 2);
+    EXPECT_EQ(cache.at("hits_if_enabled"), 10);
+    EXPECT_EQ(cache.at("enabled"), false);
+    EXPECT_EQ(plan({"--orbit-cache-mib", "316"}).at("success"), false);
+    const auto one = plan({"--orbit-cache-mib", "317", "--frames", "1", "2"});
+    EXPECT_EQ(one.at("camera_poses"), 4);
+    EXPECT_EQ(one.at("orbit_cache").at("hits_if_enabled"), 3);
+    EXPECT_EQ(one.at("orbit_cache").at("enabled"), true);
+    const auto cut = plan({"--shot", "cut"});
+    EXPECT_EQ(cut.at("camera_poses"), 2);
+    EXPECT_EQ(cut.at("orbit_cache").at("builds_if_enabled"), 1);
+    EXPECT_EQ(std::distance(std::filesystem::directory_iterator(dir.path()),
+                            std::filesystem::directory_iterator{}),
+              1);
+}
+
 TEST(RenderCommandParse, SequenceNamedShotMatchesCrossCutRangeWithoutBleed) {
     const sirius::test::ScopedTemporaryDirectory dir("sirius-cuts");
     const auto program = dir.path() / "cuts.json";

@@ -112,24 +112,11 @@ RenderSession::PixelResult RenderSession::ShadeDiskHit(const TraceResult& result
 std::optional<RenderSession::PixelResult> RenderSession::ResolveOrbitSample(
     const OrbitCache::Sample& sample) const {
     const auto& v = sample.values;
-    if (!sample.sky)
+    if (!sample.IsSky())
         return PixelResult{static_cast<float>(v[0]), static_cast<float>(v[1]),
                            static_cast<float>(v[2])};
 
-    // The observer tetrad is orthonormalized from fixed Cartesian seeds.
-    // Rotate the native event before projecting, never the local components.
-    // The admitted metrics are stationary, so the event time can be zero.
-    const auto rotate = [&](double time, double x, double y, double z) {
-        core::Vec4 vector;
-        vector(0) = time;
-        vector(1) = orbit_cos_ * x - orbit_sin_ * y;
-        vector(2) = orbit_sin_ * x + orbit_cos_ * y;
-        vector(3) = z;
-        return vector;
-    };
-    const auto& k = sample.tangent;
-    const auto direction = GeodesicTracer::ProjectTerminalSky(*metric_, rotate(0, v[0], v[1], v[2]),
-                                                              rotate(k[0], k[1], k[2], k[3]));
+    const auto direction = sample.frame.Rotate(v, orbit_cos_, orbit_sin_);
     if (!direction) return std::nullopt;
     PixelResult pixel;
     SampleStarfield(*direction, pixel.r, pixel.g, pixel.b);
@@ -412,6 +399,38 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
     result.width = width;
     result.height = height;
     std::fill_n(result.pixels.begin(), width * height, PixelResult{});
+    if (reuse_orbit_) {
+        // The map already contains every camera and pupil sample in order.
+        // Skip pattern generation and the full trace worker's scratch state.
+        const int spp = config_.samples_per_pixel;
+        const float inverse = 1.0f / static_cast<float>(spp);
+        for (int i = 0; i < width * height; ++i) {
+            const auto pixel =
+                static_cast<std::size_t>(y + i / width) * config_.width + x + i % width;
+            auto& sum = result.pixels[i];
+            for (int j = 0; j < spp; ++j) {
+                if (IsStopping())
+                    return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
+                                      "render cancelled");
+                const auto value = ResolveOrbitSample(orbit_->samples_[pixel * spp + j]);
+                if (!value)
+                    return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
+                                      "invalid cached sky projection");
+                sum.r += value->r;
+                sum.g += value->g;
+                sum.b += value->b;
+            }
+            if (!std::isfinite(sum.r) || !std::isfinite(sum.g) || !std::isfinite(sum.b))
+                return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
+                                  "non-finite accumulated radiance");
+            sum.r *= inverse;
+            sum.g *= inverse;
+            sum.b *= inverse;
+        }
+        result.x = x;
+        result.y = y;
+        return {};
+    }
     std::optional<base::Error> sample_error;
     int sample_index = 0;
     const bool physical_point_detector = UsesPhysicalPointDetector();
@@ -498,32 +517,12 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                         fail_sample("render cancelled");
                         return;
                     }
-                    const auto accumulate = [&](float sr, float sg, float sb) {
-                        if (!std::isfinite(sr) || !std::isfinite(sg) || !std::isfinite(sb)) {
-                            fail_sample("non-finite sample radiance");
-                            return;
-                        }
-                        auto& accumulated = result.pixels[pixel_index];
-                        accumulated.r += sr;
-                        accumulated.g += sg;
-                        accumulated.b += sb;
-                        if (!std::isfinite(accumulated.r) || !std::isfinite(accumulated.g) ||
-                            !std::isfinite(accumulated.b)) {
-                            fail_sample("non-finite accumulated radiance");
-                        }
-                    };
                     OrbitCache::Sample* slot = nullptr;
                     if (orbit_) {
                         const auto pixel =
                             static_cast<std::size_t>(py_coord) * config_.width + px_coord;
                         slot =
                             &orbit_->samples_[pixel * config_.samples_per_pixel + current_sample];
-                        if (reuse_orbit_) {
-                            const auto value = ResolveOrbitSample(*slot);
-                            if (!value) return fail_sample("invalid cached sky projection");
-                            accumulate(value->r, value->g, value->b);
-                            return;
-                        }
                     }
                     const auto projection = camera_->ProjectFilmForObserver(
                         static_cast<double>(px_coord) + sample.image_u,
@@ -624,13 +623,18 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                             if (!physical_point_detector) {
                                 PixelResult esc;
                                 if (slot) {
-                                    if (!trace_result.final_tangent ||
-                                        trace_result.terminal_chart !=
-                                            TraceResult::TerminalChart::MetricNative)
+                                    if (trace_result.terminal_chart !=
+                                        TraceResult::TerminalChart::MetricNative)
                                         return fail_sample("invalid orbit escape event");
-                                    const auto& x = trace_result.final_position;
-                                    const auto& k = *trace_result.final_tangent;
-                                    *slot = {{x(1), x(2), x(3)}, {k(0), k(1), k(2), k(3)}, true};
+                                    core::Metric4d metric;
+                                    core::Tensor<core::Dual<double>, 4, 4, 4> derivatives;
+                                    metric_->Evaluate(trace_result.final_position, metric,
+                                                      derivatives);
+                                    const auto frame =
+                                        core::relativity::AxialSkyFrame::FromMetric(metric);
+                                    if (!frame) return fail_sample("invalid orbit sky frame");
+                                    const auto& d = trace_result.final_direction;
+                                    *slot = {{d(1), d(2), d(3)}, *frame};
                                     const auto value = ResolveOrbitSample(*slot);
                                     if (!value) return fail_sample("invalid orbit sky projection");
                                     esc = *value;
@@ -676,8 +680,19 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                         sb += static_cast<float>(shared->samples[pixel_index].rgb[2]);
                     }
 
-                    if (slot && !slot->sky) slot->values = {sr, sg, sb};
-                    accumulate(sr, sg, sb);
+                    if (slot && !slot->IsSky()) slot->values = {sr, sg, sb};
+                    if (!std::isfinite(sr) || !std::isfinite(sg) || !std::isfinite(sb)) {
+                        fail_sample("non-finite sample radiance");
+                        return;
+                    }
+                    auto& accumulated = result.pixels[pixel_index];
+                    accumulated.r += sr;
+                    accumulated.g += sg;
+                    accumulated.b += sb;
+                    if (!std::isfinite(accumulated.r) || !std::isfinite(accumulated.g) ||
+                        !std::isfinite(accumulated.b)) {
+                        fail_sample("non-finite accumulated radiance");
+                    }
                 };
                 shade_sample();
                 if (sample_error) return;

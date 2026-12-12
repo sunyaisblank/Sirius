@@ -239,10 +239,21 @@ cache uses the axial isometry. The local camera basis, velocity and pupil
 rotate with the observer. Null geodesics and their disk events therefore
 rotate by the same angle. A stationary axisymmetric disk has invariant
 temperature and frequency transfer at the rotated event. The distant
-texture is fixed in world coordinates, so an escape stores its Cartesian
-position and four-tangent. Each pose rotates both before reconstructing the
-fixed-axis Eulerian frame and sampling the texture. This happens before
-spatial or temporal averaging. No image resampling occurs.
+texture is fixed in world coordinates. Each escape stores the tracer's
+Eulerian direction and two scalars describing the spatial metric at the
+terminal event. Each pose transforms this direction before texture sampling
+and before spatial or temporal averaging.
+
+The Eulerian normal is orthogonal to the Cartesian time slice. In the
+orthonormal XY basis the two coordinate seeds, divided by the length of X,
+are (1, 0) and (b, c), where b = g_xy / g_xx and c = sqrt(g_yy / g_xx − b²).
+Pulling the fixed X seed back through a rotation by φ gives
+(cos φ − b sin φ, −c sin φ). Normalizing it and taking its positive
+perpendicular reproduces the two Gram-Schmidt axes. Local Z is unchanged
+because removing the XY plane from the Z seed gives the same residual.
+This avoids reevaluating the metric or tracing a ray on a cache hit.
+The projection test compares against rotating the full terminal event
+and tangent and rebuilding the observer frame.
 
 Each process keeps one map keyed by camera parameters other than azimuth,
 scene, sample count, dimensions and backend. The device key also binds the

@@ -1513,6 +1513,58 @@ TEST(RenderSessionProbe, CameraShutterResolvesLinearStillsBeforeDisplayAndCancel
     EXPECT_FALSE(invalid.Configure(config));
 }
 
+TEST(RenderSessionProbe, OrbitCacheSkyFrameMatchesFullEulerianProjection) {
+    using namespace sirius::core;
+    using relativity::AxialSkyFrame;
+    using sirius::backend::GeodesicTracer;
+    EXPECT_EQ(sirius::render::OrbitCache::RequiredBytes(1, 1, 1), 40u);
+    Metric4d invalid{};
+    EXPECT_FALSE(AxialSkyFrame::FromMetric(invalid));
+    EXPECT_FALSE(AxialSkyFrame{}.Rotate({1, 0, 0}, 1, 0));
+    std::array<Vec4, 3> seeds{};
+    for (int i = 0; i < 3; ++i) seeds[i](i + 1) = 1;
+    for (double spin : {-0.999, 0.0, 0.9}) {
+        KerrSchildFamily metric(KerrSchildParams::Kerr(1.0, spin));
+        for (const auto& xyz : {std::array{2.5, -1.2, 0.0}, std::array{-3.1, 2.3, 4.0},
+                                std::array{1e-8, -1e-9, 50.0}, std::array{27.0, 31.0, -48.0}}) {
+            Vec4 position;
+            for (int i = 0; i < 3; ++i) position(i + 1) = xyz[i];
+            Metric4d g, inverse;
+            Tensor<Dual<double>, 4, 4, 4> derivatives;
+            metric.Evaluate(position, g, derivatives);
+            ASSERT_TRUE(metric.InverseMetric(position, inverse));
+            const auto observer = relativity::EulerianObserverFrame(g, inverse, seeds);
+            ASSERT_TRUE(observer);
+            const auto frame = AxialSkyFrame::FromMetric(g);
+            ASSERT_TRUE(frame);
+            for (const auto& direction :
+                 {std::array{0.7, -0.4, 0.1}, std::array{0., 0., -1.}, std::array{-1., 0., 0.}}) {
+                const auto k = relativity::PastDirectedCameraRay(*observer, direction);
+                ASSERT_TRUE(k);
+                const auto d = GeodesicTracer::ProjectTerminalSky(metric, position, *k);
+                ASSERT_TRUE(d);
+                for (int step = -16; step <= 16; ++step) {
+                    const double angle = step * std::numbers::pi / 8;
+                    const double c = std::cos(angle), s = std::sin(angle);
+                    const auto rotate = [&](const Vec4& v) {
+                        auto result = v;
+                        result(1) = c * v(1) - s * v(2);
+                        result(2) = s * v(1) + c * v(2);
+                        return result;
+                    };
+                    const auto reference =
+                        GeodesicTracer::ProjectTerminalSky(metric, rotate(position), rotate(*k));
+                    ASSERT_TRUE(reference);
+                    const auto sky = frame->Rotate({(*d)(1), (*d)(2), (*d)(3)}, c, s);
+                    ASSERT_TRUE(sky);
+                    for (int i = 1; i <= 3; ++i)
+                        EXPECT_NEAR((*reference)(i), (*sky)(i), 2e-14) << spin << " " << step;
+                }
+            }
+        }
+    }
+}
+
 TEST(RenderSessionProbe, OrbitCacheMatchesIndependentRotatedKerrCameraAndShutter) {
     using sirius::render::OrbitCache;
     const ScopedTemporaryDirectory directory("sirius-orbit");

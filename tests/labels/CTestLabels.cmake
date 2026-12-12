@@ -1599,6 +1599,7 @@ set_tests_properties(
     RenderCommandParse.ExplicitGpuRequestRunsVulkanWhenDevicePresent
     RenderCommandParse.ReusedCommandDoesNotRetainAnEarlierGpuRequest
     RenderCommandParse.SequenceNamedShotMatchesCrossCutRangeWithoutBleed
+    RenderCommandParse.SequencePlanPricesOrbitWithoutPublishingFrames
     RenderCommandParse.SequencePreflightsAndReproducesAbsoluteStillFrames
     RenderEvidence.DeviceIdentityEscapesJsonWithoutChangingItsValue
     RenderEvidence.RetainedWireRecordsFeedAttestationControls
@@ -1622,6 +1623,7 @@ set_tests_properties(
     RenderSessionProbe.OnePointRegionFeedsConcurrentDeviceProbesAndCancelsPrivately
     RenderSessionProbe.OrbitCacheMatchesIndependentRotatedKerrCameraAndShutter
     RenderSessionProbe.OrbitCacheRejectsUnsupportedScenesAndDiscardsCancelledMap
+    RenderSessionProbe.OrbitCacheSkyFrameMatchesFullEulerianProjection
     RenderSessionProbe.PhysicalPointBlocksPreservePartialEdgesAndNonSquareSamples
     RenderSessionProbe.PhysicalPointDetectorCompletesAMovingThinLensKerrFrame
     RenderSessionProbe.PointStarfieldRejectsValuesItsGeneratorWouldClamp
