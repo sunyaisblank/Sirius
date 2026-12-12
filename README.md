@@ -568,6 +568,12 @@ These effects change display pixels. Linear EXRs retain the original
 radiance, so pre-existing transfer maps remain reusable. Display images
 rendered with the earlier box filter will differ.
 
+On CPU, `render.threadCount` or `SIRIUS_THREADS` also limits the workers
+used for display processing. Set it to 1 for serial execution or 0 for
+automatic selection. Small previews run on the caller. Bloom, tone
+mapping and the optional film finish keep the same sample order and
+grain pattern across worker counts.
+
 ## Testing
 
 ```bash

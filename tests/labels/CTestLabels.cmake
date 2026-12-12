@@ -101,6 +101,7 @@ set_tests_properties(
     BloomFilterTests.BrightPixelsCauseBloom
     BloomFilterTests.PointResponseIsRadialAndPreservesEnergyAtEdges
     BloomFilterTests.RollingRowsMatchDirectTwoDimensionalConvolution
+    BloomFilterTests.ParallelBandsKeepExactPixelsAcrossRingWrapAndPartialRows
     PROPERTIES LABELS "Mandatory;Correctness"
 )
 
@@ -1452,6 +1453,7 @@ set_tests_properties(
     FilmSimulationTest.Interstellar_Preset
     FilmSimulationTest.MalformedControlFailsClosedAtPipelineBoundary
     FilmSimulationTest.OutputClamped_0_1
+    FilmSimulationTest.ParallelFilmPreservesSerialGrainAndAllPasses
     FilmSimulationTest.Saturation_Zero_Grayscale
     FilmSimulationTest.SpaceOdysseyPresetUsesLowerGrain
     FilmSimulationTest.Vignette_CenterUnchanged

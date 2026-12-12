@@ -203,7 +203,7 @@ class BloomFilter {
   public:
     // Add a bloom halo to an RGBA float buffer (4 floats per pixel) in place.
     static void Apply(std::vector<float>& buffer, int width, int height,
-                      const PostProcessConfig& config) {
+                      const PostProcessConfig& config, int worker_limit = 1) {
         SIRIUS_PRE(IsRepresentedPostProcessConfig(config));
         SIRIUS_PRE(width > 0 && height > 0);
         SIRIUS_PRE(buffer.size() ==
@@ -214,13 +214,15 @@ class BloomFilter {
 
         // Preserve the per-axis variance of the former radius-r box.
         const double r = config.bloom_radius;
-        AddGaussianHalo(buffer.data(), width, height, r * (r + 1) / 3, config.bloom_intensity,
-                        [&](const float* p) -> std::array<float, 3> {
-                            const float luminance = .2126f * p[0] + .7152f * p[1] + .0722f * p[2];
-                            if (luminance <= config.bloom_threshold) return {};
-                            const float factor = (luminance - config.bloom_threshold) / luminance;
-                            return {p[0] * factor, p[1] * factor, p[2] * factor};
-                        });
+        AddGaussianHalo(
+            buffer.data(), width, height, r * (r + 1) / 3, config.bloom_intensity,
+            [&](const float* p) -> std::array<float, 3> {
+                const float luminance = .2126f * p[0] + .7152f * p[1] + .0722f * p[2];
+                if (luminance <= config.bloom_threshold) return {};
+                const float factor = (luminance - config.bloom_threshold) / luminance;
+                return {p[0] * factor, p[1] * factor, p[2] * factor};
+            },
+            worker_limit);
     }
 };
 
@@ -264,39 +266,42 @@ class PostProcessor {
   public:
     // Run the pipeline over an RGBA HDR-linear buffer in place.
     static void Process(std::vector<float>& buffer, int width, int height,
-                        const PostProcessConfig& config) {
+                        const PostProcessConfig& config, int worker_limit = 1) {
         SIRIUS_PRE(IsRepresentedPostProcessConfig(config));
         SIRIUS_PRE(width > 0 && height > 0);
         SIRIUS_PRE(buffer.size() ==
                    static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4u);
         // 1. Bloom (operates on HDR values)
-        BloomFilter::Apply(buffer, width, height, config);
+        BloomFilter::Apply(buffer, width, height, config, worker_limit);
 
         // 2. Tonemapping and colour grading per pixel
-        for (int y = 0; y < height; ++y) {
-            for (int x = 0; x < width; ++x) {
-                int idx = (y * width + x) * 4;
+        display_detail::ForRows(width, height, worker_limit, [&](int first, int end) {
+            for (int y = first; y < end; ++y) {
+                for (int x = 0; x < width; ++x) {
+                    int idx = (y * width + x) * 4;
 
-                float r = buffer[idx];
-                float g = buffer[idx + 1];
-                float b = buffer[idx + 2];
+                    float r = buffer[idx];
+                    float g = buffer[idx + 1];
+                    float b = buffer[idx + 2];
 
-                // Tonemapping
-                tonemap::Apply(r, g, b, config.tonemapper, config.exposure);
+                    // Tonemapping
+                    tonemap::Apply(r, g, b, config.tonemapper, config.exposure);
 
-                // Colour grading
-                ColourGrading::Apply(r, g, b, config);
+                    // Colour grading
+                    ColourGrading::Apply(r, g, b, config);
 
-                // Gamma correction
-                r = std::pow(r, 1.0f / config.gamma);
-                g = std::pow(g, 1.0f / config.gamma);
-                b = std::pow(b, 1.0f / config.gamma);
-
-                buffer[idx] = r;
-                buffer[idx + 1] = g;
-                buffer[idx + 2] = b;
+                    // The session leaves transfer encoding to the viewer or writer.
+                    if (config.gamma != 1) {
+                        r = std::pow(r, 1.0f / config.gamma);
+                        g = std::pow(g, 1.0f / config.gamma);
+                        b = std::pow(b, 1.0f / config.gamma);
+                    }
+                    buffer[idx] = r;
+                    buffer[idx + 1] = g;
+                    buffer[idx + 2] = b;
+                }
             }
-        }
+        });
     }
 };
 

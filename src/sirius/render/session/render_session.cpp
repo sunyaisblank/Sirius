@@ -96,10 +96,15 @@ void ApplySessionDisplayPipeline(std::vector<float>& pixels, int width, int heig
     postprocess_config.contrast = config.contrast;
     postprocess_config.lift = kShadowLift;
     postprocess_config.gain = 1.0f;
-    core::PostProcessor::Process(pixels, width, height, postprocess_config);
+    const int workers =
+        !config.enable_parallel_rendering ? 1
+        : config.thread_count > 0
+            ? config.thread_count
+            : std::max(1, static_cast<int>(std::thread::hardware_concurrency()) - 1);
+    core::PostProcessor::Process(pixels, width, height, postprocess_config, workers);
     if (config.enable_film_finish) {
         FilmPipeline film(config.film_config);
-        film.Apply(pixels.data(), width, height, 0);
+        film.Apply(pixels.data(), width, height, 0, workers);
     }
 }
 

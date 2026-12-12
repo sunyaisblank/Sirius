@@ -1,6 +1,7 @@
 #pragma once
 
 #include "sirius/base/contracts.h"
+#include "sirius/core/display_workers.h"
 
 #include <algorithm>
 #include <cmath>
@@ -46,51 +47,65 @@ inline void Accumulate(float* out, const float* left, const float* right, float 
 // highlight extraction law and the desired per-axis variance in pixels².
 template <typename Extract>
 void AddGaussianHalo(float* rgba, int width, int height, double variance, float strength,
-                     Extract extract) {
+                     Extract extract, int worker_limit = 1) {
     SIRIUS_PRE(rgba && width > 0 && height > 0);
     SIRIUS_PRE(variance >= 0 && variance <= 256 * 257);
     if (strength == 0) return;
     const auto weights = halo_detail::Kernel(variance);
     const int reach = static_cast<int>(weights.size()) - 1;
-    const int rows = std::min(height, 2 * reach + 1);
+    const int workers = display_detail::WorkerCount(width, height, worker_limit);
+    const int band = workers == 1 ? 1 : 4 * workers;
+    const int rows = std::min(height, 2 * reach + band);
     const std::size_t stride = 3 * static_cast<std::size_t>(width);
     std::vector<float> ring(rows * stride);
-    std::vector<float> padded(stride + 6 * reach);
-    std::vector<float> sum(stride);
+    const std::size_t scratch_stride = stride + 6 * reach;
+    std::vector<float> scratch(workers * scratch_stride);
     const auto row = [&](int y) { return ring.data() + (y % rows) * stride; };
     const auto pixels = [&](int y) { return rgba + 4 * static_cast<std::size_t>(y) * width; };
 
-    int next = 0;
-    for (int y = 0; y < height; ++y) {
-        // Read each source row before modifying it. A slot is reused only
-        // after its last contribution, including reflected bottom taps.
-        while (next < height && next <= y + reach) {
-            auto* source = pixels(next);
-            auto* centre = padded.data() + 3 * reach;
-            for (int x = 0; x < width; ++x) {
-                const auto rgb = extract(source + 4 * x);
-                std::copy_n(rgb.begin(), 3, centre + 3 * x);
+    display_detail::RunWorkers(workers, [&](int index, int count, auto synchronize) {
+        auto* local = scratch.data() + index * scratch_stride;
+        int next = 0;
+        for (int first = 0; first < height; first += band) {
+            const int end_row = std::min(height, first + band);
+            const int read_end = std::min(height, end_row + reach);
+            // Each source row is read once before any writes to its band.
+            for (int input = next + index; input < read_end; input += count) {
+                auto* source = pixels(input);
+                auto* centre = local + 3 * reach;
+                for (int x = 0; x < width; ++x) {
+                    const auto rgb = extract(source + 4 * x);
+                    std::copy_n(rgb.begin(), 3, centre + 3 * x);
+                }
+                for (int d = 1; d <= reach; ++d) {
+                    std::copy_n(centre + 3 * halo_detail::Reflect(-d, width), 3, centre - 3 * d);
+                    const int end = width - 1 + d;
+                    std::copy_n(centre + 3 * halo_detail::Reflect(end, width), 3, centre + 3 * end);
+                }
+                auto* horizontal = row(input);
+                for (std::size_t i = 0; i < stride; ++i) horizontal[i] = centre[i] * weights[0];
+                for (int d = 1; d <= reach; ++d)
+                    halo_detail::Accumulate(horizontal, centre - 3 * d, centre + 3 * d, weights[d],
+                                            stride);
             }
-            for (int d = 1; d <= reach; ++d) {
-                std::copy_n(centre + 3 * halo_detail::Reflect(-d, width), 3, centre - 3 * d);
-                const int end = width - 1 + d;
-                std::copy_n(centre + 3 * halo_detail::Reflect(end, width), 3, centre + 3 * end);
+            next = read_end;
+            synchronize();
+            auto* sum = local;
+            for (int y = first + index; y < end_row; y += count) {
+                const auto* middle = row(y);
+                for (std::size_t i = 0; i < stride; ++i) sum[i] = middle[i] * weights[0];
+                for (int d = 1; d <= reach; ++d)
+                    halo_detail::Accumulate(sum, row(halo_detail::Reflect(y - d, height)),
+                                            row(halo_detail::Reflect(y + d, height)), weights[d],
+                                            stride);
+                auto* output = pixels(y);
+                for (int x = 0; x < width; ++x)
+                    for (int c = 0; c < 3; ++c) output[4 * x + c] += strength * sum[3 * x + c];
             }
-            auto* horizontal = row(next++);
-            for (std::size_t i = 0; i < stride; ++i) horizontal[i] = centre[i] * weights[0];
-            for (int d = 1; d <= reach; ++d)
-                halo_detail::Accumulate(horizontal, centre - 3 * d, centre + 3 * d, weights[d],
-                                        stride);
+            // Keep the oldest horizontal row alive through its last vertical tap.
+            synchronize();
         }
-        const auto* middle = row(y);
-        for (std::size_t i = 0; i < stride; ++i) sum[i] = middle[i] * weights[0];
-        for (int d = 1; d <= reach; ++d)
-            halo_detail::Accumulate(sum.data(), row(halo_detail::Reflect(y - d, height)),
-                                    row(halo_detail::Reflect(y + d, height)), weights[d], stride);
-        auto* output = pixels(y);
-        for (int x = 0; x < width; ++x)
-            for (int c = 0; c < 3; ++c) output[4 * x + c] += strength * sum[3 * x + c];
-    }
+    });
 }
 
 }  // namespace sirius::core

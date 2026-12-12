@@ -299,6 +299,41 @@ TEST_F(BloomFilterTests, RollingRowsMatchDirectTwoDimensionalConvolution) {
     }
 }
 
+TEST_F(BloomFilterTests, ParallelBandsKeepExactPixelsAcrossRingWrapAndPartialRows) {
+    constexpr int width = 817, height = 661;
+    ASSERT_EQ(display_detail::WorkerCount(width, height, 4), 4);
+    EXPECT_EQ(display_detail::WorkerCount(128, 128, 16), 1);
+    EXPECT_EQ(display_detail::WorkerCount(width, height, 1), 1);
+    std::vector<float> input(width * height * 4);
+    for (int i = 0; i < width * height; ++i) {
+        input[4 * i] = static_cast<float>((i * 37) % 1021) / 511;
+        input[4 * i + 1] = static_cast<float>(i % 41) / 32;
+        input[4 * i + 2] = i % 173 == 0 ? 300.f : .1f;
+        input[4 * i + 3] = static_cast<float>(i % 9) / 8;
+    }
+    PostProcessConfig config;
+    config.enable_bloom = true;
+    config.bloom_radius = 12;
+    config.bloom_threshold = .3f;
+    for (float gamma : {1.f, 2.2f}) {
+        config.gamma = gamma;
+        auto expected = input;
+        PostProcessor::Process(expected, width, height, config);
+        for (int threads : {2, 3, 4}) {
+            auto pixels = input;
+            PostProcessor::Process(pixels, width, height, config, threads);
+            EXPECT_EQ(pixels, expected) << threads;
+        }
+    }
+    // A point kernel has no look-ahead. Each batch still owns its
+    // source until all workers finish extraction.
+    config.bloom_radius = 0;
+    auto pixels = input;
+    BloomFilter::Apply(pixels, width, height, config, 3);
+    BloomFilter::Apply(input, width, height, config);
+    EXPECT_EQ(pixels, input);
+}
+
 // =============================================================================
 // ColourGrading Tests
 // =============================================================================

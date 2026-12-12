@@ -481,11 +481,22 @@ deviations rounded up to whole pixels. Reflection at pixel edges preserves
 constant fields and total highlight energy up to floating-point rounding.
 The filter leaves alpha alone. EXR output bypasses the display pipeline.
 
-For horizontal reach k, the filter keeps min(height, 2k + 1) RGB rows
-plus two scratch rows, horizontal padding and kernel weights. With the
-session radius of 12, k is 37 and the 3840-wide filter uses about 3.4 MiB
-of scratch space. Each input row is extracted once before the original
-pixels are updated in place.
+The session shares its host worker limit with the display pipeline. Small
+images stay on the caller. When the image permits, each additional worker
+can take a share of at least 131072 pixels. Pointwise passes own contiguous
+row ranges. Film grain advances its 32-bit affine recurrence by three draws
+per preceding pixel, so the first seed in a range matches serial processing.
+
+For kernel reach k and a team of n workers, the Gaussian filter processes
+bands of b rows (one in serial, otherwise 4n). A shared ring holds
+min(height, 2k + b) horizontal RGB rows. Each worker also has one padded
+scratch row. All workers finish extracting and filtering new source rows
+before writing to the current band. They finish the vertical pass before
+reusing any ring slots. This keeps the order of the taps independent of
+worker count. At 3840 pixels wide with the session radius of 12, k is 37.
+The filter uses about 3.4 MiB of scratch in serial and 6.6 MiB with 15
+workers. If thread creation fails, the threads already started and the
+caller divide the work using the original allocation.
 
 Screen axes use the same least-aligned celestial tangent basis on host and
 device. Thin and volumetric disk contributions accumulate along accepted

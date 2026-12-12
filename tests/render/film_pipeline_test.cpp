@@ -222,6 +222,25 @@ TEST_F(FilmSimulationTest, FilmHalosRetainDistinctHighlightColoursAndSpatialScal
     EXPECT_EQ(bloom[at(5, 0) + 3], .75f);
 }
 
+TEST_F(FilmSimulationTest, ParallelFilmPreservesSerialGrainAndAllPasses) {
+    constexpr int width = 817, height = 661;
+    auto pixels = createTestBuffer(width, height, .4f, .75f, .3f, .8f);
+    for (int i = 0; i < width * height; i += 59) pixels[4 * i] = 2;
+    auto serial = pixels;
+    pipeline->ApplyGrain(serial.data(), width, height, 0xffffffffu);
+    auto parallel = pixels;
+    pipeline->ApplyGrain(parallel.data(), width, height, 0xffffffffu, 3);
+    ASSERT_NE(serial, pixels);
+    ASSERT_EQ(serial, parallel);
+    serial = pixels;
+    pipeline->Apply(serial.data(), width, height, 42);
+    for (int threads : {2, 4}) {
+        parallel = pixels;
+        pipeline->Apply(parallel.data(), width, height, 42, threads);
+        EXPECT_EQ(serial, parallel);
+    }
+}
+
 TEST_F(FilmSimulationTest, Vignette_DarkensCorners) {
     int width = 64, height = 64;
     auto buffer = createTestBuffer(width, height, 1.0f, 1.0f, 1.0f);

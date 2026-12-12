@@ -31,25 +31,26 @@ class FilmPipeline {
     }
 
     // Apply the full pipeline. frame_index seeds temporal effects (grain).
-    void Apply(float* pixels, int width, int height, std::uint32_t frame_index) {
+    void Apply(float* pixels, int width, int height, std::uint32_t frame_index,
+               int worker_limit = 1) {
         RequireFrame(pixels, width, height);
 
         if (config_.grain_enabled) {
-            ApplyGrain(pixels, width, height, frame_index);
+            ApplyGrain(pixels, width, height, frame_index, worker_limit);
         }
 
         if (config_.halation_enabled) {
-            ApplyHalation(pixels, width, height);
+            ApplyHalation(pixels, width, height, worker_limit);
         }
 
-        ApplyColorGrade(pixels, width, height);
+        ApplyColorGrade(pixels, width, height, worker_limit);
 
         if (config_.vignette_enabled) {
-            ApplyVignette(pixels, width, height);
+            ApplyVignette(pixels, width, height, worker_limit);
         }
 
         if (config_.bloom_enabled) {
-            ApplyBloom(pixels, width, height);
+            ApplyBloom(pixels, width, height, worker_limit);
         }
 
         // Every film stage is display-referred. Additive halation and bloom
@@ -57,47 +58,50 @@ class FilmPipeline {
         // final stage instead of relying on a downstream, unconfigured tone
         // map. A non-finite result remains untouched for the session's
         // fail-closed diagnostic.
-        ClampDisplayLinear(pixels, width, height);
+        ClampDisplayLinear(pixels, width, height, worker_limit);
     }
 
     // Film grain: signal-dependent noise, sigma^2 proportional to luminance.
-    void ApplyGrain(float* pixels, int width, int height, std::uint32_t frame_seed) {
+    void ApplyGrain(float* pixels, int width, int height, std::uint32_t frame_seed,
+                    int worker_limit = 1) {
         RequireFrame(pixels, width, height);
-        std::uint32_t seed = frame_seed * 1664525u + 1013904223u;
 
-        for (int y = 0; y < height; ++y) {
-            for (int x = 0; x < width; ++x) {
-                int idx = (y * width + x) * 4;
+        core::display_detail::ForRows(width, height, worker_limit, [&](int first, int end) {
+            std::uint32_t seed = GrainSeed(frame_seed, first * width);
+            for (int y = first; y < end; ++y) {
+                for (int x = 0; x < width; ++x) {
+                    int idx = (y * width + x) * 4;
 
-                float r = pixels[idx + 0];
-                float g = pixels[idx + 1];
-                float b = pixels[idx + 2];
+                    float r = pixels[idx + 0];
+                    float g = pixels[idx + 1];
+                    float b = pixels[idx + 2];
 
-                float L = 0.299f * r + 0.587f * g + 0.114f * b;
-                float sigma = config_.grain_intensity * std::sqrt(std::max(L, 0.01f));
+                    float L = 0.299f * r + 0.587f * g + 0.114f * b;
+                    float sigma = config_.grain_intensity * std::sqrt(std::max(L, 0.01f));
 
-                seed = seed * 1664525u + 1013904223u;
-                float nr = GaussianNoise(seed) * sigma;
-                seed = seed * 1664525u + 1013904223u;
-                float ng = GaussianNoise(seed) * sigma;
-                seed = seed * 1664525u + 1013904223u;
-                float nb = GaussianNoise(seed) * sigma;
+                    seed = seed * 1664525u + 1013904223u;
+                    float nr = GaussianNoise(seed) * sigma;
+                    seed = seed * 1664525u + 1013904223u;
+                    float ng = GaussianNoise(seed) * sigma;
+                    seed = seed * 1664525u + 1013904223u;
+                    float nb = GaussianNoise(seed) * sigma;
 
-                float corr = config_.grain_uniformity;
-                float common = (nr + ng + nb) / 3.0f;
-                nr = nr * (1.0f - corr) + common * corr;
-                ng = ng * (1.0f - corr) + common * corr;
-                nb = nb * (1.0f - corr) + common * corr;
+                    float corr = config_.grain_uniformity;
+                    float common = (nr + ng + nb) / 3.0f;
+                    nr = nr * (1.0f - corr) + common * corr;
+                    ng = ng * (1.0f - corr) + common * corr;
+                    nb = nb * (1.0f - corr) + common * corr;
 
-                pixels[idx + 0] = std::max(r + nr, 0.0f);
-                pixels[idx + 1] = std::max(g + ng, 0.0f);
-                pixels[idx + 2] = std::max(b + nb, 0.0f);
+                    pixels[idx + 0] = std::max(r + nr, 0.0f);
+                    pixels[idx + 1] = std::max(g + ng, 0.0f);
+                    pixels[idx + 2] = std::max(b + nb, 0.0f);
+                }
             }
-        }
+        });
     }
 
     // Halation: light scatter from the film base, red-biased highlight bloom.
-    void ApplyHalation(float* pixels, int width, int height) {
+    void ApplyHalation(float* pixels, int width, int height, int worker_limit = 1) {
         RequireFrame(pixels, width, height);
         const double r = config_.halation_radius;
         core::AddGaussianHalo(
@@ -108,84 +112,91 @@ class FilmPipeline {
                 const float excess = luminance - config_.halation_threshold;
                 return {excess * config_.halation_color_r, excess * config_.halation_color_g,
                         excess * config_.halation_color_b};
-            });
+            },
+            worker_limit);
     }
 
     // Colour grade: exposure, saturation, filmic S-curve, contrast.
-    void ApplyColorGrade(float* pixels, int width, int height) {
+    void ApplyColorGrade(float* pixels, int width, int height, int worker_limit = 1) {
         RequireFrame(pixels, width, height);
         float exposure_mult = std::pow(2.0f, config_.exposure);
 
-        for (int y = 0; y < height; ++y) {
-            for (int x = 0; x < width; ++x) {
-                int idx = (y * width + x) * 4;
+        core::display_detail::ForRows(width, height, worker_limit, [&](int first, int end) {
+            for (int y = first; y < end; ++y) {
+                for (int x = 0; x < width; ++x) {
+                    int idx = (y * width + x) * 4;
 
-                float r = pixels[idx + 0];
-                float g = pixels[idx + 1];
-                float b = pixels[idx + 2];
+                    float r = pixels[idx + 0];
+                    float g = pixels[idx + 1];
+                    float b = pixels[idx + 2];
 
-                r *= exposure_mult;
-                g *= exposure_mult;
-                b *= exposure_mult;
+                    r *= exposure_mult;
+                    g *= exposure_mult;
+                    b *= exposure_mult;
 
-                float L = 0.299f * r + 0.587f * g + 0.114f * b;
-                r = L + (r - L) * config_.saturation;
-                g = L + (g - L) * config_.saturation;
-                b = L + (b - L) * config_.saturation;
+                    float L = 0.299f * r + 0.587f * g + 0.114f * b;
+                    r = L + (r - L) * config_.saturation;
+                    g = L + (g - L) * config_.saturation;
+                    b = L + (b - L) * config_.saturation;
 
-                r = FilmicCurve(r);
-                g = FilmicCurve(g);
-                b = FilmicCurve(b);
+                    r = FilmicCurve(r);
+                    g = FilmicCurve(g);
+                    b = FilmicCurve(b);
 
-                r = ContrastCurve(r);
-                g = ContrastCurve(g);
-                b = ContrastCurve(b);
+                    r = ContrastCurve(r);
+                    g = ContrastCurve(g);
+                    b = ContrastCurve(b);
 
-                pixels[idx + 0] = std::clamp(r, 0.0f, 1.0f);
-                pixels[idx + 1] = std::clamp(g, 0.0f, 1.0f);
-                pixels[idx + 2] = std::clamp(b, 0.0f, 1.0f);
+                    pixels[idx + 0] = std::clamp(r, 0.0f, 1.0f);
+                    pixels[idx + 1] = std::clamp(g, 0.0f, 1.0f);
+                    pixels[idx + 2] = std::clamp(b, 0.0f, 1.0f);
+                }
             }
-        }
+        });
     }
 
     // Vignette: corner darkening via a smoothstep falloff.
-    void ApplyVignette(float* pixels, int width, int height) {
+    void ApplyVignette(float* pixels, int width, int height, int worker_limit = 1) {
         RequireFrame(pixels, width, height);
         float cx = width * 0.5f;
         float cy = height * 0.5f;
 
-        for (int y = 0; y < height; ++y) {
-            for (int x = 0; x < width; ++x) {
-                int idx = (y * width + x) * 4;
+        core::display_detail::ForRows(width, height, worker_limit, [&](int first, int end) {
+            for (int y = first; y < end; ++y) {
+                for (int x = 0; x < width; ++x) {
+                    int idx = (y * width + x) * 4;
 
-                float dx = (x - cx) / cx;
-                float dy = (y - cy) / cy;
-                float dist = std::sqrt(dx * dx + dy * dy);
+                    float dx = (x - cx) / cx;
+                    float dy = (y - cy) / cy;
+                    float dist = std::sqrt(dx * dx + dy * dy);
 
-                float v = 1.0f - config_.vignette_strength *
-                                     Smoothstep(config_.vignette_radius - config_.vignette_softness,
-                                                config_.vignette_radius + config_.vignette_softness,
-                                                dist);
+                    float v =
+                        1.0f - config_.vignette_strength *
+                                   Smoothstep(config_.vignette_radius - config_.vignette_softness,
+                                              config_.vignette_radius + config_.vignette_softness,
+                                              dist);
 
-                pixels[idx + 0] *= v;
-                pixels[idx + 1] *= v;
-                pixels[idx + 2] *= v;
+                    pixels[idx + 0] *= v;
+                    pixels[idx + 1] *= v;
+                    pixels[idx + 2] *= v;
+                }
             }
-        }
+        });
     }
 
     // Bloom: soft glow extracted from bright areas, Gaussian blurred.
-    void ApplyBloom(float* pixels, int width, int height) {
+    void ApplyBloom(float* pixels, int width, int height, int worker_limit = 1) {
         RequireFrame(pixels, width, height);
         // Match the combined variance of three former box passes.
         const double r = config_.bloom_radius;
-        core::AddGaussianHalo(pixels, width, height, r * (r + 1), config_.bloom_intensity,
-                              [&](const float* p) -> std::array<float, 3> {
-                                  const float excess =
-                                      std::max({p[0], p[1], p[2]}) - config_.bloom_threshold;
-                                  if (excess <= 0) return {};
-                                  return {p[0] * excess, p[1] * excess, p[2] * excess};
-                              });
+        core::AddGaussianHalo(
+            pixels, width, height, r * (r + 1), config_.bloom_intensity,
+            [&](const float* p) -> std::array<float, 3> {
+                const float excess = std::max({p[0], p[1], p[2]}) - config_.bloom_threshold;
+                if (excess <= 0) return {};
+                return {p[0] * excess, p[1] * excess, p[2] * excess};
+            },
+            worker_limit);
     }
 
     const FilmConfig& Config() const { return config_; }
@@ -195,14 +206,30 @@ class FilmPipeline {
     }
 
   private:
-    static void ClampDisplayLinear(float* pixels, int width, int height) {
-        for (int pixel = 0; pixel < width * height; ++pixel) {
-            const int index = pixel * 4;
-            for (int channel = 0; channel < 3; ++channel) {
-                float& value = pixels[index + channel];
-                if (std::isfinite(value)) value = std::clamp(value, 0.0f, 1.0f);
-            }
+    // Skip exactly three LCG draws per preceding pixel. Squaring the
+    // affine recurrence modulo 2^32 gives each strip the serial grain seed.
+    static std::uint32_t GrainSeed(std::uint32_t frame_seed, std::uint32_t first_pixel) {
+        std::uint32_t multiplier = 1664525u;
+        std::uint32_t increment = 1013904223u;
+        std::uint32_t seed = frame_seed * multiplier + increment;
+        for (auto draws = 3u * first_pixel; draws; draws >>= 1) {
+            if (draws & 1u) seed = seed * multiplier + increment;
+            increment *= multiplier + 1u;
+            multiplier *= multiplier;
         }
+        return seed;
+    }
+
+    static void ClampDisplayLinear(float* pixels, int width, int height, int worker_limit = 1) {
+        core::display_detail::ForRows(width, height, worker_limit, [&](int first, int end) {
+            for (int pixel = first * width; pixel < width * end; ++pixel) {
+                const int index = pixel * 4;
+                for (int channel = 0; channel < 3; ++channel) {
+                    float& value = pixels[index + channel];
+                    if (std::isfinite(value)) value = std::clamp(value, 0.0f, 1.0f);
+                }
+            }
+        });
     }
 
     static void RequireFrame(const float* pixels, int width, int height) {
