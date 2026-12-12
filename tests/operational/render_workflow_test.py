@@ -225,6 +225,16 @@ class RenderWorkflowTest(unittest.TestCase):
                 self.assertEqual([c.args[1:3] for c in locks.call_args_list], calls)
                 self.assertEqual(sorted(calls), [(5, 7), (10, 11), (11, 14)])
             args.worker, args.worker_weights, args.balance = (0, 1), None, False
+            args.timeline = [2, 3]
+            args.worker, args.worker_weights = (0, 2), [1, 1]
+            args.plan_only = True
+            subset = job.run(args)
+            self.assertEqual(plans[-2:], [(6, 7), (11, 12)])
+            self.assertEqual(subset["job"], result["job"])
+            self.assertEqual(subset["frames"], 2)
+            self.assertEqual([a["ranges"] for a in subset["allocations"]], [[(6, 7)], [(11, 12)]])
+            args.timeline, args.plan_only = None, False
+            args.worker, args.worker_weights = (0, 1), None
             # Changing only the overlap preserves the original frame receipts.
             clips[1]["transition"] = {"frames": 2, "type": "wipe-down"}
             args.edit.write_text(json.dumps({"fps": 24, "clips": clips}))
@@ -321,6 +331,112 @@ class RenderWorkflowTest(unittest.TestCase):
         # contributes no colour to the half-opaque blue.
         self.assertEqual(zlib.decompress(frames[3][2]), bytes([0, 188, 188, 188, 255, 0, 0, 255, 128]))
         self.assertEqual(zlib.decompress(frames[4][2]), bytes([0, 0, 0, 0, 255, 0, 0, 255, 255]))
+
+    def test_timeline_planning_tracks_repeated_reverse_clips_and_both_overlaps(self):
+        from sequence_edit import Clip, Transition, edit_plan
+
+        paths = [self.root / name for name in ("left", "middle", "right")]
+        clips = [Clip(paths[0], 7, 12, True, 3),
+                 Clip(paths[1], 10, 14, False, 2, Transition(5)),
+                 Clip(paths[2], 2, 6, True, 2, Transition(3))]
+        # The middle clip is completely covered by the two transitions.
+        exposures = [[] for _ in range(23)]
+        for source, start, sequence in zip(paths, [0, 10, 15],
+                                            [[11, 10, 9, 8, 7]*3, [10, 11, 12, 13]*2, [5, 4, 3, 2]*2]):
+            for i, index in enumerate(sequence, start):
+                exposures[i].append((str(source), index))
+        for low in range(len(exposures)):
+            for high in range(low + 1, len(exposures) + 1):
+                plan = edit_plan(24, clips, [low, high])
+                expected = {entry for frame in exposures[low:high] for entry in frame}
+                actual = {(name, i) for name, ranges in plan["ranges"].items()
+                          for a, b in ranges for i in range(a, b)}
+                self.assertEqual(actual, expected)
+                self.assertEqual(plan["source_frames"], len(expected))
+                self.assertEqual(plan["frames"], high - low)
+                self.assertEqual(plan["timeline"], [low, high])
+        for invalid in [(-1, 1), (0, 24), (2, 2), (3, 1)]:
+            with self.assertRaisesRegex(ValueError, "timeline"):
+                edit_plan(24, clips, invalid)
+        long = Clip(paths[0], 0, 10, True, 10_000_000)
+        late = edit_plan(24, [long], (99_999_989, 99_999_992))
+        self.assertEqual(late["ranges"], {str(paths[0]): [[0, 1], [8, 10]]})
+
+    def test_timeline_assembly_preserves_absolute_transition_phase_and_skips_other_sources(self):
+        spec = importlib.util.spec_from_file_location("assembler", ROOT / "scripts/assemble-sequence.py")
+        movie = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(movie)
+        header = struct.pack(">II5B", 2, 1, 8, 6, 0, 0, 0)
+        pixels = [zlib.compress(bytes([0] + [20*n, 0, 0, 255]*2)) for n in range(8)]
+        rate = movie.frame_rate("24000/1001")
+        movie.write_animation(self.root / "shot.png", header, rate, pixels)
+        shot = self.root / "shot.png"
+        _, count, layout, offsets = movie.index_animation(shot, rate, [(1, 3), (6, 7)])
+        self.assertEqual((count, len(offsets)), (8, 3))
+        self.assertEqual([layout.compact(i) for i in range(count)],
+                         [None, 0, 1, None, None, None, 2, None])
+        with shot.open("rb") as stream:
+            for i in [6, 1, 2]:
+                stream.seek(offsets[layout.compact(i)])
+                self.assertEqual(movie.read_pixels(stream, i), pixels[i])
+        clips = [{"source": "shot.png", "frames": [0, 5], "reverse": True, "repeat": 2},
+                 {"source": "shot.png", "frames": [2, 6], "repeat": 2,
+                  "transition": {"frames": 5, "curve": "smooth"}},
+                 {"source": "shot.png", "frames": [3, 8],
+                  "transition": {"frames": 3, "type": "wipe-left", "feather": 0.6}}]
+        edit = self.root / "edit.json"
+        edit.write_text(json.dumps({"fps": str(rate), "clips": clips}))
+        program = movie.read_edit(edit)
+        full = list(movie.edited_images(*program))
+        self.assertEqual(len(full), 15)
+        for low in range(len(full)):
+            for high in range(low + 1, len(full) + 1):
+                self.assertEqual(list(movie.edited_images(*program, (low, high))), full[low:high])
+        clips.append({"source": "absent.png", "frames": [0, 1]})
+        edit.write_text(json.dumps({"fps": str(rate), "clips": clips}))
+        command = [sys.executable, str(ROOT / "scripts/assemble-sequence.py"), "--edit", edit]
+        selection = ["--timeline", "7", "12"]
+        plan = json.loads(RUN(command + selection + ["--plan"], capture_output=True, check=True).stdout)
+        self.assertEqual([t["frames"] for t in plan["transitions"]], [[7, 10], [10, 12]])
+        output = self.root / "partial.png"
+        RUN(command + selection + ["-o", output], check=True)
+        self.assertEqual(list(movie.read_images(output, None)), full[7:12])
+        output.unlink()
+        for bad in [command + ["--timeline", "0", "17"], command[:2] + selection,
+                    command + ["--timeline", "15", "16"]]:
+            self.assertNotEqual(RUN(bad + ["-o", output], capture_output=True).returncode, 0)
+            self.assertFalse(output.exists())
+
+        # Unused frames in a selected APNG must still pass validation.
+        data = bytearray(shot.read_bytes())
+        data[data.rindex(b"fdAT") + 8] ^= 1
+        shot.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, "corrupt fdAT"):
+            list(movie.edited_images(*program, (0, 1)))
+
+    def test_timeline_workers_reuse_verified_exposures_across_preview_and_full_grade(self):
+        job, args, _, calls, develop = self.development_fixture()
+        args.edit = self.root / "edit.json"
+        args.timeline = [2, 3]
+        pattern = "grade/frame-{frame}.png"
+        clips = [{"source": pattern, "frames": [9, 13], "reverse": True},
+                 {"source": pattern, "frames": [5, 9], "transition": {"frames": 3}}]
+        args.edit.write_text(json.dumps({"fps": 24, "clips": clips}))
+        with patch.object(job, "invoke", develop):
+            preview = job.run(args)
+            self.assertEqual(preview["timeline"], args.timeline)
+            self.assertEqual(calls, [(6, 7), (10, 11)])
+            args.verify_only = True
+            self.assertEqual(job.run(args)["verified"], 2)
+            args.verify_only = False
+            args.timeline = None
+            result = job.run(args)
+            self.assertEqual(result["job"], preview["job"])
+            self.assertEqual((result["verified"], result["rendered"]), (2, 6))
+            args.timeline = [0, 1]
+            args.edit = None
+            with self.assertRaisesRegex(ValueError, "requires --edit"):
+                job.run(args)
 
     def test_transition_directions_easing_and_strip_boundaries(self):
         from sequence_edit import Transition

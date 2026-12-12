@@ -16,7 +16,7 @@ import tempfile
 import zlib
 
 from spherical_video import spherical_metadata, tag_video
-from sequence_edit import edit_plan, read_edit
+from sequence_edit import EditRanges, edit_plan, edit_windows, read_edit, source_ranges
 from sequence_transition import transition_image
 
 
@@ -42,7 +42,7 @@ def read_chunk(stream, tag, length=None):
     return data
 
 
-def read_images(path, fps, offsets=None):
+def read_images(path, fps, record=None):
     # Accept the exact single-IDAT Sirius layout and full-frame APNGs we write.
     with path.open("rb") as stream:
         if stream.read(8) != PNG:
@@ -65,8 +65,8 @@ def read_images(path, fps, offsets=None):
                 if not delay or not scale or control != expected:
                     raise ValueError(f"{path}: invalid frame control at {index}")
                 fps = Fraction(scale, delay)
-            if offsets is not None:
-                offsets.append(stream.tell())
+            if record is not None:
+                record(index, stream.tell())
             yield header, fps, read_pixels(stream, index)
         read_chunk(stream, b"IEND", 0)
         if stream.read(1):
@@ -86,51 +86,63 @@ def read_pixels(stream, index):
     return pixels
 
 
-def clip_images(rate, clip, animations):
-    source, first, end, reverse, repeat, _ = clip
+def index_animation(source, rate, ranges):
+    # Validate all frame controls, CRCs and IEND, but retain seek offsets
+    # only for the union of frames used across the selected clips.
+    layout = EditRanges(ranges)
+    offsets = array("Q")
+
+    def record(index, position):
+        if layout.compact(index) is not None:
+            offsets.append(position)
+
+    for count, (header, fps, _) in enumerate(read_images(source, None, record), 1):
+        if fps != rate:
+            raise ValueError(f"{source}: frame rate changed")
+    return header, count, layout, offsets
+
+
+def clip_images(rate, window, animations, ranges):
+    source = window.clip.source
     previous = None
     numbered = "{frame}" in source.name
     if not numbered:
         if source not in animations:
-            # Validate the complete stream once, including unused frames and IEND.
-            offsets = array("Q")
-            for header, fps, _ in read_images(source, None, offsets):
-                if fps != rate:
-                    raise ValueError(f"{source}: frame rate changed")
-            animations[source] = header, offsets
-        header, offsets = animations[source]
-        if end > len(offsets):
+            animations[source] = index_animation(source, rate, ranges[source])
+        header, count, layout, offsets = animations[source]
+        if window.clip.end > count:
             raise ValueError(f"{source}: edit exceeds animation length")
-    indices = range(end - 1, first - 1, -1) if reverse else range(first, end)
     with nullcontext() if numbered else source.open("rb") as stream:
-        for _ in range(repeat):
-            for index in indices:
-                if previous != (source, index):
-                    if numbered:
-                        # Exhaust the reader so the final CRC and trailing data are checked.
-                        image, = sources(source, (index, index + 1), rate, [])
-                    else:
-                        stream.seek(offsets[index])
-                        image = header, rate, read_pixels(stream, index)
-                    previous = source, index
-                yield image
+        for position in range(window.first, window.end):
+            index = window.source_index(position)
+            if previous != index:
+                if numbered:
+                    # Exhaust the reader so the final CRC and trailing data are checked.
+                    image, = sources(source, (index, index + 1), rate, [])
+                else:
+                    stream.seek(offsets[layout.compact(index)])
+                    image = header, rate, read_pixels(stream, index)
+                previous = index
+            yield image
 
 
-def edited_images(rate, clips):
+def edited_images(rate, clips, timeline=None):
     # Stop at the start of each outgoing overlap. The next clip consumes
     # that tail alongside its own head, without buffering the overlap.
     animations = {}
     current = None
     try:
-        for i, clip in enumerate(clips):
-            previous, current = current, clip_images(rate, clip, animations)
-            incoming = clip.transition.frames
-            outgoing = clips[i + 1].transition.frames if i + 1 < len(clips) else 0
+        windows = edit_windows(clips, timeline)
+        ranges = source_ranges(windows)
+        for i, window in enumerate(windows):
+            previous, current = current, clip_images(rate, window, animations, ranges)
+            outgoing = windows[i + 1].incoming if i + 1 < len(windows) else 0
             if previous is not None:
                 with closing(previous):
-                    for step in range(1, incoming + 1):
-                        yield transition_image(next(previous), next(current), clip.transition, step)
-            for _ in range(clip.duration - incoming - outgoing):
+                    for step in range(window.incoming):
+                        yield transition_image(next(previous), next(current),
+                                               window.clip.transition, window.first + step + 1)
+            for _ in range(window.end - window.first - window.incoming - outgoing):
                 yield next(current)
     finally:
         if current is not None:
@@ -254,7 +266,10 @@ def write_video(path, header, fps, images, threads, crf):
             stream.verify(executable, path)
 
 
-def assemble(pattern, output, frames, fps, append, threads, crf, edit=None, spherical=False, pose=None, latitude_fov=None):
+def assemble(pattern, output, frames, fps, append, threads, crf, edit=None, spherical=False,
+             pose=None, latitude_fov=None, timeline=None):
+    if timeline is not None and not edit:
+        raise ValueError("--timeline requires --edit")
     suffix = output.suffix.lower()
     if suffix not in (".png", ".apng", ".mov", ".mp4"):
         raise ValueError("use a .png, .apng, .mov or .mp4 destination")
@@ -278,7 +293,7 @@ def assemble(pattern, output, frames, fps, append, threads, crf, edit=None, sphe
                 tag_video(pattern, pending, metadata)
                 os.link(pending, output)
             return
-    inputs = edited_images(*edit) if edit else sources(pattern, frames, fps, append)
+    inputs = edited_images(*edit, timeline) if edit else sources(pattern, frames, fps, append)
     header, rate, first = next(inputs)
 
     def images():
@@ -312,6 +327,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pattern", nargs="?", type=Path, help="Sirius APNG, MP4 for spherical tagging, or input pattern containing {frame}")
     parser.add_argument("--edit", type=Path, help="JSON edit list of numbered frames and/or APNG shots")
+    parser.add_argument("--timeline", type=int, nargs=2, metavar=("FIRST", "END"),
+                        help="select output frames of --edit, excluding END")
     parser.add_argument("--plan", action="store_true", help="list required source ranges without reading images")
     parser.add_argument("--frames", type=int, nargs=2, metavar=("FIRST", "END"),
                         help="absolute frame range, excluding END")
@@ -327,6 +344,8 @@ def main():
     parser.add_argument("--latitude-fov", type=float, help="vertical coverage in degrees (default 180)")
     args = parser.parse_args()
     try:
+        if args.timeline and not args.edit:
+            parser.error("--timeline requires --edit")
         if args.edit and (args.pattern or args.frames or args.fps is not None or args.append):
             parser.error("--edit supplies its own sources, frames and fps")
         edit = read_edit(args.edit) if args.edit else None
@@ -334,12 +353,12 @@ def main():
             if (not edit or args.output or args.threads is not None or args.crf is not None
                     or args.spherical or args.sphere_pose or args.latitude_fov is not None):
                 parser.error("--plan requires --edit without output options")
-            print(json.dumps(edit_plan(*edit), indent=2))
+            print(json.dumps(edit_plan(*edit, args.timeline), indent=2))
             return
         if not args.output or not (args.pattern or edit):
             parser.error("supply input or --edit and -o OUTPUT")
         assemble(args.pattern, args.output, args.frames, args.fps, args.append, args.threads, args.crf, edit,
-                 args.spherical, args.sphere_pose, args.latitude_fov)
+                 args.spherical, args.sphere_pose, args.latitude_fov, args.timeline)
     except (OSError, ValueError, argparse.ArgumentTypeError) as error:
         parser.error(str(error))
 

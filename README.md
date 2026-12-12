@@ -1246,9 +1246,40 @@ the same. Use a fresh directory when those change.
 
 The [three-shot example](scripts/edits/kerr-passages.json) mixes two
 existing 1080p APNGs with newly rendered frames. All dimensions and rates
-must match. The assembler validates every APNG once and keeps eight bytes
-of seek offsets per source frame, plus working image buffers. Output can be
-APNG, MOV or MP4. The original numbered frames and linear EXRs stay intact.
+must match. The assembler validates each selected APNG in full once, including
+unused frame checksums. It keeps eight bytes of seek offsets per distinct
+selected APNG frame, plus interval tables and working image buffers.
+Output can be APNG, MOV or MP4. The original numbered frames and linear EXRs
+stay intact.
+
+#### Previewing part of a cut
+
+Use `--timeline FIRST END` with `--edit` to work on a range of the finished
+film. Frame zero is the start of the edit and END is exclusive. The range
+must fit the film. For example, these 16 frames straddle the hold and the
+reversal. They use only four source exposures, numbered 40 through 43.
+
+```bash
+python3 scripts/assemble-sequence.py --edit scripts/edits/kerr-return.json \
+  --timeline 40 56 --plan
+python3 scripts/render-sequence.py --sequence scripts/scenes/kerr-return.json \
+  --edit scripts/edits/kerr-return.json --timeline 40 56 -o renders/kerr-edit \
+  -- -m Kerr -a 0.9 -w 640 -h 360 -s 4 --orbit-cache-mib 36
+python3 scripts/assemble-sequence.py --edit scripts/edits/kerr-return.json \
+  --timeline 40 56 -o renders/kerr-edit/turn.png
+```
+
+The plan reports selected output length, absolute transition intervals
+clipped to the selection and the union of required source ranges. Run only
+the jobs listed for that selection. Give all workers on a job the same
+range, including when using `--develop`, `--plan-only` or `--verify-only`.
+Omit `--timeline` later to complete the edit using existing receipts under
+the same job settings. A change to shared map selection can change job identity.
+
+To split assembly across machines, export adjacent ranges to separate APNGs
+and join them in order with `--append`. Both inputs to each selected
+transition retain their original timing, even if a range starts halfway
+through a wipe or dissolve. Encode the joined animation once for MP4 delivery.
 
 #### Dissolves and wipes
 

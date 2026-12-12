@@ -18,7 +18,7 @@ import tempfile
 
 from operator_process import operator_interrupts, run_command
 from render import ROOT, preset_binary
-from sequence_edit import edit_plan, read_edit
+from sequence_edit import EditRanges, edit_plan, read_edit
 
 
 def digest(path):
@@ -383,35 +383,9 @@ class SharedMaps:
         self.loaded += 1
 
 
-class EditRanges:
-    """Schedule selected frames contiguously but lock and publish absolute indices."""
-
-    def __init__(self, intervals):
-        self.starts = [0]
-        self.offsets = []
-        self.absolute = []
-        for first, end in intervals:
-            self.offsets.append(first - self.starts[-1])
-            self.absolute.append(first)
-            self.starts.append(self.starts[-1] + end - first)
-
-    def expand(self, chunks):
-        for low, high in chunks:
-            index = bisect_right(self.starts, low) - 1
-            while low < high:
-                stop = min(high, self.starts[index + 1])
-                offset = self.offsets[index]
-                yield low + offset, stop + offset
-                low = stop
-                index += 1
-
-    def offset(self, frame):
-        return self.offsets[bisect_right(self.absolute, frame) - 1]
-
-
-def plan_edit(path, root, request, weights, shared):
+def plan_edit(path, root, request, weights, shared, timeline=None):
     rate, clips = read_edit(path)
-    selected = edit_plan(rate, clips)["ranges"].get(str(root / "frame-{frame}.png"))
+    selected = edit_plan(rate, clips, timeline)["ranges"].get(str(root / "frame-{frame}.png"))
     if not selected:
         raise ValueError("edit does not reference frame-{frame}.png in this job directory")
     # Preflight every requested span before publishing even the job manifest.
@@ -524,6 +498,9 @@ def run(args):
     root = args.output.resolve()
     index, count = args.worker
     edit = getattr(args, "edit", None)
+    timeline = getattr(args, "timeline", None)
+    if timeline and not edit:
+        raise ValueError("--timeline requires --edit")
     source = ExrJob(args.develop) if getattr(args, "develop", None) else None
     if source:
         if (args.format != "png" or args.backend != "cpu" or args.orbit_map_in
@@ -632,7 +609,8 @@ def run(args):
 
         layout = None
         if edit:
-            plan, layout = plan_edit(edit, root, request, weights if not source else None, map_plan)
+            plan, layout = plan_edit(edit, root, request, weights if not source else None,
+                                     map_plan, timeline)
         else:
             plan = request(args.frames)
         if (plan.get("state") != "Planned" or not isinstance(plan.get("first"), int)
@@ -675,6 +653,8 @@ def run(args):
         if snapshot() != before:
             raise ValueError("inputs changed during planning")
         result = {"job": job, "worker": index, "workers": count}
+        if timeline:
+            result["timeline"] = list(timeline)
         if adaptive:
             direct = shared.direct_frames
             result["adaptive"] = {"direct_frames": direct, "cached_frames": end - first - direct}
@@ -796,6 +776,8 @@ def main():
     parser.add_argument("--format", choices=["png", "exr"], default="png")
     parser.add_argument("--frames", type=int, nargs=2, metavar=("FIRST", "END"))
     parser.add_argument("--edit", type=Path, help="render just this job's PNG ranges used by an edit list")
+    parser.add_argument("--timeline", type=int, nargs=2, metavar=("FIRST", "END"),
+                        help="select output frames of --edit, excluding END")
     parser.add_argument("--orbit-map-in", type=Path)
     parser.add_argument("--adaptive-orbit-mib", type=int, metavar="MIB",
                         help="use this cache budget only on frames with one orbit geometry")
