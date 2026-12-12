@@ -119,16 +119,27 @@ RenderSession::PixelResult RenderSession::ShadeDiskHit(const TraceResult& result
 }
 
 std::optional<RenderSession::PixelResult> RenderSession::ShadeDiskEvent(
-    const OrbitCache::DiskEvent& event, const OrbitPose& pose, SpotColour* previous) const {
+    const OrbitCache::DiskEvent& event, const OrbitPose& pose, DiskScratch* previous) const {
     const double mass = config_.black_hole_mass;
-    const double phi = event.azimuth + pose.azimuth;
-    const double factor =
-        core::DiskTemperatureFactor(config_.disk_spots, spot_frequencies_, config_.black_hole_spin,
-                                    pose.time, event.time / mass, event.radius / mass, phi);
-    double emitted = event.temperature * factor;
-    if (config_.disk_emission)
-        emitted *= config_.disk_emission->TemperatureFactor(pose.time + event.time / mass,
-                                                            event.radius / mass);
+    double emitted = event.temperature;
+    if (!config_.disk_spots.empty())
+        emitted *= core::DiskTemperatureFactor(
+            config_.disk_spots, spot_frequencies_, config_.black_hole_spin, pose.time,
+            event.time / mass, event.radius / mass, event.azimuth + pose.azimuth);
+    if (config_.disk_emission) {
+        const double time = pose.time + event.time / mass;
+        if (previous) {
+            // The tile has a single mass and profile. The same represented
+            // radius selects the same curves even when shutter time reverses.
+            if (event.radius != previous->radius) {
+                previous->rings = config_.disk_emission->AtRadius(event.radius / mass);
+                previous->radius = event.radius;
+            }
+            emitted *= previous->rings.Sample(time);
+        } else {
+            emitted *= config_.disk_emission->TemperatureFactor(time, event.radius / mass);
+        }
+    }
     if (!std::isfinite(emitted) || emitted < 0 || emitted > std::numeric_limits<float>::max())
         return std::nullopt;
     const float temperature = static_cast<float>(emitted);
@@ -148,7 +159,12 @@ std::optional<RenderSession::PixelResult> RenderSession::ShadeDiskEvent(
         core::color_modes::ApplyColorMode(config_.color_mode, temperature, event.redshift,
                                           intensity, nullptr, pose.temperature_scale);
     const PixelResult result{rgb.r, rgb.g, rgb.b};
-    if (previous) *previous = {temperature, event.redshift, pose.temperature_scale, result};
+    if (previous) {
+        previous->temperature = temperature;
+        previous->redshift = event.redshift;
+        previous->scale = pose.temperature_scale;
+        previous->rgb = result;
+    }
     return result;
 }
 
@@ -187,7 +203,7 @@ bool RenderSession::StoreOrbitSky(OrbitCache::Sample& sample, const TraceResult&
 }
 
 bool RenderSession::ResolveOrbitSample(const OrbitCache::Sample& sample, const OrbitPose& pose,
-                                       PixelResult& pixel, SpotColour* previous) const {
+                                       PixelResult& pixel, DiskScratch* previous) const {
     if (sample.scale == OrbitCache::Sample::kDisk) {
         const auto spot = ShadeDiskEvent(sample.disk, pose, previous);
         if (!spot) return false;
@@ -927,7 +943,7 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
         const float inverse = 1.0f / static_cast<float>(spp);
         // A small tile-local table bounds scratch space at any spatial
         // sample count. Collisions only cause another exact integration.
-        std::array<SpotColour, 8> colours{};
+        std::array<DiskScratch, 8> colours{};
         std::size_t output = 0;
         for (int y = tile.y; y < tile.y + tile.height; ++y) {
             auto slot = (static_cast<std::size_t>(y) * config_.width + tile.x) * spp;

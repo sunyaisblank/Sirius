@@ -666,15 +666,18 @@ class RenderSession {
     core::SkyOrientation sky_, opposite_sky_;
     bool stationary_sky_ = true, stationary_opposite_sky_ = true;
     [[nodiscard]] base::Expected<void> PrepareOrbit();
-    struct SpotColour {
+    struct DiskScratch {
+        float radius = -1;
+        core::DiskEmission::RadialPair rings{};
         float temperature = -1, redshift = 0, scale = 0;
         PixelResult rgb;
     };
     std::optional<PixelResult> ShadeDiskEvent(const OrbitCache::DiskEvent& event,
                                               const OrbitPose& pose,
-                                              SpotColour* previous = nullptr) const;
+                                              DiskScratch* previous = nullptr) const;
     [[nodiscard]] bool ResolveOrbitSample(const OrbitCache::Sample& sample, const OrbitPose& pose,
-                                          PixelResult& pixel, SpotColour* previous = nullptr) const;
+                                          PixelResult& pixel,
+                                          DiskScratch* previous = nullptr) const;
     PixelBlock pixel_block_;
 
     // Starfield background texture (equirectangular RGBA).

@@ -39,10 +39,13 @@ struct EmissionCurve {
 
     static double Sample(std::span<const Key> envelope, double time_m) {
         if (envelope.empty()) return 1;
+        // A travelling pulse often leaves both neighbouring rings on
+        // their endpoint holds throughout a shutter interval.
+        if (time_m < envelope.front().time_m) return envelope.front().strength;
+        if (time_m >= envelope.back().time_m) return envelope.back().strength;
         const auto right =
             std::upper_bound(envelope.begin(), envelope.end(), time_m,
                              [](double t, const Key& key) { return t < key.time_m; });
-        if (right == envelope.begin()) return right->strength;
         const auto& left = *(right - 1);
         if (right == envelope.end() || left.outgoing == Curve::Hold) return left.strength;
         double t = (time_m - left.time_m) / (right->time_m - left.time_m);
@@ -76,20 +79,35 @@ struct DiskEmission {
         return true;
     }
 
-    double TemperatureFactor(double time_m, double radius_m) const {
-        if (!std::isfinite(time_m) || !std::isfinite(radius_m) || rings.empty())
-            return std::numeric_limits<double>::quiet_NaN();
+    // Borrow the two bounding curves for one radius. The profile must
+    // remain alive and unchanged while a shutter uses the pair.
+    struct RadialPair {
+        const Ring* left = nullptr;
+        const Ring* right = nullptr;
+        double fraction = 0;
+
+        double Sample(double time_m) const {
+            if (!left || !std::isfinite(time_m)) return std::numeric_limits<double>::quiet_NaN();
+            const double a = EmissionCurve::Sample(left->temperature_ratio, time_m);
+            if (!right) return a;
+            return std::lerp(a, EmissionCurve::Sample(right->temperature_ratio, time_m), fraction);
+        }
+    };
+
+    RadialPair AtRadius(double radius_m) const& {
+        if (!std::isfinite(radius_m) || rings.empty()) return {};
         const auto right =
             std::upper_bound(rings.begin(), rings.end(), radius_m,
                              [](double r, const Ring& ring) { return r < ring.radius_m; });
-        const auto sample = [time_m](const Ring& ring) {
-            return EmissionCurve::Sample(ring.temperature_ratio, time_m);
-        };
-        if (right == rings.begin()) return sample(*right);
+        if (right == rings.begin()) return {&rings.front()};
         const auto& left = *(right - 1);
-        if (right == rings.end()) return sample(left);
-        return std::lerp(sample(left), sample(*right),
-                         (radius_m - left.radius_m) / (right->radius_m - left.radius_m));
+        if (right == rings.end()) return {&left};
+        return {&left, &*right, (radius_m - left.radius_m) / (right->radius_m - left.radius_m)};
+    }
+    RadialPair AtRadius(double) const&& = delete;
+
+    double TemperatureFactor(double time_m, double radius_m) const {
+        return AtRadius(radius_m).Sample(time_m);
     }
 };
 

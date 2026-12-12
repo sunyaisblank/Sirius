@@ -172,6 +172,14 @@ struct PlanckBand {
 using BandWeights = std::array<float, kBandNodes>;
 
 #ifdef SIRIUS_PACK_PLANCK
+inline constexpr auto kExpm1Coefficients = [] {
+    std::array<double, 13> c{};
+    double factorial = 1;
+    for (int j = 1; j <= 12; ++j) c[j] = 1. / (factorial *= j);
+    return c;
+}();
+
+inline constexpr double kWeightMargin = 0x1p-41;
 // Evaluate four independent wavelengths per vector. Only publish a group
 // if the uncertainty interval fits one binary32 rounding bin at every node.
 // The scalar law handles all extreme temperatures and ambiguous boundaries.
@@ -195,15 +203,10 @@ __attribute__((target("avx2,fma"))) inline bool PackedBandWeights(const PlanckBa
             _mm256_add_epi64(_mm256_castpd_si256(rounded), _mm256_set1_epi64x(1023)), 52));
         // Degree 12 leaves exp(.347)*.347^13/13! < 2.5e-16 absolute
         // truncation error. Reconstruct expm1 directly near zero.
-        static constexpr auto coefficients = [] {
-            std::array<double, 13> c{};
-            double factorial = 1;
-            for (int j = 1; j <= 12; ++j) c[j] = 1. / (factorial *= j);
-            return c;
-        }();
-        auto p = _mm256_set1_pd(coefficients[12]);
+        auto p = _mm256_set1_pd(kExpm1Coefficients[12]);
 #pragma GCC unroll 11
-        for (int j = 11; j >= 1; --j) p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(coefficients[j]));
+        for (int j = 11; j >= 1; --j)
+            p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpm1Coefficients[j]));
         const auto em1 = _mm256_fmadd_pd(scale, _mm256_mul_pd(p, r), _mm256_sub_pd(scale, one));
         const auto value = _mm256_div_pd(_mm256_loadu_pd(band.numerator.data() + i), em1);
         // Factoring C2/(lambda*T) changes x by at most six binary64
@@ -211,7 +214,7 @@ __attribute__((target("avx2,fma"))) inline bool PackedBandWeights(const PlanckBa
         // the relative sensitivity x/(1-exp(-x)) is below 268. Allow
         // 2^-41 for that amplification, n*log(2) error (< 1e-14),
         // polynomial evaluation, numerator factoring and scalar libm.
-        const auto margin = _mm256_set1_pd(0x1p-41);
+        const auto margin = _mm256_set1_pd(kWeightMargin);
         const auto lo = _mm256_cvtpd_ps(_mm256_fnmadd_pd(margin, value, value));
         const auto hi = _mm256_cvtpd_ps(_mm256_fmadd_pd(margin, value, value));
         certain =
@@ -219,6 +222,39 @@ __attribute__((target("avx2,fma"))) inline bool PackedBandWeights(const PlanckBa
         _mm_storeu_ps(weights.data() + i, lo);
     }
     return _mm_movemask_epi8(certain) == 0xffff;
+}
+
+// Eight lanes use the same reduction, polynomial, and rounding guard.
+// Use zero-masked conversions to avoid undefined passthrough lanes.
+__attribute__((target("avx512f,avx2,fma"))) inline bool WideBandWeights(const PlanckBand& band,
+                                                                        double kelvin,
+                                                                        BandWeights& weights) {
+    const auto one = _mm512_set1_pd(1.);
+    const auto inverse = _mm512_set1_pd(1. / kelvin);
+    const auto bias = _mm512_set1_pd(0x1.8p52);
+    const auto margin = _mm512_set1_pd(kWeightMargin);
+    auto certain = _mm256_set1_epi32(-1);
+#pragma GCC unroll 4
+    for (int i = 0; i < kBandNodes; i += 8) {
+        const auto x = _mm512_mul_pd(inverse, _mm512_loadu_pd(band.exponent_kelvin.data() + i));
+        const auto rounded = _mm512_fmadd_pd(x, _mm512_set1_pd(0x1.71547652b82fep+0), bias);
+        const auto n = _mm512_sub_pd(rounded, bias);
+        const auto r = _mm512_fnmadd_pd(n, _mm512_set1_pd(0x1.62e42fefa39efp-1), x);
+        const auto scale = _mm512_castsi512_pd(_mm512_maskz_slli_epi64(
+            0xff, _mm512_add_epi64(_mm512_castpd_si512(rounded), _mm512_set1_epi64(1023)), 52));
+        auto p = _mm512_set1_pd(kExpm1Coefficients[12]);
+#pragma GCC unroll 11
+        for (int j = 11; j >= 1; --j)
+            p = _mm512_fmadd_pd(p, r, _mm512_set1_pd(kExpm1Coefficients[j]));
+        const auto em1 = _mm512_fmadd_pd(scale, _mm512_mul_pd(p, r), _mm512_sub_pd(scale, one));
+        const auto value = _mm512_div_pd(_mm512_loadu_pd(band.numerator.data() + i), em1);
+        const auto lo = _mm512_maskz_cvtpd_ps(0xff, _mm512_fnmadd_pd(margin, value, value));
+        const auto hi = _mm512_maskz_cvtpd_ps(0xff, _mm512_fmadd_pd(margin, value, value));
+        certain = _mm256_and_si256(
+            certain, _mm256_cmpeq_epi32(_mm256_castps_si256(lo), _mm256_castps_si256(hi)));
+        _mm256_storeu_ps(weights.data() + i, lo);
+    }
+    return _mm256_movemask_epi8(certain) == -1;
 }
 #endif
 
@@ -233,8 +269,9 @@ inline bool TryPackedPlanckBand(const PlanckBand& band, double kelvin, BandWeigh
         weights.fill(0);
         return true;
     }
-    return __builtin_cpu_supports("avx2") && __builtin_cpu_supports("fma") &&
-           PackedBandWeights(band, kelvin, weights);
+    if (!__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("fma")) return false;
+    if (__builtin_cpu_supports("avx512f")) return WideBandWeights(band, kelvin, weights);
+    return PackedBandWeights(band, kelvin, weights);
 #else
     (void)band;
     (void)kelvin;

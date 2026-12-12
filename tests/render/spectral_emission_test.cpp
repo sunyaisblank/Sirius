@@ -51,6 +51,20 @@ TEST(SpectralEmissionTest, EveryVisibleWeightMatchesScalarIncludingRoundingBound
     const auto check = [&](double t) {
         band::BandWeights weights{};
         ASSERT_TRUE(band::VisibleWeights(nodes, t, weights));
+#if defined(__GNUC__) && defined(__linux__) && defined(__x86_64__)
+        // Exercise both vector widths even when runtime dispatch prefers
+        // eight lanes. Both must agree on the scalar retry decision.
+        if (t >= 140 && t <= 1.e9 && __builtin_cpu_supports("avx2") &&
+            __builtin_cpu_supports("fma") && __builtin_cpu_supports("avx512f")) {
+            band::BandWeights narrow{}, wide{};
+            const bool accepted = band::PackedBandWeights(nodes, t, narrow);
+            ASSERT_EQ(band::WideBandWeights(nodes, t, wide), accepted) << t;
+            if (accepted) {
+                EXPECT_EQ(wide, narrow);
+                EXPECT_EQ(wide, weights);
+            }
+        }
+#endif
         for (int i = 0; i < band::kBandNodes; ++i) {
             const auto ref = spec::TryPlanckSpectralRadiancePerMetre(nodes.metres[i], t);
             ASSERT_TRUE(ref);

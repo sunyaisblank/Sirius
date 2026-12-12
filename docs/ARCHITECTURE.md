@@ -504,10 +504,12 @@ the ordered ring keys and the arrival time for each shutter pose.
 The visible-band blackbody integral shares immutable wavelength factors
 and CIE matching values across temperatures. The same 32 midpoints use
 the scalar Planck evaluator with one temperature logarithm per integral
-on the portable path. On Linux x86-64, GCC and Clang can select AVX2
-and FMA at runtime for 140 through 10⁹ K in round-to-nearest mode.
+on the portable path. Linux x86-64 GCC and Clang builds select packed
+evaluation at runtime for 140 through 10⁹ K in round-to-nearest mode.
+AVX2 with FMA evaluates four wavelengths per vector. CPUs that also
+support AVX-512F evaluate eight with the same coefficients and guard.
 Each wavelength stores C₂/λ and C₁Δλ/λ⁵. A single reciprocal temperature
-serves all 32 exponents. Four wavelengths at a time reduce their exponents
+serves all 32 exponents. Both widths reduce their exponents
 by the nearest multiple of ln 2 and evaluate expm1 through degree 12 in
 binary64. Both ends of a relative ±2⁻⁴¹ guard interval must round to
 identical binary32 bits for every quadrature weight. An ambiguous weight
@@ -517,11 +519,13 @@ a weight below half the smallest positive binary32 subnormal. The same
 Linux builds return zero weights there in round-to-nearest mode.
 The float XYZ sum follows wavelength order on both paths.
 
-Within an orbit tile, eight
-entries indexed by spatial sample cache disk RGB only when the binary32
-emitted temperature, frequency shift and kelvin scale match bit for bit. Other
-colour parameters are fixed for the tile. Every shutter sample still
-participates in the ordered linear sum.
+Within an orbit tile, eight entries indexed by spatial sample reuse the
+bounding ring curves and radial fraction for identical crossing radii.
+Each pose still evaluates the curves at its own signed emission time,
+including across holds and reversals. These entries cache disk RGB only
+when the binary32 emitted temperature, frequency shift and kelvin scale
+match bit for bit. Other colour parameters are fixed for the tile. Every
+shutter sample still participates in the ordered linear sum.
 
 Each shutter state includes disk temperature scale and the atmospheric
 height ratio, flaring exponent and reference optical depth. EXR sequence

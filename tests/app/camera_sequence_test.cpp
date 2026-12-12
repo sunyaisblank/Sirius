@@ -5,6 +5,7 @@
 #include <gtest/gtest.h>
 
 #include <cmath>
+#include <limits>
 #include <numbers>
 #include <sstream>
 
@@ -169,6 +170,13 @@ TEST(CameraSequence, EmissionRingsShareRetimedShutterClockAndInterpolateAfterTim
     EXPECT_EQ(emission.TemperatureFactor(0, 10), 2.);
     EXPECT_EQ(emission.TemperatureFactor(2, 18), 2.5);
     EXPECT_EQ(emission.TemperatureFactor(5, 16), 2.);
+    // Reuse a radial pair across a reversed shutter, crossing the hold
+    // boundary in both directions and returning to an earlier exposure.
+    const auto pair = emission.AtRadius(10);
+    for (double time : {5., 0., -2., -5., 0., 2.})
+        EXPECT_EQ(pair.Sample(time), emission.TemperatureFactor(time, 10));
+    EXPECT_TRUE(std::isnan(pair.Sample(std::numeric_limits<double>::infinity())));
+    EXPECT_TRUE(std::isnan(emission.AtRadius(std::numeric_limits<double>::quiet_NaN()).Sample(0)));
     for (const auto& bad : {"[]", "[[0,-1]]", "[[0,1],[0,2]]", "[[1,2],[-1,1]]",
                             "[[0,1,\"bezier\"]]", "[[0,true]]"}) {
         auto changed = json;
