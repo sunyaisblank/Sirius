@@ -161,6 +161,8 @@ set_tests_properties(
     CameraSequence.DiskSpotAdvectsAtLocalRateAndSamplesEmissionTimeKeys
     CameraSequence.IndependentAbsoluteTracksKeepEndpointsAndCutExactly
     CameraSequence.IndependentVelocityTracksCanInvalidateIntermediateFrame
+    CameraSequence.AnimatedShutterUsesLocalCentreForCameraAndDisk
+    CameraSequence.ShutterTracksRejectInvalidIntervalsAndProfileResizing
     CameraSequence.ShutterMidpointsUseFractionalAbsoluteTime
     CameraSequence.WeightedShutterSamplesShareCameraAndDiskTiming
     CameraSequence.CutsKeepLocalTracksOpticsAndShuttersIndependent

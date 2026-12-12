@@ -595,6 +595,18 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     EXPECT_EQ(cut.at("camera_poses"), 2);
     EXPECT_EQ(cut.at("orbit_cache").at("builds_if_enabled"), 1);
 
+    std::ofstream(program) << R"({"fps":24,"frames":5,"shutter":{"angle":90,"samples":8},
+        "tracks":{"azimuth":[[0,0],[4,40]],"shutterAngle":[[0,0],[2,360],[4,0]],
+                  "shutterSamples":[[0,2],[2,4]]}})";
+    const auto ramp = plan({"--orbit-cache-mib", "317"});
+    EXPECT_EQ(ramp.at("camera_poses"), 12);
+    EXPECT_EQ(ramp.at("shutter_frames"), 3);
+    EXPECT_EQ(ramp.at("batched_shutter_frames"), 3);
+    EXPECT_EQ(ramp.at("orbit_cache").at("hits_if_enabled"), 11);
+    const auto sharp = plan({"--frames", "4", "5"});
+    EXPECT_EQ(sharp.at("camera_poses"), 1);
+    EXPECT_EQ(sharp.at("shutter_frames"), 0);
+
     std::ofstream(program) << R"({"fps":24,"frames":3,"shutter":{"angle":180,"samples":4},
         "tracks":{"fov":[[0,40],[2,65]]}})";
     const auto zoom = plan({"--orbit-cache-mib", "317"});

@@ -289,6 +289,63 @@ TEST(CameraSequence, IndependentVelocityTracksCanInvalidateIntermediateFrame) {
     EXPECT_EQ(middle.observer.focal_length, 35);
 }
 
+TEST(CameraSequence, AnimatedShutterUsesLocalCentreForCameraAndDisk) {
+    std::istringstream input(R"({"fps":24,"shutter":{"angle":360,"samples":8},
+      "diskSpot":{"radiusM":8,"radialSigmaM":1,"angularSigmaDegrees":30,
+                  "initialAzimuthDegrees":90,"temperatureRatio":2,"timePerFrameM":4},
+      "shots":[{"name":"lead","frames":7,"tracks":{"azimuth":[[0,70]]}},
+               {"name":"pan","frames":5,"tracks":{"azimuth":[[0,0],[4,32]],
+                 "diskFrame":[[0,6],[4,2]],"shutterAngle":[[0,0,"smooth"],[2,360],[4,0]],
+                 "shutterSamples":[[0,2],[2,4,"hold"],[4,8]]}},
+               {"name":"pulse","frames":3,"shutter":{"angle":90,"profile":[[0.125,1],[0.75,2]]},
+                 "tracks":{"azimuth":[[0,0],[2,16]],"shutterAngle":[[0,0],[2,360]]}}]})");
+    const auto seq = CameraSequence::Read(input);
+    ASSERT_TRUE(seq) << seq.error();
+    const SiriusConfig base;
+    EXPECT_EQ(seq->ShotAt(6).shutter.samples, 8);
+    EXPECT_EQ(seq->ShotAt(7).shutter.samples, 1);
+    EXPECT_EQ(seq->ShotAt(7).shutter.angle, 0);
+    EXPECT_EQ(seq->ObserverTime(7, 0), 24);
+    EXPECT_EQ(seq->ShotAt(8).shutter.angle, 180);
+    EXPECT_EQ(seq->ShotAt(8).shutter.samples, 2);
+    EXPECT_EQ(seq->SampleShutter(base, 8, 0).observer.azimuth, 7);
+    EXPECT_EQ(seq->ObserverTime(8, 0), 20.5);
+    EXPECT_EQ(seq->ShotAt(9).shutter.samples, 4);
+    EXPECT_EQ(seq->SampleShutter(base, 9, 0).observer.azimuth, 13);
+    EXPECT_EQ(seq->ObserverTime(9, 0), 17.5);
+    EXPECT_EQ(seq->ShotAt(11).shutter.samples, 1);
+    EXPECT_FALSE(seq->ShotAt(12).shutter.profile);
+    const auto pulse = seq->ShotAt(13).shutter;
+    ASSERT_TRUE(pulse.profile);
+    EXPECT_EQ(pulse.profile->at(1).weight, 2);
+    EXPECT_EQ(seq->SampleShutter(base, 13, 0).observer.azimuth, 6.5);
+    EXPECT_EQ(seq->ObserverTime(13, 0), 51.25);
+}
+
+TEST(CameraSequence, ShutterTracksRejectInvalidIntervalsAndProfileResizing) {
+    auto program =
+        nlohmann::json::parse(R"({"fps":24,"frames":3,"shutter":{"angle":180,"samples":4}})");
+    const auto read = [&] {
+        std::istringstream input(program.dump());
+        return CameraSequence::Read(input);
+    };
+    for (auto bad :
+         {R"({"shutterAngle":[[0,-1]]})", R"({"shutterAngle":[[1,361]]})",
+          R"({"shutterAngle":[[0,0,["bezier",0,361]],[2,180]]})", R"({"shutterSamples":[[0,1]]})",
+          R"({"shutterSamples":[[0,4097]]})", R"({"shutterSamples":[[0,4.5]]})",
+          R"({"shutterSamples":[[0,4,"smooth"],[2,8]]})"}) {
+        program["tracks"] = nlohmann::json::parse(bad);
+        EXPECT_FALSE(read()) << bad;
+    }
+    program["tracks"] = nlohmann::json::parse(R"({"shutterSamples":[[0,2]]})");
+    program["shutter"] = nlohmann::json::parse(R"({"angle":180,"profile":[[0.1,1],[0.9,1]]})");
+    EXPECT_FALSE(read());
+    program.erase("shutter");
+    EXPECT_FALSE(read());
+    program["tracks"] = nlohmann::json::parse(R"({"shutterAngle":[[0,90]]})");
+    EXPECT_FALSE(read());
+}
+
 TEST(CameraSequence, ShutterMidpointsUseFractionalAbsoluteTime) {
     std::istringstream input(R"({"frames":3,"fps":24,"shutter":{"angle":180,"samples":2},
         "tracks":{"azimuth":[[0,-40],[2,40]],"fov":[[0,40,"hold"],[1,60]]}})");

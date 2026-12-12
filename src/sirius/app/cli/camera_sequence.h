@@ -36,7 +36,8 @@ class CameraSequence {
         bool needs_host_projection = false;
     };
     const ShotInfo* NamedShot(const std::string& name) const;
-    const ShotInfo& ShotAt(int frame) const;
+    // Includes the effective shutter for this frame. NamedShot gives shot defaults.
+    ShotInfo ShotAt(int frame) const;
     SiriusConfig Sample(const SiriusConfig& base, double frame) const;
     SiriusConfig SampleShutter(const SiriusConfig& base, int frame, int sample) const;
 
@@ -63,7 +64,8 @@ class CameraSequence {
         ShotInfo info;
         std::string lens;
         std::vector<Track> tracks;
-        std::optional<Keyframes> disk_frame;
+        std::optional<Keyframes> disk_frame, shutter_angle, shutter_samples;
+        Shutter ShutterAt(int local_frame) const;
         SiriusConfig Evaluate(const SiriusConfig& base, double local_frame) const;
     };
     void ParseTracks(Shot& shot, const nlohmann::json& tracks) const;

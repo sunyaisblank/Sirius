@@ -708,6 +708,26 @@ of playback time. Sirius samples the midpoints of 2 to 4096 equal intervals
 centered as a group on the absolute frame index. A shutter spanning a
 `hold` jump sees both poses. Use separate shots for a clean cut.
 
+To vary motion blur within one shot, add either of these tracks to a
+sequence with a shutter. Both override the corresponding shutter settings
+at the frame centre, using the same local frame numbers as camera tracks.
+
+- `shutterAngle` changes the exposure duration in degrees. Keys and Bézier
+  controls must stay in [0, 360]. At zero Sirius renders a single sharp
+  pose, omits shutter metadata and skips the temporal integration. A changing
+  angle preserves the brightness of a constant source.
+- `shutterSamples` sets the number of uniformly spaced samples. Each key
+  holds its integer count from 2 to 4096 until the next key. Use
+  `[frame, count]` or `[frame, count, "hold"]`. A weighted profile fixes
+  its own sample count and only accepts angle changes.
+
+The [four-second shutter ramp](scripts/scenes/ellis-shutter.json) keeps
+the camera rolling as the shutter opens to 270° and closes again. It
+spends 24 samples per frame near the widest angle and four at the
+narrowest nonzero angles. Use the camera roll commands above with
+`scripts/scenes/ellis-shutter.json`, a fresh output directory and
+`--frames 0 96` for the assembler.
+
 For a programmable shutter, replace `samples` with a `profile` of 2 to
 4096 `[phase, weight]` pairs. Phase is the fraction of the shutter interval
 from opening to closing. Phases must increase strictly between 0 and 1.

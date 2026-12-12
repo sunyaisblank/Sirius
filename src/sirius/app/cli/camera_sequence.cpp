@@ -259,7 +259,12 @@ void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) const {
         throw std::invalid_argument("expected camera tracks");
     for (const auto& [name, keys] : tracks.items()) {
         auto channel = kChannels.find(name);
-        if (name != "diskFrame" && channel == kChannels.end())
+        const bool angle = name == "shutterAngle", count = name == "shutterSamples";
+        if ((angle || count) && shot.info.shutter.samples == 1)
+            throw std::invalid_argument(name + " requires a shutter");
+        if (count && shot.info.shutter.profile)
+            throw std::invalid_argument("shutterSamples cannot resize a weighted shutter profile");
+        if (!angle && !count && name != "diskFrame" && channel == kChannels.end())
             throw std::invalid_argument("unknown track " + name);
         if (!keys.is_array() || keys.empty())
             throw std::invalid_argument(name + " requires at least one key");
@@ -272,7 +277,13 @@ void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) const {
                 (!track.keys.empty() && frame <= track.keys.back().frame))
                 throw std::invalid_argument(name + " key indices must increase within the shot");
             Key parsed{frame, key[1].get<double>()};
-            if (key.size() == 3) {
+            if (count) {
+                if (!key[1].is_number_unsigned() || parsed.value < 2 || parsed.value > 4096 ||
+                    (key.size() == 3 && key[2] != "hold"))
+                    throw std::invalid_argument(
+                        "shutterSamples expects integer counts in [2,4096] and hold interpolation");
+                parsed.outgoing = Curve::Hold;
+            } else if (key.size() == 3) {
                 const auto& curve = key[2];
                 if (curve == "smooth")
                     parsed.outgoing = Curve::Smooth;
@@ -293,7 +304,17 @@ void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) const {
         if (track.keys.back().outgoing == Curve::Bezier)
             throw std::invalid_argument(name + " bezier segment needs an end key");
         track.CompileMonotone();
-        if (name == "diskFrame") {
+        if (angle) {
+            // Keep the entire curve in range, including unrendered portions of a shot.
+            for (const auto& key : track.keys)
+                for (double value : {key.value, key.control1, key.control2})
+                    if (!(value >= 0 && value <= 360))
+                        throw std::invalid_argument(
+                            "shutterAngle keys and controls must be in [0,360]");
+            shot.shutter_angle = std::move(track);
+        } else if (count) {
+            shot.shutter_samples = std::move(track);
+        } else if (name == "diskFrame") {
             if (spots_.empty())
                 throw std::invalid_argument("diskFrame requires diskSpot or diskSpots");
             // All supported curves stay within the convex hull of their keys and controls.
@@ -322,7 +343,7 @@ const CameraSequence::ShotInfo* CameraSequence::NamedShot(const std::string& nam
 double CameraSequence::ObserverTime(int frame, int sample) const {
     if (spots_.empty()) return 0;
     const auto& shot = FindShot(frame);
-    const double offset = sample < 0 ? 0 : shot.info.shutter.Offset(sample);
+    const double offset = sample < 0 ? 0 : shot.ShutterAt(frame - shot.info.first).Offset(sample);
     // Keys use local playback frames. Values always address the shared disk clock.
     const double source = shot.disk_frame
                               ? shot.disk_frame->Evaluate((frame - shot.info.first) + offset)
@@ -343,8 +364,20 @@ const CameraSequence::Shot& CameraSequence::FindShot(double frame) const {
     return after == shots_.begin() ? shots_.front() : *std::prev(after);
 }
 
-const CameraSequence::ShotInfo& CameraSequence::ShotAt(int frame) const {
-    return FindShot(frame).info;
+CameraSequence::Shutter CameraSequence::Shot::ShutterAt(int local_frame) const {
+    // All phases use the frame centre to resolve the same exposure interval.
+    const double angle = shutter_angle ? shutter_angle->Evaluate(local_frame) : info.shutter.angle;
+    if (angle == 0) return {};
+    const int samples = shutter_samples ? static_cast<int>(shutter_samples->Evaluate(local_frame))
+                                        : info.shutter.samples;
+    return {samples, angle, info.shutter.profile};
+}
+
+CameraSequence::ShotInfo CameraSequence::ShotAt(int frame) const {
+    const auto& shot = FindShot(frame);
+    auto info = shot.info;
+    info.shutter = shot.ShutterAt(frame - info.first);
+    return info;
 }
 
 // Compile each run once. Adjacent segments share a derivative in units per
@@ -408,7 +441,8 @@ SiriusConfig CameraSequence::SampleShutter(const SiriusConfig& base, int frame, 
     const auto& shot = FindShot(frame);
     // Subtract the integer offset before adding fractional time, so even late
     // shots reproduce the same floating-point poses as a standalone render.
-    return shot.Evaluate(base, (frame - shot.info.first) + shot.info.shutter.Offset(sample));
+    return shot.Evaluate(
+        base, (frame - shot.info.first) + shot.ShutterAt(frame - shot.info.first).Offset(sample));
 }
 
 SiriusConfig CameraSequence::Shot::Evaluate(const SiriusConfig& base, double local_frame) const {
