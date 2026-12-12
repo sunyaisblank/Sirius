@@ -87,6 +87,22 @@ std::string SessionSceneEvidenceJson(const SessionConfig& config, std::size_t po
     return evidence.str();
 }
 
+std::string SequenceFrameJson(const SessionConfig& config) {
+    if (!config.frame_timing) return {};
+    const auto count = config.point_starfield ? config.point_starfield_config.star_count : 0;
+    // Keep the qualified scene record unchanged. Add animation metadata only
+    // to the EXR interchange attribute, using the actual projected camera.
+    const nlohmann::json frame = {
+        {"frame", config.frame_timing->index},
+        {"fps", config.frame_timing->fps},
+        {"distance", config.observer_distance},
+        {"inclination_radians", config.observer_inclination},
+        {"azimuth_radians", config.observer_azimuth},
+        {"display_exposure", config.exposure},
+        {"scene", nlohmann::json::parse(SessionSceneEvidenceJson(config, count))}};
+    return frame.dump();
+}
+
 std::string VulkanRenderEvidenceJson(const SessionConfig& config, const VulkanRenderStats& stats) {
     const char* precision = "invalid";
     switch (stats.precision) {

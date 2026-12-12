@@ -41,6 +41,7 @@ struct EXRMetadata {
     // chromaticity metadata.
     std::string color_space = "Sirius linear RGB";
     std::string chromaticities = "unspecified";
+    std::string sequence_frame;
 };
 
 // Static utility for writing EXR and explicit PPM/PFM files.

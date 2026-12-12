@@ -21,6 +21,7 @@ SKIP_PATTERN = re.compile(r"\bGTEST_SKIP\s*\(")
 # requires them to live under tests/render so the no-render application target
 # cannot acquire them through a source-list edit.
 APP_RENDERING_TESTS = frozenset({
+    "RenderCommandParse.SequencePreflightsAndReproducesAbsoluteStillFrames",
     "RenderCommandParse.ExplicitGpuRequestRunsVulkanWhenDevicePresent",
     "RenderCommandParse.BackendVulkanDeclinesMetricOffTheRenderPath",
     "RenderCommandParse.ReusedCommandDoesNotRetainAnEarlierGpuRequest",

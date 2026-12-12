@@ -12,6 +12,7 @@ add_executable(sirius_app_tests
     config_environment_test.cpp
     config_schema_roundtrip_test.cpp
     render_command_parse_test.cpp
+    camera_sequence_test.cpp
     session_config_adapter_test.cpp
     platform_paths_test.cpp
     config_loading_test.cpp

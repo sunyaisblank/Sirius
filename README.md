@@ -190,6 +190,50 @@ targeted builds, validation, and cleanup.
 
 The DNGR-technique features are explicit flags, each default-off so the pinned reference render is stable: `--beams` propagates two full-Riemann Jacobi vectors and derives the oriented beam ellipse; `--starfield point` replaces the background texture with a spatially indexed point catalogue (100,000 stars by default; [JSON controls](docs/DEVELOPMENT.md#render-examples-deliberately) set its count, seed, distance range and brightness) filtered through both ellipse axes, using a display-calibrated relative-flux zero point so the catalogue survives PNG quantisation; `--volumetric` selects the declared stationary, vertically isothermal Gaussian grey atmosphere, midpoint-samples every accepted integration segment without using endpoint membership as an intersection proxy, and preserves every finite positive optically thin layer; `--turbulence` adds explicitly procedural density modulation; `--doppler-beaming off` substitutes the locally non-rotating ZAMO frequency at the actual disk latitude as a nonphysical diagnostic while retaining gravitational and frame-dragging transfer; `--color-mode Polarisation` selects transported CPU Stokes output; and a camera velocity applies special-relativistic aberration across all lens models. Ellis two-sheet traversal is represented with a symmetric catalogue boundary on both asymptotic ends. Distinct second-universe content, corona, narrowband lines, temporal motion blur, and every incomplete polarisation combination retain named fail-closed boundaries.
 
+### Programmable camera sequences
+
+The [four-second orbit](scripts/scenes/orbit.json) animates the camera around
+a fixed scene. Preview its framing against the flat-space sky, then render
+a selected interval with the Kerr disk and linear HDR output.
+
+```bash
+mkdir -p renders/orbit
+sirius render --cpu -m Minkowski --no-disk -w 320 -h 180 -s 1 \
+  --sequence scripts/scenes/orbit.json -o 'renders/orbit/sky-{frame}.png'
+sirius render --cpu -m Kerr -a 0.9 -w 320 -h 180 -s 4 \
+  --sequence scripts/scenes/orbit.json --frames 36 40 -o 'renders/orbit/kerr-{frame}.exr'
+```
+
+The program declares a positive integer `frames`, a positive playback rate
+`fps`, and independent `tracks`. Each key is `[frame, value]` or
+`[frame, value, curve]`. Use increasing zero-based indices. The outgoing
+curve defaults to `linear`. Use `smooth` for cubic ease-in and ease-out, or
+`hold` to cut at the next key. Values outside each keyed interval hold
+the nearest endpoint. Tracks override the corresponding still settings.
+
+- `distance` uses geometric coordinates. `inclination`, `azimuth` and `fov`
+  use degrees. Azimuth interpolates the angles as written, including sign.
+- `cameraBetaForward`, `cameraBetaUp` and `cameraBetaRight` specify local
+  aberration independently of the camera path. Sirius does not infer a
+  physical worldline or emission time from playback speed.
+- With `--lens ThinLens`, animate `focalLength`, `aperture` and `focusDistance`
+  in the same units as their CLI options. `exposure` affects PNG and PPM.
+  EXR retains linear radiance and stores the display exposure, projected
+  camera, frame index and playback rate in the JSON string attribute
+  `siriusSequenceFrame`.
+
+The filename must contain one `{frame}`, expanded to eight digits.
+`--frames 36 40` renders frames 36 through 39 with the same absolute
+sampling as a full run. Assign disjoint ranges to separate workers and
+use matching scene inputs, precision and backend for continuity. Each
+process renders one frame at a time and checks the requested range for
+configuration errors and existing destinations before starting. A runtime
+failure stops the range. Inspect the last file before resuming in a fresh
+range. The CPU texture path keeps one decoded sky per sequence. Each
+frame uses its own render session and existing workload controls.
+These are instantaneous images. Temporal integration of disk emission
+remains unavailable.
+
 ## Testing
 
 ```bash

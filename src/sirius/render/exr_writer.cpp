@@ -61,11 +61,13 @@ AttributeStorage BuildAttributes(const EXRMetadata& meta) {
         "siriusChromaticities",
         "siriusLengthUnit",
     };
-    storage.attributes.resize(names.size());
-    for (std::size_t i = 0; i < names.size(); ++i) {
+    if (!meta.sequence_frame.empty()) storage.values.push_back(meta.sequence_frame);
+    storage.attributes.resize(storage.values.size());
+    for (std::size_t i = 0; i < storage.values.size(); ++i) {
         EXRAttribute& attribute = storage.attributes[i];
         std::memset(&attribute, 0, sizeof(attribute));
-        std::strncpy(attribute.name, names[i], sizeof(attribute.name) - 1);
+        const char* name = i < names.size() ? names[i] : "siriusSequenceFrame";
+        std::strncpy(attribute.name, name, sizeof(attribute.name) - 1);
         std::strncpy(attribute.type, "string", sizeof(attribute.type) - 1);
         attribute.value = reinterpret_cast<unsigned char*>(storage.values[i].data());
         attribute.size = static_cast<int>(storage.values[i].size());

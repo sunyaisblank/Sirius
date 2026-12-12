@@ -237,6 +237,10 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
     } else if (config.point_starfield_config != defaults.point_starfield_config) {
         return "point-starfield parameters require point-starfield mode";
     }
+    if (config.frame_timing && (config.frame_timing->index < 0 ||
+                                !std::isfinite(config.frame_timing->fps) ||
+                                config.frame_timing->fps <= 0.0))
+        return "sequence timing requires a nonnegative frame and finite positive fps";
     if (config.write_output) {
         if (config.output_path.empty() || config.output_path.find('\0') != std::string::npos) {
             return "output path must not be empty or contain a null byte";
@@ -1009,27 +1013,28 @@ void RenderSession::RenderVulkanPath() {
 // Starfield texture loading.
 // =============================================================================
 bool RenderSession::LoadStarfieldTexture(const std::string& path) {
-    int channels;
-    auto deleter = [](unsigned char* p) {
-        if (p) stbi_image_free(p);
-    };
-    std::unique_ptr<unsigned char[], decltype(deleter)> data(
-        stbi_load(path.c_str(), &starfield_width_, &starfield_height_, &channels, 4), deleter);
+    if (!starfield_) starfield_ = std::make_shared<StarfieldTexture>();
+    auto& texture = *starfield_;
+    std::lock_guard lock(texture.mutex_);
+    if (texture.pixels_) return texture.path_ == path;
 
+    int channels;
+    auto* data = stbi_load(path.c_str(), &texture.width_, &texture.height_, &channels, 4);
     if (!data) {
         std::cerr << "[Session] Failed to load starfield texture: " << path << std::endl;
         std::cerr << "[Session] STB error: " << stbi_failure_reason() << std::endl;
         return false;
     }
 
-    const std::size_t size = static_cast<std::size_t>(starfield_width_) *
-                             static_cast<std::size_t>(starfield_height_) * 4;
-    starfield_data_.assign(data.get(), data.get() + size);
-
-    starfield_loaded_ = true;
+    // Keep the decoder allocation directly instead of copying a second RGBA image.
+    std::shared_ptr<const unsigned char[]> pixels(data, stbi_image_free);
+    texture.path_ = path;
+    texture.pixels_ = std::move(pixels);
     if (config_.verbose_diagnostics) {
-        std::clog << "[Session] Loaded starfield texture: " << starfield_width_ << "x"
-                  << starfield_height_ << " RGBA (" << (size / 1024 / 1024) << " MiB)" << std::endl;
+        const auto size = static_cast<std::size_t>(texture.width_) *
+                          static_cast<std::size_t>(texture.height_) * 4;
+        std::clog << "[Session] Loaded starfield texture: " << texture.width_ << "x"
+                  << texture.height_ << " RGBA (" << (size / 1024 / 1024) << " MiB)" << std::endl;
     }
 
     return true;
@@ -1072,6 +1077,7 @@ base::Expected<void> RenderSession::WriteOutput() {
         meta.observer_distance = config_.observer_distance;
         meta.observer_inclination = config_.observer_inclination * 180.0 / math::kPi;
         meta.samples_per_pixel = config_.samples_per_pixel;
+        if (config_.frame_timing) meta.sequence_frame = SequenceFrameJson(config_);
 
         if (!display_.ReadFloatData([&](std::span<const float> pixels) {
                 return EXRWriter::WriteExrRgba(config_.output_path, width, height, pixels, meta);

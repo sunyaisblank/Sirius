@@ -147,6 +147,13 @@ set_tests_properties(
 )
 
 set_tests_properties(
+    CameraSequence.IndependentAbsoluteTracksKeepEndpointsAndCutExactly
+    CameraSequence.IndependentVelocityTracksCanInvalidateIntermediateFrame
+    CameraSequence.RejectsAmbiguousOrUnrepresentedPrograms
+    PROPERTIES LABELS "Mandatory;Correctness"
+)
+
+set_tests_properties(
     CaptureSurfaceTests.SchwarzschildHorizonIsCaptured
     CaptureSurfaceTests.KerrOblateHorizonUsesKerrRadius
     CaptureSurfaceTests.HorizonlessSpacetimesNeverCapture
@@ -1586,6 +1593,7 @@ set_tests_properties(
     RenderCommandParse.CliCpuOverridesLowerLayerVulkanBackend
     RenderCommandParse.ExplicitGpuRequestRunsVulkanWhenDevicePresent
     RenderCommandParse.ReusedCommandDoesNotRetainAnEarlierGpuRequest
+    RenderCommandParse.SequencePreflightsAndReproducesAbsoluteStillFrames
     RenderEvidence.DeviceIdentityEscapesJsonWithoutChangingItsValue
     RenderEvidence.RetainedWireRecordsFeedAttestationControls
     RenderSessionProbe.BackendAutoPublishesCpuWithNoIcd
@@ -1600,6 +1608,7 @@ set_tests_properties(
     RenderSessionProbe.ExhaustedNonKerrRayCannotPublishACompletedBlackFrame
     RenderSessionProbe.FailingTilePreviewReportsOneWarningAndKeepsRendering
     RenderSessionProbe.FilmAffectsDisplayOutputButNeverLinearExr
+    RenderSessionProbe.FlatTextureMatchesIntegratedMovingThinLens
     RenderSessionProbe.LaterGoodCameraSampleCannotEraseCpuNumericalFailure
     RenderSessionProbe.NumericalRayFailureKeepsCpuTilesPrivateAndPreventsOutput
     RenderSessionProbe.OnePointRegionFeedsConcurrentDeviceProbesAndCancelsPrivately

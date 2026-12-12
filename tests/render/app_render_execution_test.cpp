@@ -8,8 +8,13 @@
 #include "sirius/app/viewer/interactive_viewer.h"
 
 #include <gtest/gtest.h>
+#include <nlohmann/json.hpp>
+#include <tinyexr.h>
 
 #include "support/scoped_environment.h"
+#include "support/scoped_temporary_directory.h"
+
+#include <fstream>
 
 #ifdef SIRIUS_HAS_VULKAN_BACKEND
 #include "sirius/backend/device.h"
@@ -506,6 +511,69 @@ TEST(ViewCommandOperational, VulkanRefinementPublishesProgressiveFrames) {
     EXPECT_EQ(final_height.load(), 64);
     EXPECT_EQ(viewer.GetFrameBufferSnapshot().size(), 96u * 64u * 4u);
 #endif
+}
+
+}  // namespace sirius::app::test
+
+namespace sirius::app::test {
+
+TEST(RenderCommandParse, SequencePreflightsAndReproducesAbsoluteStillFrames) {
+    const sirius::test::ScopedTemporaryDirectory dir("sirius-sequence");
+    const auto program = dir.path() / "camera.json";
+    const auto pattern = (dir.path() / "orbit-{frame}.png").string();
+    const auto middle = dir.path() / "orbit-00000001.png";
+    const auto last = dir.path() / "orbit-00000002.png";
+    const auto still = dir.path() / "still.png";
+    RenderCommand command;
+    GlobalOptions globals;
+    auto run = [&](std::vector<std::string> args) {
+        SiriusConfig config = SiriusConfig::Defaults();
+        args.insert(args.begin(), {"--cpu", "--metric", "Minkowski", "--no-disk", "--width",
+                                   "128", "--height", "128", "--samples", "1"});
+        return command.Execute(args, globals, config);
+    };
+    const std::vector<std::string> range{"--sequence", program.string(), "--frames", "1", "3",
+                                         "--output", pattern};
+    std::ofstream(program) << R"({"fps":24,"frames":3,"tracks":{"fov":[[0,40],[2,180]]}})";
+    EXPECT_NE(run(range), 0);
+    EXPECT_FALSE(std::filesystem::exists(middle));
+    std::ofstream(program) << R"({"fps":24,"frames":3,"tracks":{
+        "fov":[[0,40],[2,80]],"azimuth":[[0,-10],[2,40]]}})";
+    ASSERT_EQ(run(range), 0);
+    EXPECT_FALSE(std::filesystem::exists(dir.path() / "orbit-00000000.png"));
+    ASSERT_TRUE(std::filesystem::exists(middle));
+    ASSERT_TRUE(std::filesystem::exists(last));
+    EXPECT_NE(run(range), 0);
+    ASSERT_EQ(run({"--azimuth", "15", "--fov", "60", "--output", still.string()}), 0);
+    auto bytes = [](const std::filesystem::path& path) {
+        std::ifstream file(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    ASSERT_FALSE(bytes(middle).empty());
+    EXPECT_EQ(bytes(middle), bytes(still));
+    EXPECT_NE(bytes(last), bytes(middle));
+
+    const auto exr = (dir.path() / "hdr-00000001.exr").string();
+    ASSERT_EQ(run({"--sequence", program.string(), "--frames", "1", "2", "--output",
+                   (dir.path() / "hdr-{frame}.exr").string()}), 0);
+    EXRVersion version{};
+    ASSERT_EQ(ParseEXRVersionFromFile(&version, exr.c_str()), TINYEXR_SUCCESS);
+    EXRHeader header{};
+    InitEXRHeader(&header);
+    ASSERT_EQ(ParseEXRHeaderFromFile(&header, &version, exr.c_str(), nullptr), TINYEXR_SUCCESS);
+    std::string metadata;
+    for (int i = 0; i < header.num_custom_attributes; ++i) {
+        const auto& field = header.custom_attributes[i];
+        if (std::string(field.name) == "siriusSequenceFrame")
+            metadata.assign(reinterpret_cast<const char*>(field.value),
+                            static_cast<std::size_t>(field.size));
+    }
+    FreeEXRHeader(&header);
+    const auto frame = nlohmann::json::parse(metadata);
+    EXPECT_EQ(frame.at("frame"), 1);
+    EXPECT_EQ(frame.at("fps"), 24);
+    EXPECT_NEAR(frame.at("azimuth_radians").get<double>(), 0.2617993877991494, 1e-14);
+    EXPECT_EQ(frame.at("scene").at("field_of_view"), 60);
 }
 
 }  // namespace sirius::app::test

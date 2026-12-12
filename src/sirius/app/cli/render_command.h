@@ -6,6 +6,11 @@
 #include "sirius/app/cli/command_router.h"
 
 #include <expected>
+#include <optional>
+
+namespace sirius::render {
+class StarfieldTexture;
+}
 
 namespace sirius::app {
 
@@ -28,9 +33,21 @@ class RenderCommand : public Command {
     // Print a human-readable configuration summary.
     void PrintConfig(const SiriusConfig& config, bool verbose);
 
+    struct Frame {
+        int index;
+        int first;
+        int end;
+        double fps;
+        std::shared_ptr<render::StarfieldTexture> texture;
+    };
+    int ExecuteSequence(const SiriusConfig& config, const GlobalOptions& globals);
+    std::optional<std::string> sequence_path_;
+    std::optional<std::pair<int, int>> frame_range_;
+
     // Configure and run the render session; returns the process exit code.
     // `use_vulkan` routes the session onto the Vulkan render path.
-    int ExecuteSession(const SiriusConfig& config, const GlobalOptions& globals, bool use_vulkan);
+    int ExecuteSession(const SiriusConfig& config, const GlobalOptions& globals, bool use_vulkan,
+                       std::optional<Frame> frame = std::nullopt);
 
     // Set when --gpu or --backend vulkan selects the Vulkan backend. The Vulkan
     // render path runs when a device is present and declines cleanly when not.

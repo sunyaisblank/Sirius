@@ -1374,3 +1374,44 @@ TEST(RenderSessionProbe, LaterGoodCameraSampleCannotEraseCpuNumericalFailure) {
         EXPECT_EQ(session.GetDisplayBuffer().SnapshotFloatData(), std::vector<float>(4, 0.0f));
     }
 }
+
+TEST(RenderSessionProbe, FlatTextureMatchesIntegratedMovingThinLens) {
+    const ScopedTemporaryDirectory directory("sirius-flat-texture");
+    SessionConfig config;
+    config.metric_id = sirius::core::MetricId::Minkowski;
+    config.black_hole_mass = 0;
+    config.black_hole_spin = 0;
+    config.enable_disk = false;
+    config.width = 7;
+    config.height = 5;
+    config.camera_fov = 24;
+    config.camera_beta_forward = 0.15;
+    config.camera_beta_up = 0.4;
+    config.camera_beta_right = -0.1;
+    config.observer_azimuth = 0.72;
+    config.lens_type = sirius::core::LensType::ThinLens;
+    config.samples_per_pixel = 3;
+    config.enable_parallel_rendering = false;
+    config.output_path = (directory.path() / "analytic.exr").string();
+    RenderSession analytic;
+    ASSERT_TRUE(analytic.Configure(config));
+    ASSERT_EQ(analytic.Execute(), SessionState::Complete) << analytic.GetErrorMessage();
+    const auto pixels = analytic.GetDisplayBuffer().SnapshotFloatData();
+
+    // Bundles force the independent adaptive trajectory through the finite
+    // boundary. Texture shading uses only its central Eulerian direction.
+    config.ray_bundles = true;
+    config.output_path = (directory.path() / "integrated.exr").string();
+    RenderSession integrated;
+    ASSERT_TRUE(integrated.Configure(config));
+    ASSERT_EQ(integrated.Execute(), SessionState::Complete) << integrated.GetErrorMessage();
+    const auto reference = integrated.GetDisplayBuffer().SnapshotFloatData();
+    ASSERT_EQ(pixels.size(), 140u);
+    ASSERT_EQ(reference.size(), pixels.size());
+    double total = 0;
+    for (std::size_t i = 0; i < reference.size(); ++i) {
+        EXPECT_NEAR(pixels[i], reference[i], 1e-6) << i;
+        if (i % 4 != 3) total += reference[i];
+    }
+    EXPECT_GT(total, 0);
+}

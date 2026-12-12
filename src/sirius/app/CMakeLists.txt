@@ -146,6 +146,7 @@ set(SIRIUS_APP_SOURCES
     alignment_authority.cpp
     cli/command_router.cpp
     cli/render_command.cpp
+    cli/camera_sequence.cpp
     cli/info_command.cpp
     cli/config_command.cpp
     cli/cli_output.cpp

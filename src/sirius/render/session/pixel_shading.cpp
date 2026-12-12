@@ -2,6 +2,7 @@
 // This file owns source/disk sampling; session lifecycle and publication stay
 // in render_session.cpp.
 
+#include "sirius/core/camera_launch.h"
 #include "sirius/core/constants.h"
 #include "sirius/core/metrics/kerr_schild_family.h"
 #include "sirius/core/spectral/blackbody.h"
@@ -388,6 +389,9 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
     std::optional<base::Error> sample_error;
     int sample_index = 0;
     const bool physical_point_detector = UsesPhysicalPointDetector();
+    const bool flat_texture = config_.backend == RenderBackend::Cpu &&
+                              config_.metric_id == core::MetricId::Minkowski &&
+                              !config_.ray_bundles && !config_.point_starfield;
     const bool certify_dark_capture =
         !config_.ray_bundles && !config_.point_starfield &&
         ((config_.backend == RenderBackend::Cpu &&
@@ -499,6 +503,20 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                             return;
                         }
                         trace_result = std::move(*traced->front());
+                    } else if (flat_texture) {
+                        // In Cartesian Minkowski space the connection vanishes. Every
+                        // active launch inside the enclosing sphere escapes with its
+                        // initial tangent, and the Eulerian sky axes are Cartesian.
+                        // Retain the metric-aware pupil and observer boost at launch.
+                        const auto launch = core::LaunchCameraRay(*metric_, 0.0, camera_ray);
+                        if (!launch || !(launch->tangent(0) < 0.0)) {
+                            fail_sample("invalid flat-space camera launch");
+                            return;
+                        }
+                        trace_result.outcome = TraceResult::Outcome::Escaped;
+                        for (int axis = 1; axis <= 3; ++axis)
+                            trace_result.final_direction(axis) =
+                                launch->tangent(axis) / -launch->tangent(0);
                     } else if (certify_dark_capture) {
                         auto traced = tracer->TraceImageRay(camera_ray);
                         if (!traced) return;
@@ -662,8 +680,8 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
 // Starfield background sampling (equirectangular projection).
 // =============================================================================
 void RenderSession::SampleStarfield(const Vec4& direction, float& r, float& g, float& b) const {
-    if (!starfield_loaded_ || starfield_data_.empty()) {
-        SIRIUS_ASSERT(starfield_loaded_ && !starfield_data_.empty());
+    if (!starfield_ || !starfield_->pixels_) {
+        SIRIUS_ASSERT(starfield_ && starfield_->pixels_);
         r = g = b = 0.0f;
         return;
     }
@@ -692,21 +710,21 @@ void RenderSession::SampleStarfield(const Vec4& direction, float& r, float& g, f
     double u = phi / math::kTwoPi;
     double v = theta / math::kPi;
 
-    double px = u * (starfield_width_ - 1);
-    double py = v * (starfield_height_ - 1);
+    double px = u * (starfield_->width_ - 1);
+    double py = v * (starfield_->height_ - 1);
 
     int x0 = static_cast<int>(std::floor(px));
     int y0 = static_cast<int>(std::floor(py));
-    int x1 = std::min(x0 + 1, starfield_width_ - 1);
-    int y1 = std::min(y0 + 1, starfield_height_ - 1);
+    int x1 = std::min(x0 + 1, starfield_->width_ - 1);
+    int y1 = std::min(y0 + 1, starfield_->height_ - 1);
 
     double fx = px - x0;
     double fy = py - y0;
 
     auto sample = [this](int x, int y) -> std::array<float, 3> {
-        int idx = (y * starfield_width_ + x) * 4;  // 4 bytes per pixel (RGBA).
-        return {starfield_data_[idx + 0] / 255.0f, starfield_data_[idx + 1] / 255.0f,
-                starfield_data_[idx + 2] / 255.0f};
+        int idx = (y * starfield_->width_ + x) * 4;  // 4 bytes per pixel (RGBA).
+        return {starfield_->pixels_[idx + 0] / 255.0f, starfield_->pixels_[idx + 1] / 255.0f,
+                starfield_->pixels_[idx + 2] / 255.0f};
     };
 
     auto c00 = sample(x0, y0);

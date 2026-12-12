@@ -2,6 +2,7 @@
 
 #include "sirius/app/cli/render_command.h"
 
+#include "sirius/app/cli/camera_sequence.h"
 #include "sirius/app/cli/cli_output.h"
 #include "sirius/app/config/config_loader.h"
 #include "sirius/app/config/session_config_adapter.h"
@@ -16,7 +17,10 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <iomanip>
+#include <sstream>
 #include <iostream>
 #include <limits>
 #include <stdexcept>
@@ -73,6 +77,11 @@ std::string RenderCommand::Usage() const {
     return R"(Usage: sirius render [options]
 
 Render a black hole visualization using geodesic ray tracing.
+
+Sequence Options:
+  --sequence <file>         Camera tracks in JSON. Use {frame} in the output filename.
+  --frames <first> <end>    Zero-based range with exclusive end (default: whole sequence)
+  --azimuth <deg>           Observer azimuth (-360 to 360)
 
 Basic Options:
   -o, --output <path>       Output file path (default: render.ppm)
@@ -172,6 +181,8 @@ int RenderCommand::Execute(const std::vector<std::string>& args, const GlobalOpt
                            SiriusConfig& config) {
     // Command objects are reusable through the router/test seam. Backend intent
     // belongs to this invocation and must never leak from an earlier --gpu run.
+    sequence_path_.reset();
+    frame_range_.reset();
     gpu_backend_requested_ = IsGpuBackendName(config.backend.preferred);
     if (auto parsed = ParseArgs(args, config); !parsed)
         return cli::CommandFailure(globals.json_output, "arguments", parsed.error());
@@ -209,6 +220,11 @@ int RenderCommand::Execute(const std::vector<std::string>& args, const GlobalOpt
 #endif
     }
 
+    if (sequence_path_) return ExecuteSequence(config, globals);
+    if (frame_range_ || config.render.output_path.find("{frame}") != std::string::npos)
+        return cli::CommandFailure(globals.json_output, "arguments",
+                                   "--frames and {frame} require --sequence");
+
     auto errors = ConfigLoader::Validate(config);
     if (!errors.empty()) return cli::CommandFailure(globals.json_output, "configuration", errors);
 
@@ -229,6 +245,15 @@ std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std:
         try {
             if ((arg == "-o" || arg == "--output") && i + 1 < args.size()) {
                 config.render.output_path = args[++i];
+            } else if (arg == "--sequence" && i + 1 < args.size()) {
+                if (sequence_path_) return std::unexpected("duplicate --sequence");
+                sequence_path_ = args[++i];
+            } else if (arg == "--frames" && i + 2 < args.size()) {
+                if (frame_range_) return std::unexpected("duplicate --frames");
+                const int first = ParseInteger(args[++i]);
+                frame_range_ = std::pair{first, ParseInteger(args[++i])};
+            } else if (arg == "--azimuth" && i + 1 < args.size()) {
+                config.observer.azimuth = ParseDouble(args[++i]);
             } else if ((arg == "-w" || arg == "--width") && i + 1 < args.size()) {
                 config.render.width = ParseInteger(args[++i]);
             } else if ((arg == "-h" || arg == "--height") && i + 1 < args.size()) {
@@ -540,8 +565,57 @@ void RenderCommand::PrintConfig(const SiriusConfig& config, bool verbose) {
     }
 }
 
+int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptions& globals) {
+    auto fail = [&](const std::string& message) {
+        return cli::CommandFailure(globals.json_output, "sequence", message);
+    };
+    std::ifstream input(*sequence_path_);
+    if (!input) return fail("cannot open sequence " + *sequence_path_);
+    const auto sequence = CameraSequence::Read(input);
+    if (!sequence) return fail(sequence.error());
+    const auto [first, end] = frame_range_.value_or(std::pair{0, sequence->Frames()});
+    if (first < 0 || first >= end || end > sequence->Frames())
+        return fail("expected 0 <= first < end <= frames");
+
+    const auto& pattern = config.render.output_path;
+    const auto token = pattern.find("{frame}");
+    if (token == std::string::npos || pattern.find("{frame}", token + 1) != std::string::npos ||
+        pattern.find_first_of("/\\", token) != std::string::npos)
+        return fail("output filename must contain exactly one {frame}");
+    auto sample = [&](int index) {
+        auto shot = sequence->Sample(config, index);
+        std::ostringstream number;
+        number << std::setfill('0') << std::setw(8) << index;
+        shot.render.output_path.replace(token, 7, number.str());
+        return shot;
+    };
+
+    // Check every requested sample, including coupled intermediate lens and speed
+    // constraints, before spending any render work. Keep only one frame in memory.
+    for (int index = first; index < end; ++index) {
+        const auto shot = sample(index);
+        const auto errors = ConfigLoader::Validate(shot);
+        if (!errors.empty()) return fail("frame " + std::to_string(index) + ": " + errors.front());
+        std::error_code ec;
+        const auto status = std::filesystem::symlink_status(shot.render.output_path, ec);
+        if (status.type() != std::filesystem::file_type::not_found)
+            return fail("output exists or cannot be inspected: " + shot.render.output_path);
+    }
+    auto texture = std::make_shared<render::StarfieldTexture>();
+    if (!globals.json_output)
+        std::cout << "Frames [" << first << ", " << end << ") at " << sequence->Fps() << " fps\n";
+    for (int index = first; index < end; ++index) {
+        const auto shot = sample(index);
+        if (!globals.json_output) PrintConfig(shot, globals.verbose);
+        const int result = ExecuteSession(shot, globals, gpu_backend_requested_,
+                                          Frame{index, first, end, sequence->Fps(), texture});
+        if (result != 0) return result;
+    }
+    return 0;
+}
+
 int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOptions& globals,
-                                  bool use_vulkan) {
+                                  bool use_vulkan, std::optional<Frame> frame) {
     auto adapted = MakeSessionConfig(config);
     if (!adapted) {
         return cli::CommandFailure(globals.json_output, "session_configuration",
@@ -549,11 +623,12 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
     }
     auto session_config = std::move(*adapted);
     session_config.verbose_diagnostics = globals.verbose;
+    if (frame) session_config.frame_timing = {frame->index, frame->fps};
     if (use_vulkan) {
         session_config.backend = render::RenderBackend::Vulkan;
     }
 
-    render::RenderSession session;
+    render::RenderSession session(frame ? frame->texture : nullptr);
     if (auto configured = session.Configure(session_config); !configured) {
         return cli::CommandFailure(globals.json_output, "session_configuration",
                                    configured.error().Description());
@@ -591,7 +666,15 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
     render::SessionState result = session.Execute();
 
     if (globals.json_output) {
+        if (frame && frame->index + 1 < frame->end && result == render::SessionState::Complete)
+            return 0;
         nlohmann::json j;
+        if (frame) {
+            j["sequence"] = {{"first", frame->first}, {"end", frame->end},
+                             {"frame", frame->index}, {"fps", frame->fps},
+                             {"completed", frame->index - frame->first +
+                                               (result == render::SessionState::Complete ? 1 : 0)}};
+        }
         j["success"] = (result == render::SessionState::Complete);
         j["output"] = config.render.output_path;
         j["state"] = std::string(render::StateName(result));

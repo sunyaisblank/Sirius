@@ -117,6 +117,11 @@ struct SessionConfig {
     // reason logged; `vulkan` selects Vulkan unconditionally and `cpu` pins CPU.
     RenderBackend backend = RenderBackend::Cpu;
     std::string output_path = "render.ppm";
+    struct FrameTiming {
+        int index;
+        double fps;
+    };
+    std::optional<FrameTiming> frame_timing;
 
     // Spacetime identity and parameters; the id comes from the core registry.
     core::MetricId metric_id = core::MetricId::Schwarzschild;
@@ -223,6 +228,17 @@ struct SessionConfig {
 void ApplySessionDisplayPipeline(std::vector<float>& pixels, int width, int height,
                                  const SessionConfig& config);
 
+// A sequence owns one decoded background. Once published, the pixels and
+// dimensions stay immutable until the last participating session releases them.
+class StarfieldTexture {
+    friend class RenderSession;
+    std::mutex mutex_;
+    std::string path_;
+    std::shared_ptr<const unsigned char[]> pixels_;
+    int width_ = 0;
+    int height_ = 0;
+};
+
 // Orchestrates shared camera, trace, detector and output work.
 class RenderSession {
   public:
@@ -231,6 +247,9 @@ class RenderSession {
         std::function<void(SessionState final_state, const std::string& message)>;
 
     RenderSession() : fsm_(kSessionConfig) { SetupActions(); }
+    explicit RenderSession(std::shared_ptr<StarfieldTexture> texture) : RenderSession() {
+        starfield_ = std::move(texture);
+    }
     // Internal device-worker session. It retains Vulkan scene identity and
     // returns linear radiance to the owning renderer's publication boundary.
     RenderSession(backend::TraceStepExecutor& executor, int workers, int tile_edge)
@@ -365,10 +384,7 @@ class RenderSession {
     PixelBlock pixel_block_;
 
     // Starfield background texture (equirectangular RGBA).
-    std::vector<unsigned char> starfield_data_;
-    int starfield_width_ = 0;
-    int starfield_height_ = 0;
-    bool starfield_loaded_ = false;
+    std::shared_ptr<StarfieldTexture> starfield_;
 
     bool LoadStarfieldTexture(const std::string& path);
     void SampleStarfield(const core::Vec4& direction, float& r, float& g, float& b) const;

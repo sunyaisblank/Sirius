@@ -168,6 +168,7 @@ SUITE_LABELS = {
     "ConfigLoading": OPERATIONAL,
     "ConfigSchema": MANDATORY,
     "RenderCommandParse": OPERATIONAL,
+    "CameraSequence": CORRECTNESS,
     "ViewCommandOperational": OPERATIONAL,
     "ViewerDisplayContract": MANDATORY,
     "CommandRouter": OPERATIONAL,
