@@ -65,8 +65,13 @@ std::string SessionSceneEvidenceJson(const SessionConfig& config, std::size_t po
     evidence << std::setprecision(std::numeric_limits<double>::max_digits10)
              << "{\"schema\":\"sirius-render-scene-v1\"" << ",\"backend\":\"" << backend << "\""
              << ",\"metric\":\"" << core::MetricInfoFor(config.metric_id).canonical_name << "\""
-             << ",\"spin\":" << config.black_hole_spin << ",\"width\":" << config.width
-             << ",\"height\":" << config.height
+             << ",\"spin\":" << config.black_hole_spin;
+    if (config.metric_id == core::MetricId::ReissnerNordstrom ||
+        config.metric_id == core::MetricId::KerrNewman)
+        evidence << ",\"charge_ratio\":" << config.black_hole_charge;
+    if (config.cosmological_constant > 0)
+        evidence << ",\"cosmological_constant\":" << config.cosmological_constant;
+    evidence << ",\"width\":" << config.width << ",\"height\":" << config.height
              << ",\"samples_per_pixel\":" << config.samples_per_pixel
              << ",\"field_of_view\":" << static_cast<double>(config.camera_fov)
              << ",\"disk_enabled\":" << (config.enable_disk ? "true" : "false")

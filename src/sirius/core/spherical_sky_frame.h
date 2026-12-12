@@ -1,6 +1,6 @@
 #pragma once
 
-#include "sirius/core/tensor.h"
+#include "sirius/core/metrics/kerr_schild_family.h"
 
 #include <array>
 #include <cmath>
@@ -8,8 +8,8 @@
 
 namespace sirius::core::relativity {
 
-// In Schwarzschild Kerr-Schild coordinates the spatial metric is I + h n n^T,
-// h = 2 M/r. Store the radial axis and the spatial ray in chart coordinates.
+// In spherical Kerr-Schild coordinates the spatial metric is I + h n n^T,
+// h = 2M/r - Q²/r² + Lambda r²/3. Store the radial axis and the spatial ray in chart coordinates.
 // Both rotate as ordinary vectors. The local sky axes, seeded from fixed
 // Cartesian X, Y and Z, must be reconstructed at the rotated escape event.
 struct SphericalSkyFrame {
@@ -19,9 +19,14 @@ struct SphericalSkyFrame {
     Record axes;
 
     static std::optional<SphericalSkyFrame> FromEscape(const Vec4& position, const Vec4& local,
-                                                       double mass) {
+                                                       const KerrSchildFamily& metric) {
         const double r = std::hypot(position(1), position(2), position(3));
-        const double h = 2 * mass / r;
+        const auto params = metric.GetParams();
+        if (!(r > 0) || !std::isfinite(r) || params.a != 0) return std::nullopt;
+        // Preserve the original Schwarzschild map arithmetic. Other sectors
+        // use the physical charge and Lambda from the constructed metric.
+        const double h = params.Q == 0 && params.Lambda == 0 ? 2 * params.M / r
+                                                             : metric.ComputeH(r, position(3));
         if (!(h > 0) || !std::isfinite(h)) return std::nullopt;
         const Vector n{position(1) / r, position(2) / r, position(3) / r};
         const auto ray = Frame(n, h).Chart({local(1), local(2), local(3)});

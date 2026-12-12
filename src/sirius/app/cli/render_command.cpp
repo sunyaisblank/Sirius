@@ -76,7 +76,7 @@ Sequence Options:
   --plan-sequence           Check the selected range and estimate orbit reuse without rendering
   --orbit-map-in <file>     Verify and load a saved backend-specific map for the selected range
   --orbit-map-out <file>    Save the first completed map without overwriting
-  --orbit-cache-mib <MiB>   Reuse stationary Kerr/Schwarzschild rays across azimuth changes
+  --orbit-cache-mib <MiB>   Reuse non-flat Kerr-Schild rays across compatible camera rotations
   --shot <name>             Render one named shot using global frame numbers
   --frames <first> <end>    Zero-based range with exclusive end (default: whole sequence)
   --azimuth <deg>           Observer azimuth (-360 to 360)
@@ -95,6 +95,8 @@ Basic Options:
   -d, --distance <r>        Observer coordinate radius (5M-1000M for mass metrics;
                             5L-1000L for governed exotic metrics; default: 50)
   -i, --inclination <deg>   Observer inclination (default: 90)
+  --charge <Q/M>            Reissner-Nordstrom or Kerr-Newman charge ratio (0-0.999)
+  --lambda <value>          Positive cosmological constant for de-Sitter or Schwarzschild-de-Sitter
   -a, --spin <a/M>          Dimensionless black-hole spin 0-0.998 (default: 0)
   --fov <deg>               Camera field of view (default: 60)
   --lens <name>             Lens: Pinhole, ThinLens, or Fisheye (fisheye CPU-only;
@@ -310,6 +312,10 @@ std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std:
                 config.observer.inclination = ParseDouble(args[++i]);
             } else if ((arg == "-a" || arg == "--spin") && i + 1 < args.size()) {
                 config.metric.spin = ParseDouble(args[++i]);
+            } else if (arg == "--charge" && i + 1 < args.size()) {
+                config.metric.charge = ParseDouble(args[++i]);
+            } else if (arg == "--lambda" && i + 1 < args.size()) {
+                config.metric.cosmological_constant = ParseDouble(args[++i]);
             } else if (arg == "--fov" && i + 1 < args.size()) {
                 config.observer.fov = ParseDouble(args[++i]);
             } else if (arg == "--lens" && i + 1 < args.size()) {

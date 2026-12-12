@@ -57,6 +57,13 @@ namespace {
 constexpr int kBloomRadius = 12;
 constexpr float kShadowLift = 0.02f;
 
+bool SupportsOrbitMap(core::MetricId id) {
+    using core::MetricId;
+    return id == MetricId::Schwarzschild || id == MetricId::Kerr ||
+           id == MetricId::ReissnerNordstrom || id == MetricId::KerrNewman ||
+           id == MetricId::DeSitter || id == MetricId::SchwarzschildDeSitter;
+}
+
 int DisplayWorkers(const SessionConfig& config) {
     if (!config.enable_parallel_rendering) return 1;
     if (config.thread_count > 0) return config.thread_count;
@@ -257,10 +264,10 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
         }
     }
     if (config.orbit_cache) {
-        if ((config.metric_id != MetricId::Kerr && config.metric_id != MetricId::Schwarzschild) ||
-            config.point_starfield || config.ray_bundles || config.enable_volumetric_disk ||
-            config.enable_turbulence || config.color_mode != core::color_modes::Mode::TrueColor)
-            return "orbit cache requires a Kerr or Schwarzschild TrueColor texture scene "
+        if (!SupportsOrbitMap(config.metric_id) || config.point_starfield || config.ray_bundles ||
+            config.enable_volumetric_disk || config.enable_turbulence ||
+            config.color_mode != core::color_modes::Mode::TrueColor)
+            return "orbit cache requires a non-flat Kerr-Schild TrueColor texture scene "
                    "without bundles, volumetric emission or turbulence";
         const auto bytes =
             OrbitCache::RequiredBytes(config.width, config.height, config.samples_per_pixel);
@@ -644,6 +651,12 @@ std::string OrbitCache::MapHeader(const Key& key) {
         out << "Sirius-CPU-orbit-v1 ";
     }
     if (key.spherical) out << "spherical-v1 ";
+    // Retain the existing uncharged Kerr and Schwarzschild header bytes.
+    if (key.metric == core::MetricId::ReissnerNordstrom || key.metric == core::MetricId::KerrNewman)
+        out << "charge " << std::hexfloat << key.charge << ' ';
+    if (key.metric == core::MetricId::DeSitter ||
+        key.metric == core::MetricId::SchwarzschildDeSitter)
+        out << "lambda " << std::hexfloat << key.lambda << ' ';
     out << std::hexfloat << key.width << ' ' << key.height << ' ' << key.spp << ' '
         << static_cast<int>(key.metric) << ' ' << key.mass << ' ' << key.spin << ' ' << key.disk
         << ' ' << key.beaming << ' ' << key.evolving << ' ' << static_cast<int>(key.model) << ' '
@@ -800,9 +813,7 @@ std::optional<std::string> OrbitCache::Save(const std::string& path) {
 
 bool OrbitCache::Spherical(const SessionConfig& config) {
     // A disk fixes an equatorial plane even for a nonrotating metric.
-    return !config.enable_disk &&
-           (config.metric_id == core::MetricId::Schwarzschild ||
-            (config.metric_id == core::MetricId::Kerr && config.black_hole_spin == 0));
+    return SupportsOrbitMap(config.metric_id) && !config.enable_disk && config.black_hole_spin == 0;
 }
 
 OrbitCache::Key OrbitCache::MakeKey(const SessionConfig& config, std::optional<Device> device) {
@@ -815,6 +826,8 @@ OrbitCache::Key OrbitCache::MakeKey(const SessionConfig& config, std::optional<D
                config.metric_id,
                config.black_hole_mass,
                config.black_hole_spin,
+               config.black_hole_charge,
+               config.cosmological_constant,
                config.enable_disk,
                config.doppler_beaming,
                !config.disk_spots.empty(),

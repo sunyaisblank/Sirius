@@ -242,7 +242,7 @@ For flat-space texture previews without ray bundles, both backends compute
 one observer frame per camera pose. The lens still projects every sample,
 and the constant ray direction gives the exact escape direction.
 
-#### Reusing Kerr and Schwarzschild orbits
+#### Reusing Kerr-Schild orbits
 
 The [two-second Kerr orbit](scripts/scenes/kerr-orbit.json) rotates the
 observer through 60 degrees at fixed radius and inclination. Use the optional
@@ -284,13 +284,13 @@ optics, velocity, sampling, disk or metric settings requires a fresh map.
 Display exposure can vary freely. By default each process builds its own
 map.
 
-Inclination can also vary on a disk-free Schwarzschild or zero-spin Kerr
-shot. The [four-second arc](scripts/scenes/schwarzschild-arc.json) sweeps
+Inclination can also vary on disk-free, zero-spin shots in the supported
+Kerr-Schild metrics. The [four-second arc](scripts/scenes/schwarzschild-arc.json) sweeps
 from 35° to 145° inclination while turning 105° in azimuth. One map traced
 from the equator covers all 96 frames and their shutter samples. A disk
 or nonzero spin fixes an axis and makes each new inclination a fresh
 trace. The JSON plan reports `spherical` or `axial` in `orbit_cache.symmetry`.
-Rebuild any previous disk-free zero-spin maps to use this projection.
+Rebuild older disk-free zero-spin maps that predate this projection.
 
 ```bash
 mkdir -p renders/schwarzschild-arc
@@ -299,6 +299,21 @@ sirius render --cpu -m Schwarzschild --no-disk -w 128 -h 128 -s 1 --tile-size 16
   -o 'renders/schwarzschild-arc/arc-{frame}.png'
 python3 scripts/assemble-sequence.py 'renders/schwarzschild-arc/arc-{frame}.png' \
   --frames 0 96 --fps 24 -o renders/schwarzschild-arc/preview.png
+```
+
+On CPU, the same arc works with Reissner-Nordstrom, zero-spin Kerr-Newman,
+de-Sitter and Schwarzschild-de-Sitter. Rotating Kerr-Newman reuses azimuth
+changes at fixed inclination. These four metrics require `--no-disk`.
+Use `--charge` for the ratio Q/M or `--lambda` for the positive cosmological
+constant in inverse squared coordinate lengths. Changing either value
+invalidates a saved map. The cosmological scenes sample the sky at the
+tracer's finite boundary, which can lie at the cosmological horizon.
+
+```bash
+mkdir -p renders/de-sitter
+sirius render --cpu -m de-Sitter --lambda .0015 --no-disk -w 128 -h 128 -s 1 \
+  --tile-size 16 --sequence scripts/scenes/schwarzschild-arc.json --orbit-cache-mib 1 \
+  --orbit-map-out renders/de-sitter/sky.map -o 'renders/de-sitter/arc-{frame}.png'
 ```
 
 `--orbit-cache-mib` limits the host memory for one map. At 40 bytes per

@@ -610,7 +610,24 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     EXPECT_EQ(sphere.at("orbit_cache").at("hits_if_enabled"), 9);
     EXPECT_EQ(sphere.at("batched_shutter_frames"), 3);
     EXPECT_EQ(sphere.at("shutter_accumulator_bytes"), 0);
-    for (const auto& axial : {plan({"-a", "0"}), plan({"-a", ".9", "--no-disk"})}) {
+    for (const auto& sky :
+         {plan({"-m", "Reissner-Nordstrom", "--charge", ".8", "--no-disk"}),
+          plan({"-m", "Kerr-Newman", "--charge", ".6", "--no-disk"}),
+          plan({"-m", "de-Sitter", "--lambda", ".0001", "--no-disk"}),
+          plan({"-m", "Schwarzschild-de-Sitter", "--lambda", ".0001", "--no-disk"})}) {
+        ASSERT_TRUE(sky.at("success").get<bool>()) << sky.dump();
+        EXPECT_EQ(sky.at("orbit_cache").at("symmetry"), "spherical");
+        EXPECT_EQ(sky.at("orbit_cache").at("builds_if_enabled"), 1);
+    }
+    EXPECT_FALSE(plan({"--charge", ".1", "--no-disk"}).at("success").get<bool>());
+    EXPECT_FALSE(
+        plan({"-m", "de-Sitter", "--lambda", "-.1", "--no-disk"}).at("success").get<bool>());
+    EXPECT_FALSE(plan({"-m", "Kerr-Newman", "--charge", ".9", "-a", ".9", "--no-disk"})
+                     .at("success")
+                     .get<bool>());
+    for (const auto& axial :
+         {plan({"-a", "0"}), plan({"-a", ".9", "--no-disk"}),
+          plan({"-m", "Kerr-Newman", "--charge", ".6", "-a", ".4", "--no-disk"})}) {
         EXPECT_EQ(axial.at("orbit_cache").at("symmetry"), "axial");
         EXPECT_EQ(axial.at("orbit_cache").at("builds_if_enabled"), 10);
     }

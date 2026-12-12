@@ -234,7 +234,7 @@ through the coupled path, where exact Minkowski formulas avoid evaluating
 curved-metric expressions without changing the tableau, dense polynomial or
 admission budgets.
 
-For stationary Kerr and Schwarzschild texture sequences the optional orbit
+For stationary non-flat Kerr-Schild texture sequences the optional orbit
 cache uses the axial isometry. The local camera basis, velocity and pupil
 rotate with the observer. Null geodesics and their disk events therefore
 rotate by the same angle. A stationary axisymmetric disk has invariant
@@ -257,8 +257,11 @@ and tangent and rebuilding the observer frame.
 
 With zero spin and no disk, arbitrary rotations preserve the scene
 geometry. Trace from inclination π/2 and azimuth zero. At escape the
-Schwarzschild spatial metric is I + h n nᵀ with h = 2M/r and radial unit
-vector n. For its upper Cholesky factor R the local sky components of a
+spatial metric is I + h n nᵀ with h = 2M/r − Q²/r² + Λr²/3 and radial unit
+vector n. Charged and cosmological CPU scenes use the constructed metric's
+scalar factor at the terminal event, including its physical charge Q.
+The map key and header retain the requested Q/M or Λ as appropriate.
+For the upper Cholesky factor R the local sky components of a
 spatial chart vector v are Rv. Solve for v once. Rotate n and v about Y
 by the inclination offset and then about Z by the azimuth, rebuild R
 from the rotated n and project the rotated v. Texture lookup normalizes

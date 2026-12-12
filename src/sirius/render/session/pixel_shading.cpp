@@ -147,8 +147,10 @@ bool RenderSession::StoreOrbitSky(OrbitCache::Sample& sample, const TraceResult&
     if (result.terminal_chart != TraceResult::TerminalChart::MetricNative) return false;
     const auto& d = result.final_direction;
     if (orbit_key_->spherical) {
-        const auto frame = core::relativity::SphericalSkyFrame::FromEscape(result.final_position, d,
-                                                                           config_.black_hole_mass);
+        const auto* family = dynamic_cast<const core::KerrSchildFamily*>(metric_.get());
+        if (!family) return false;
+        const auto frame =
+            core::relativity::SphericalSkyFrame::FromEscape(result.final_position, d, *family);
         if (!frame) return false;
         sample.scale = frame->h;
         std::construct_at(&sample.sphere, frame->axes);

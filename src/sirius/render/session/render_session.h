@@ -177,7 +177,7 @@ class OrbitCache {
         std::array<double, 3> direction;
         double shear;
     };
-    // Positive scale is the axial Gram factor or spherical 2M/r. Reserve the
+    // Positive scale is the axial Gram factor or spherical Kerr-Schild H. Reserve the
     // other two cases for a disk event and fixed radiance, keeping 40 B.
     struct Sample {
         static constexpr double kDisk = -1;
@@ -193,7 +193,7 @@ class OrbitCache {
         SessionCamera camera;
         int width, height, spp;
         core::MetricId metric;
-        double mass, spin;
+        double mass, spin, charge, lambda;
         bool disk, beaming, evolving, spherical;
         DiskTemperatureModel model;
         float temperature;

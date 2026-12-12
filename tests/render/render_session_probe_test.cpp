@@ -1811,44 +1811,48 @@ TEST(RenderSessionProbe, OrbitCacheSphericalFrameMatchesRotatedEulerianRays) {
     using sirius::backend::GeodesicTracer;
     std::array<Vec4, 3> seeds{};
     for (int i = 0; i < 3; ++i) seeds[i](i + 1) = 1;
-    KerrSchildFamily metric(KerrSchildParams::Schwarzschild(2));
-    for (const auto& xyz : {std::array{5., 0., 0.}, std::array{0., 0., -6.},
-                            std::array{3., 5., -4.}, std::array{1e-10, -2e-8, 80.}}) {
-        Vec4 x;
-        for (int i = 0; i < 3; ++i) x(i + 1) = xyz[i];
-        Metric4d g, inverse;
-        Tensor<Dual<double>, 4, 4, 4> dg;
-        metric.Evaluate(x, g, dg);
-        ASSERT_TRUE(metric.InverseMetric(x, inverse));
-        const auto observer = relativity::EulerianObserverFrame(g, inverse, seeds);
-        ASSERT_TRUE(observer);
-        for (const auto& d : {std::array{1., 0., 0.}, std::array{0., 0., -1.},
-                              std::array{.2, -.5, .7}, std::array{-.9, .3, -.2}}) {
-            const auto k = relativity::PastDirectedCameraRay(*observer, d);
-            ASSERT_TRUE(k);
-            const auto local = GeodesicTracer::ProjectTerminalSky(metric, x, *k);
-            ASSERT_TRUE(local);
-            const auto frame = SphericalSkyFrame::FromEscape(x, *local, 2);
-            ASSERT_TRUE(frame);
-            for (double tilt : {-1.56, -.4, 0., 1.2, 1.56})
-                for (double phi : {-3.1, -.4, 0., .7, 2.4}) {
-                    double c = std::cos(tilt), s = std::sin(tilt), u = std::cos(phi),
-                           v = std::sin(phi);
-                    auto rotate = [&](Vec4 t) {
-                        const auto x1 = c * t(1) + s * t(3), y = t(2), z = c * t(3) - s * t(1);
-                        t(1) = u * x1 - v * y;
-                        t(2) = v * x1 + u * y;
-                        t(3) = z;
-                        return t;
-                    };
-                    const auto expected =
-                        GeodesicTracer::ProjectTerminalSky(metric, rotate(x), rotate(*k));
-                    const auto actual = frame->Rotate(c, s, u, v);
-                    ASSERT_TRUE(expected && actual);
-                    const auto scale = std::hypot((*actual)(1), (*actual)(2), (*actual)(3));
-                    for (int j = 1; j < 4; ++j)
-                        EXPECT_NEAR((*expected)(j), (*actual)(j) / scale, 2e-14);
-                }
+    for (const auto params :
+         {KerrSchildParams::Schwarzschild(2), KerrSchildParams::ReissnerNordstrom(2, 1.7),
+          KerrSchildParams::DeSitter(.0004), KerrSchildParams{2, 0, 0, .0004}}) {
+        KerrSchildFamily metric(params);
+        for (const auto& xyz : {std::array{5., 0., 0.}, std::array{0., 0., -6.},
+                                std::array{3., 5., -4.}, std::array{1e-10, -2e-8, 80.}}) {
+            Vec4 x;
+            for (int i = 0; i < 3; ++i) x(i + 1) = xyz[i];
+            Metric4d g, inverse;
+            Tensor<Dual<double>, 4, 4, 4> dg;
+            metric.Evaluate(x, g, dg);
+            ASSERT_TRUE(metric.InverseMetric(x, inverse));
+            const auto observer = relativity::EulerianObserverFrame(g, inverse, seeds);
+            ASSERT_TRUE(observer);
+            for (const auto& d : {std::array{1., 0., 0.}, std::array{0., 0., -1.},
+                                  std::array{.2, -.5, .7}, std::array{-.9, .3, -.2}}) {
+                const auto k = relativity::PastDirectedCameraRay(*observer, d);
+                ASSERT_TRUE(k);
+                const auto local = GeodesicTracer::ProjectTerminalSky(metric, x, *k);
+                ASSERT_TRUE(local);
+                const auto frame = SphericalSkyFrame::FromEscape(x, *local, metric);
+                ASSERT_TRUE(frame);
+                for (double tilt : {-1.56, -.4, 0., 1.2, 1.56})
+                    for (double phi : {-3.1, -.4, 0., .7, 2.4}) {
+                        double c = std::cos(tilt), s = std::sin(tilt), u = std::cos(phi),
+                               v = std::sin(phi);
+                        auto rotate = [&](Vec4 t) {
+                            const auto x1 = c * t(1) + s * t(3), y = t(2), z = c * t(3) - s * t(1);
+                            t(1) = u * x1 - v * y;
+                            t(2) = v * x1 + u * y;
+                            t(3) = z;
+                            return t;
+                        };
+                        const auto expected =
+                            GeodesicTracer::ProjectTerminalSky(metric, rotate(x), rotate(*k));
+                        const auto actual = frame->Rotate(c, s, u, v);
+                        ASSERT_TRUE(expected && actual);
+                        const auto scale = std::hypot((*actual)(1), (*actual)(2), (*actual)(3));
+                        for (int j = 1; j < 4; ++j)
+                            EXPECT_NEAR((*expected)(j), (*actual)(j) / scale, 2e-14);
+                    }
+            }
         }
     }
 }
@@ -1916,6 +1920,88 @@ TEST(RenderSessionProbe, OrbitCacheSphericalShutterMatchesIndependentThinLensAnd
     second.enable_disk = false;
     second.observer_distance += 1;
     EXPECT_TRUE(loaded->Load(second, path));
+}
+
+TEST(RenderSessionProbe, OrbitCacheChargedAndCosmologicalMapsFollowThePhysicalScene) {
+    using namespace sirius::render;
+    using sirius::core::MetricId;
+    const ScopedTemporaryDirectory directory("sirius-charged-sky");
+    auto texture = std::make_shared<StarfieldTexture>();
+    const auto bytes = OrbitCache::RequiredBytes(4, 2, 1);
+    const auto render = [&](SessionConfig scene) {
+        RenderSession session(texture);
+        EXPECT_TRUE(session.Configure(scene));
+        EXPECT_EQ(session.Execute(), SessionState::Complete) << session.GetErrorMessage();
+        return session.GetDisplayBuffer().SnapshotFloatData();
+    };
+    for (auto id : {MetricId::ReissnerNordstrom, MetricId::KerrNewman, MetricId::DeSitter,
+                    MetricId::SchwarzschildDeSitter}) {
+        SCOPED_TRACE(static_cast<int>(id));
+        const bool charged = id == MetricId::ReissnerNordstrom || id == MetricId::KerrNewman;
+        SessionConfig scene;
+        scene.metric_id = id;
+        scene.width = 4;
+        scene.height = 2;
+        scene.tile_size = 2;
+        scene.samples_per_pixel = 1;
+        scene.enable_disk = false;
+        scene.write_output = false;
+        scene.black_hole_mass = id == MetricId::DeSitter ? 0 : 2;
+        scene.black_hole_spin = id == MetricId::KerrNewman ? .5 : 0;
+        scene.black_hole_charge = charged ? .6 : 0;
+        scene.cosmological_constant = charged ? 0 : .0005;
+        scene.observer_distance = 30;
+        scene.observer_inclination = .91;
+        scene.camera_beta_right = -.05;
+        const bool spherical = id != MetricId::KerrNewman;
+        EXPECT_EQ(OrbitCache::Spherical(scene), spherical);
+        auto cache = std::make_shared<OrbitCache>(bytes);
+        scene.orbit_cache = cache;
+        const auto first = render(scene);
+        ASSERT_EQ(first.size(), 32u);
+        const auto file =
+            (directory.path() / (std::to_string(static_cast<int>(id)) + ".map")).string();
+        ASSERT_FALSE(cache->Save(file));
+
+        scene.observer_azimuth = 1.3;
+        if (spherical) scene.observer_inclination = 2.21;
+        const auto replay = render(scene);
+        EXPECT_NE(first, replay);
+        EXPECT_EQ(cache->Hits(), 1u);
+        scene.orbit_cache.reset();
+        const auto fresh = render(scene);
+        ASSERT_EQ(fresh.size(), first.size());
+        ASSERT_EQ(replay.size(), fresh.size());
+        for (std::size_t i = 0; i < fresh.size(); ++i) EXPECT_NEAR(replay[i], fresh[i], 1e-5) << i;
+
+        scene.orbit_cache = std::make_shared<OrbitCache>(bytes);
+        ASSERT_FALSE(scene.orbit_cache->Load(scene, file));
+        EXPECT_EQ(render(scene), replay);
+        EXPECT_EQ(scene.orbit_cache->Builds(), 0u);
+        if (!spherical) {
+            auto tilted = scene;
+            tilted.observer_inclination += .1;
+            EXPECT_TRUE(scene.orbit_cache->Load(tilted, file));
+            tilted.black_hole_spin = 0;
+            EXPECT_TRUE(OrbitCache::Spherical(tilted));
+        }
+        if (charged)
+            scene.black_hole_charge = .4;
+        else
+            scene.cosmological_constant = .0004;
+        ASSERT_FALSE(SessionConfigIssue(scene));
+        EXPECT_TRUE(scene.orbit_cache->Load(scene, file));
+        // An explicit import stays bound to the requested file, whereas a
+        // sequence-local cache can rebuild for the changed physical scene.
+        RenderSession stale(texture);
+        ASSERT_TRUE(stale.Configure(scene));
+        EXPECT_EQ(stale.Execute(), SessionState::Failed);
+        EXPECT_NE(stale.GetErrorMessage().find("orbit map no longer matches"), std::string::npos);
+        EXPECT_EQ(scene.orbit_cache->Builds(), 0u);
+        scene.orbit_cache = cache;
+        EXPECT_EQ(render(scene).size(), first.size());
+        EXPECT_EQ(cache->Builds(), 2u);
+    }
 }
 
 TEST(RenderSessionProbe, OrbitCacheMatchesIndependentRotatedKerrCameraAndShutter) {
