@@ -234,8 +234,8 @@ class OrbitCache {
     static base::Expected<Device> ResolveVulkanDevice();
 #endif
     bool CanReplay(const SessionConfig& config, const Device& device);
-    static std::uint64_t RequiredBytes(int width, int height, int spp) {
-        return static_cast<std::uint64_t>(width) * height * spp * sizeof(Sample);
+    static std::uint64_t RequiredBytes(int width, int height, int spp, bool volume = false) {
+        return static_cast<std::uint64_t>(width) * height * spp * sizeof(Sample) * (volume ? 2 : 1);
     }
     std::size_t Budget() const { return budget_; }
     std::uint64_t Hits() const { return hits_.load(); }
@@ -265,6 +265,11 @@ class OrbitCache {
             DiskEvent disk;
         };
     };
+    struct Volume {
+        float height, power, tau;
+        int samples;
+        bool operator==(const Volume&) const = default;
+    };
     struct Key {
         SessionCamera camera;
         int width, height, spp;
@@ -274,13 +279,16 @@ class OrbitCache {
         bool disk, beaming, evolving, spherical;
         DiskTemperatureModel model;
         float temperature;
+        std::optional<Volume> volume;
+        std::size_t PlaneSize() const { return static_cast<std::size_t>(width) * height * spp; }
+        std::size_t RecordCount() const { return PlaneSize() * (volume ? 2 : 1); }
         std::optional<Device> device;
         bool operator==(const Key&) const = default;
     };
     using Record = std::array<std::uint8_t, 40>;
     using RecordBatch = std::array<Record, 1024>;
     static_assert(sizeof(RecordBatch) == 40 * 1024);
-    static bool TransferRecord(Sample&, Record&, bool reading, const Key& key);
+    static bool TransferRecord(Sample&, Record&, bool reading, const Key& key, std::size_t index);
     static Key MakeKey(const SessionConfig& config, std::optional<Device> device = {});
     static std::string MapHeader(const Key& key);
     const std::size_t budget_;

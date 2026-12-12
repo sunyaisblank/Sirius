@@ -312,8 +312,8 @@ EXR sequence metadata records active angles in degrees at the frame
 centre and shutter poses. Omitted angles default to zero. The `sky_gain` and
 `opposite_sky_gain` fields default to one when absent.
 
-For uncharged Kerr CPU TrueColor texture shots without beams, polarisation
-or volume, `KerrFiniteImage` follows the central null ray in Mino time χ.
+For uncharged Kerr CPU TrueColor texture shots without beams or
+polarisation, `KerrFiniteImage` follows the central null ray in Mino time χ.
 Both the shared central frame and every displaced pupil launch use the
 dimensional spin a = M times the configured spin ratio when converting
 the camera origin into Cartesian Kerr-Schild coordinates.
@@ -337,6 +337,15 @@ requires a positive radial polynomial through the outer horizon, checked
 at the endpoints and all interior extrema. With a disk this decision also
 requires the ray to be inside the inner edge. Restore the rotation and
 affine frequency before sampling the shared Eulerian sky or disk transfer.
+
+For a volumetric disk, the CPU integrates through the midplane. Bounds
+on the dense inverse-radius and polar polynomials exclude empty intervals.
+Ambiguous boundaries are subdivided before midpoint quadrature. The
+affine Jacobian converts each Mino interval to path length and the local
+emitter frequency converts that length to the fluid frame. The shared grey
+transfer law accumulates optical depth and emission in observer order.
+Capture can end the march only inside the disk cavity. A failed march
+discards partial transfer before Cartesian retry.
 
 The image path returns no beam, affine length or horizon state. An
 unsupported launch, unresolved step, coplanar disk ray, ambiguous edge or
@@ -493,6 +502,12 @@ Cancellation or failure removes a pending build before releasing the lease.
 Saving requires a successful selection, so it cannot accidentally export
 an older survivor of a failed build. Import replaces the cache with one
 locked map. Verification alone leaves the resident set unchanged.
+
+A stationary CPU volume adds a second 40-byte record plane for optical
+depth and foreground radiance. This lets the sky rotate or change gain
+behind the absorbing material. Height, flare power, midplane optical depth
+and integration sample count enter the map identity. Turbulence breaks
+axial symmetry and disables map reuse.
 
 The optional native `--map-runs` JSON plan describes consecutive frames
 with one common map as [length, SHA-256 of the native header, file bytes].

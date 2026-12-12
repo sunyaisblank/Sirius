@@ -1602,6 +1602,8 @@ set_tests_properties(
     GeodesicTracerVolumetric.OpticallyThinTransferIsNotDiscardedAtCompositionBoundary
     GeodesicTracerVolumetric.ProceduralTurbulenceAltersLiveTransferDeterministically
     GeodesicTracerVolumetric.RedshiftAndDopplerReachTheLiveVolumeSource
+    GeodesicTracerVolumetric.SeparatedMovingKerrMatchesRefinedCartesianTransfer
+    GeodesicTracerVolumetric.SeparatedVolumeIntegratesRadialColumnAcrossEmptyEndpoints
     GeodesicTracerVolumetric.TransferAccumulatesAcrossEveryTraversedSegment
     KernelTrace.ActualTraceClipsJacobiAndRetainsInvalidSamplesAcrossRungs
     KernelTrace.ActualTraceFiniteSphereExcludesLaterDiskAndVolumeAcrossRungs
@@ -1677,6 +1679,7 @@ set_tests_properties(
     RenderSessionProbe.OrbitCacheSkyRotationsAreSheetLocalAndIntegrateBeforeDisplay
     RenderSessionProbe.OrbitCacheSphericalFrameMatchesRotatedEulerianRays
     RenderSessionProbe.OrbitCacheSphericalShutterMatchesIndependentThinLensAndFile
+    RenderSessionProbe.OrbitCacheVolumePreservesForegroundAndRejectsChangedAtmosphere
     RenderSessionProbe.PhysicalPointBlocksPreservePartialEdgesAndNonSquareSamples
     RenderSessionProbe.PhysicalPointDetectorCompletesAMovingThinLensKerrFrame
     RenderSessionProbe.PhysicalPointRollPreservesQuarterTurnAndShutterRadiance

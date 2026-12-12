@@ -404,6 +404,12 @@ class GeodesicTracer {
     // result.outcome describes the termination condition.
     TraceResult Trace(const sirius::core::CameraRay& camera_ray);
 
+    // CPU image-only Kerr volume transfer. Publishes radiance, opacity,
+    // and terminal sky data, not a full trajectory or horizon event.
+    // Decline requests an ordinary trace of the original camera ray.
+    std::optional<TraceResult> TraceKerrVolumeImage(const sirius::core::Vec4& position,
+                                                    const sirius::core::Vec4& tangent);
+
     // Shade a first opaque uncharged Kerr event supplied in ingoing
     // coordinates, with past tangent normalised to unit camera frequency.
     std::optional<TraceResult::DiskCrossing> SampleKerrDisk(const sirius::core::Vec4& position,

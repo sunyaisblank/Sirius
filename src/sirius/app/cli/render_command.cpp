@@ -749,8 +749,8 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         const auto errors = ConfigLoader::Validate(shot);
         if (!errors.empty()) return fail("frame " + std::to_string(index) + ": " + errors.front());
         const int spp = shot.render.samples_per_pixel;
-        const auto bytes =
-            render::OrbitCache::RequiredBytes(shot.render.width, shot.render.height, spp);
+        const auto bytes = render::OrbitCache::RequiredBytes(shot.render.width, shot.render.height,
+                                                             spp, shot.volumetric.enabled);
         if (orbit_budget_ || plan_sequence_) {
             if (orbit_budget_ && bytes > orbit_budget_)
                 return fail("frame " + std::to_string(index) + ": orbit cache requires " +

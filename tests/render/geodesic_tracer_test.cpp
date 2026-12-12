@@ -476,6 +476,112 @@ TEST_F(GeodesicTracerTest, PolarisationGaugeRemainsRegularAtPastHorizonCapture) 
         EXPECT_EQ(transported.final_position(component), plain.final_position(component));
 }
 
+TEST(GeodesicTracerVolumetric, SeparatedVolumeIntegratesRadialColumnAcrossEmptyEndpoints) {
+    // A radial Schwarzschild photon has |dr/dlambda|=1 and zero axial
+    // momentum. The circular emitter measures frequency (1-3M/r)^(-1/2).
+    for (const double mass : {1., 3.}) {
+        KerrSchildFamily metric(KerrSchildParams::Schwarzschild(mass));
+        TracerConfig config;
+        config.enable_disk = config.enable_volumetric = true;
+        config.disk_inner = 6 * mass;
+        config.disk_outer = 20 * mass;
+        config.volumetric_scale_height_ratio = .125f;
+        config.volumetric_flare_power = 0;
+        config.volumetric_tau_midplane = .25f;
+        config.volumetric_samples = 128;
+        config.integrator.max_step = static_cast<float>(2 * mass);
+        config.escape_radius = static_cast<float>(80 * mass);
+        Vec4 x{}, k{};
+        x(1) = 30 * mass;
+        k(0) = -32. / 28;
+        k(1) = -1;
+        GeodesicTracer tracer(&metric, config);
+        const auto hit = tracer.TraceKerrVolumeImage(x, k);
+        ASSERT_TRUE(hit);
+        ASSERT_EQ(hit->outcome, TraceResult::Outcome::Horizon);
+        EXPECT_TRUE(hit->volumetric_hit);
+        double reference = 0;
+        constexpr int steps = 100000;
+        for (int i = 0; i < steps; ++i) {
+            const double r = 6 + (i + .5) * 14 / steps;
+            reference += .25 * std::pow(r / 6, -1.5) /
+                         (.125 * r * 2.4998608894830947 * std::sqrt(1 - 3 / r)) * 14 / steps;
+        }
+        EXPECT_NEAR(hit->optical_depth, reference, 2e-4);
+        EXPECT_NEAR(hit->volumetric_affine_length / mass, 14, 2e-3);
+        config.volumetric_tau_max = .05f;
+        tracer.SetConfig(config);
+        const auto capped = tracer.TraceKerrVolumeImage(x, k);
+        ASSERT_TRUE(capped);
+        EXPECT_EQ(capped->optical_depth, .05f);
+        EXPECT_LT(capped->volumetric_affine_length, hit->volumetric_affine_length);
+    }
+}
+
+TEST(GeodesicTracerVolumetric, SeparatedMovingKerrMatchesRefinedCartesianTransfer) {
+    KerrSchildFamily metric(KerrSchildParams::Kerr(1, .8));
+    TracerConfig config;
+    config.enable_disk = config.enable_volumetric = true;
+    config.escape_radius = 60;
+    config.disk_inner = 4;
+    config.volumetric_samples = 64;
+    config.volumetric_tau_midplane = 2;
+    config.integrator.max_step = 1;
+    config.max_steps = 20000;
+    CameraConfig observer;
+    observer.r = 30;
+    observer.width = observer.height = 32;
+    observer.theta = 1.3;
+    observer.phi = .7;
+    observer.beta_y = .05;
+    observer.beta_z = -.04;
+    observer.fov = 58;
+    ThinLensCamera camera(observer);
+    double max_depth = 0, max_rgb = 0;
+    int emitting = 0, escaped = 0, captured = 0;
+    for (const bool turbulent : {false, true}) {
+        config.enable_turbulence = turbulent;
+        config.doppler_beaming = !turbulent;
+        auto refined = config;
+        refined.integrator.max_step = .25f;
+        refined.integrator.abs_tolerance = refined.integrator.rel_tolerance = 1e-10f;
+        GeodesicTracer tracer(&metric, config), cartesian(&metric, refined);
+        for (int y : {10, 16, 22})
+            for (int x : {5, 15, 23}) {
+                SCOPED_TRACE(std::format("turbulent={} x={} y={}", turbulent, x, y));
+                auto film =
+                    camera.ProjectFilmForObserver(x + .25, y + .75, .74f, .29f, FilmRoll(12));
+                ASSERT_TRUE(film);
+                auto launch = LaunchCameraRay(metric, .8, film->ray);
+                ASSERT_TRUE(launch);
+                const auto image = tracer.TraceKerrVolumeImage(launch->position, launch->tangent);
+                ASSERT_TRUE(image);
+                auto reference = cartesian.Trace(film->ray);
+                ASSERT_FALSE(reference.numerical_failure);
+                EXPECT_EQ(image->outcome, reference.outcome);
+                EXPECT_EQ(image->volumetric_hit, reference.volumetric_hit);
+                if (image->volumetric_hit) ++emitting;
+                if (image->outcome == TraceResult::Outcome::Escaped) ++escaped;
+                if (image->outcome == TraceResult::Outcome::Horizon) ++captured;
+                max_depth = std::max(
+                    max_depth, std::abs(double(image->optical_depth) - reference.optical_depth));
+                for (int i = 0; i < 3; ++i) {
+                    double delta = std::abs(double(image->volumetric_emission[i]) -
+                                            reference.volumetric_emission[i]);
+                    max_rgb = std::max(max_rgb, delta);
+                    EXPECT_NEAR(image->volumetric_emission[i], reference.volumetric_emission[i],
+                                .003);
+                }
+                EXPECT_NEAR(image->optical_depth, reference.optical_depth, .005);
+            }
+    }
+    EXPECT_GT(emitting, 0);
+    EXPECT_GT(captured, 0);
+    EXPECT_GT(escaped, 0);
+    RecordProperty("max_depth_error", std::format("{:.10g}", max_depth));
+    RecordProperty("max_emission_error", std::format("{:.10g}", max_rgb));
+}
+
 TEST(GeodesicTracerVolumetric, TransferAccumulatesAcrossEveryTraversedSegment) {
     KerrSchildParams params;
     params.M = 1.0;

@@ -2627,6 +2627,72 @@ TEST(RenderSessionProbe, OrbitCacheRevisitsViewsAndEvictsByBytesInAccessOrder) {
     EXPECT_EQ(cache->Builds(), 5u);
 }
 
+TEST(RenderSessionProbe, OrbitCacheVolumePreservesForegroundAndRejectsChangedAtmosphere) {
+    using namespace sirius::render;
+    const ScopedTemporaryDirectory directory("sirius-volume-map");
+    auto texture = std::make_shared<StarfieldTexture>();
+    auto config = DiskCompositionConfig(.8);
+    config.enable_volumetric_disk = true;
+    config.volumetric_samples = 16;
+    config.volumetric_tau_midplane = 1.25f;
+    config.width = 8;
+    config.height = 6;
+    config.camera_fov = 57;
+    config.observer_distance = 35;
+    config.tile_size = 8;
+    config.samples_per_pixel = 2;
+    const auto render = [&](const SessionConfig& scene) {
+        RenderSession session(texture);
+        EXPECT_TRUE(session.Configure(scene));
+        std::vector<float> data;
+        session.SetCompletedTileCallback([&](int, int, int, int, std::span<const float> rgba) {
+            data.assign(rgba.begin(), rgba.end());
+        });
+        EXPECT_EQ(session.Execute(), SessionState::Complete) << session.GetErrorMessage();
+        return data;
+    };
+    const auto budget = OrbitCache::RequiredBytes(8, 6, 2, true);
+    ASSERT_EQ(budget, 8u * 6 * 2 * 80);
+    config.orbit_cache = std::make_shared<OrbitCache>(budget - 1);
+    EXPECT_TRUE(SessionConfigIssue(config));
+    config.orbit_cache = std::make_shared<OrbitCache>(budget);
+    ASSERT_FALSE(SessionConfigIssue(config));
+    auto unsupported = config;
+    unsupported.enable_turbulence = true;
+    EXPECT_TRUE(SessionConfigIssue(unsupported));
+    unsupported = config;
+    unsupported.backend = RenderBackend::Vulkan;
+    EXPECT_TRUE(SessionConfigIssue(unsupported));
+    const auto first = render(config);
+    ASSERT_EQ(first.size(), 8u * 6 * 4);
+    const auto file = (directory.path() / "volume.map").string();
+    ASSERT_FALSE(config.orbit_cache->Save(file));
+    EXPECT_EQ(std::filesystem::file_size(file), OrbitCache::FileIdentity(config, {}).second);
+    config.observer_azimuth = 1.43;
+    config.sky.gain = .15;
+    const auto replay = render(config);
+    ASSERT_NE(replay, first);
+    EXPECT_EQ(config.orbit_cache->Builds(), 1u);
+    EXPECT_EQ(config.orbit_cache->Hits(), 1u);
+    auto direct = config;
+    direct.orbit_cache.reset();
+    const auto reference = render(direct);
+    ASSERT_EQ(replay.size(), reference.size());
+    for (std::size_t i = 0; i < replay.size(); ++i) EXPECT_NEAR(replay[i], reference[i], 2e-5) << i;
+    config.orbit_cache = std::make_shared<OrbitCache>(budget);
+    ASSERT_FALSE(config.orbit_cache->Load(config, file, true));
+    ASSERT_FALSE(config.orbit_cache->Load(config, file));
+    EXPECT_EQ(render(config), replay);
+    for (int change = 0; change < 4; ++change) {
+        auto other = config;
+        if (change == 0) other.volumetric_samples++;
+        if (change == 1) other.volumetric_tau_midplane += .1f;
+        if (change == 2) other.volumetric_h_power += .1f;
+        if (change == 3) other.volumetric_h_over_r += .01f;
+        EXPECT_TRUE(config.orbit_cache->Load(other, file, true));
+    }
+}
+
 TEST(RenderSessionProbe, OrbitCacheRejectsUnsupportedScenesAndDiscardsCancelledMap) {
     using sirius::render::OrbitCache;
     SessionConfig config;

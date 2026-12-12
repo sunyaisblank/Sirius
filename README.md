@@ -577,15 +577,34 @@ the transition also works at pixels straddling the throat.
 
 `--orbit-cache-mib` limits the combined host storage for ray records.
 Sirius retains up to 32 maps and evicts the least recently used maps
-before allocating space for a new one. At 40 bytes per
-pixel per spatial sample, 1920 × 1080 at 4 spp needs 317 MiB, in addition
+before allocating space for a new one. Sky and thin-disk maps use 40 bytes per
+pixel per spatial sample. 1920 × 1080 at 4 spp needs 317 MiB, in addition
 to the render buffers and any shutter accumulator. The render declines
 before starting if the budget is insufficient. CLI JSON reports builds and
 hits. EXR records the reference meridian and the requested observer pose.
-Use TrueColor with a sky texture and either a stationary thin disk or no
-disk. Point catalogues, bundles and volumetric emission require the full
-path. The cache is off by default. Independent integrations at other
-angles can differ numerically, particularly near critical rays.
+Use TrueColor with a sky texture. CPU Kerr and Schwarzschild shots can
+also cache stationary volumetric disks at 80 bytes per spatial sample
+(633 MiB at 1920 × 1080 and 4 spp). Point catalogues, bundles, turbulence
+and Vulkan volume transfer require independent rays. The cache is off by default.
+Independent integrations at other angles can differ numerically,
+particularly near critical rays.
+
+#### Four seconds through a stationary atmosphere
+
+This 24 fps orbit combines four spatial samples with a four-sample
+180-degree shutter. The map stores the foreground separately so a changing
+sky gain affects only the transmitted background.
+
+```bash
+mkdir -p renders/atmosphere
+sirius render --cpu -m Kerr -a 0.84 --disk-temperature 4900 \
+  --bloom 0.15 --exposure 0.7 --volumetric --h-over-r 0.12 --tau 3 \
+  --vol-samples 32 -w 640 -h 360 -s 4 --tile-size 16 \
+  --sequence scripts/scenes/kerr-atmosphere.json --orbit-cache-mib 72 \
+  -o 'renders/atmosphere/cloud-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/atmosphere/cloud-{frame}.png' \
+  --frames 0 96 --fps 24 -o renders/atmosphere/preview.png
+```
 
 #### Sharing an orbit map across runs
 

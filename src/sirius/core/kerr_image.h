@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <optional>
+#include <type_traits>
 
 namespace sirius::core::relativity {
 
@@ -47,6 +48,14 @@ struct Constants {
     bool Plunges(double u, double horizon) const {
         if (!(Radial(u) > 1e-8 && Radial(horizon) > 1e-8)) return false;
         // H'(u)/(2u) = c2 + 3 K u + 2 c4 u².
+        // For K = 0 the quartic is quadratic in u². A convex interior
+        // minimum is the only possible obstruction between the endpoints.
+        if (K == 0) {
+            if (c4 <= 0) return true;
+            const double vertex = -c2 / (2 * c4);
+            return vertex <= u * u || vertex >= horizon * horizon ||
+                   Radial(std::sqrt(vertex)) > 1e-8;
+        }
         const double d = 9 * K * K - 8 * c4 * c2;
         if (d < 0) return true;
         const double q = -.5 * (3 * K + std::sqrt(d));
@@ -72,6 +81,17 @@ inline double Derivative(const Series& a, double x) {
     double sum = order * a[order];
     for (int k = order - 1; k >= 1; --k) sum = sum * x + k * a[k];
     return sum;
+}
+
+// Enclose a dense coordinate on a non-negative subinterval by interval
+// Horner evaluation. Pad for roundoff and the accepted Taylor tail.
+inline std::array<double, 2> Bounds(const Series& p, double lo, double hi) {
+    double low = p[order], high = low;
+    for (int i = order - 1; i >= 0; --i) {
+        low = p[i] + low * (low < 0 ? hi : lo);
+        high = p[i] + high * (high < 0 ? lo : hi);
+    }
+    return {low - 1e-12, high + 1e-12};
 }
 
 // Dense Taylor coefficients on the proposed step, including its powers
@@ -186,17 +206,20 @@ inline std::optional<KerrImageEvent> Endpoint(const State& s, const Constants& c
 
 // Only uncharged Kerr, a past null launch with positive camera frequency,
 // and a finite, distant Cartesian sky. An empty result requests full tracing.
-[[nodiscard]] inline std::optional<KerrImageEvent> KerrFiniteImage(const Vec4& position,
-                                                                   const Vec4& tangent, double mass,
-                                                                   double spin, double boundary,
-                                                                   double inner = 0,
-                                                                   double outer = 0) {
+// A volume visitor consumes accepted intervals in observer-to-source
+// order. Its accumulated state must be discarded if the trace declines.
+template <class Visitor = std::nullptr_t>
+[[nodiscard]] inline std::optional<KerrImageEvent> KerrFiniteImage(
+    const Vec4& position, const Vec4& tangent, double mass, double spin, double boundary,
+    double inner = 0, double outer = 0, Visitor visit = nullptr) {
     using namespace kerr_image_detail;
     using Kind = KerrImageEvent::Kind;
     if (!(mass > 0 && std::abs(spin) <= .998 && tangent(0) < 0 && std::isfinite(position(0)) &&
           boundary >= 40 * mass && std::isfinite(boundary)))
         return {};
-    const bool disk = inner > 0;
+    constexpr bool volume = !std::is_same_v<Visitor, std::nullptr_t>;
+    const bool disk = inner > 0 && !volume;
+    if (volume && !(inner > 0)) return {};
     const double a = spin, aa = a * a, far = boundary / mass;
     const double horizon = 1 / (1 + std::sqrt(1 - aa));
     if (!((inner == 0 && outer == 0) ||
@@ -240,7 +263,7 @@ inline std::optional<KerrImageEvent> Endpoint(const State& s, const Constants& c
         return Value(segment.u, f) * std::sqrt(far * far - aa * (1 - z * z)) - 1;
     };
     for (int step = 0; step < 256; ++step) {
-        if (s.w < 0 && (!disk || s.u > mass / inner) && c.P(horizon) < 0 && c.P(s.u) < 0 &&
+        if (s.w < 0 && (inner == 0 || s.u > mass / inner) && c.P(horizon) < 0 && c.P(s.u) < 0 &&
             c.Plunges(s.u, horizon))
             return KerrImageEvent{};
         // z'' = (a²-B-2a²z²)z bounds successive zeros at least pi/rate
@@ -270,8 +293,13 @@ inline std::optional<KerrImageEvent> Endpoint(const State& s, const Constants& c
                 }
             }
         }
-        if (sky(1) <= 0) {
-            const auto hit = segment.At(Segment::Root(sky));
+        const bool escaped = sky(1) <= 0;
+        const double end = escaped ? Segment::Root(sky) : 1.;
+        if constexpr (volume) {
+            if (!visit(segment, end, frequency, L)) return {};
+        }
+        if (escaped) {
+            const auto hit = segment.At(end);
             if (!(hit.w > 0)) return {};
             return Endpoint(hit, c, mass, frequency, position(0), Kind::Sky);
         }

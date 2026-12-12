@@ -214,6 +214,14 @@ bool RenderSession::ResolveOrbitSample(const OrbitCache::Sample& sample, const O
                           sample.scale == OrbitCache::Sample::kOppositeSheet;
     const auto& sky = opposite ? pose.opposite_sky : pose.sky;
     SampleStarfield(sky, *direction, pixel.r, pixel.g, pixel.b);
+    if (orbit_key_->volume) {
+        const auto& layer =
+            orbit_samples_[orbit_key_->PlaneSize() + (&sample - orbit_samples_.data())];
+        const float transmission = std::exp(-static_cast<float>(layer.scale));
+        pixel.r = pixel.r * transmission + layer.rgb[0];
+        pixel.g = pixel.g * transmission + layer.rgb[1];
+        pixel.b = pixel.b * transmission + layer.rgb[2];
+    }
     return true;
 }
 
@@ -638,7 +646,10 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                             fail_sample("invalid camera launch");
                             return;
                         }
-                        if (separated_sky_ && config_.metric_id == core::MetricId::Kerr) {
+                        if (separated_sky_ && config_.enable_volumetric_disk) {
+                            auto volume = tracer->TraceKerrVolumeImage(position, *tangent);
+                            trace_result = volume ? std::move(*volume) : tracer->Trace(camera_ray);
+                        } else if (separated_sky_ && config_.metric_id == core::MetricId::Kerr) {
                             const auto& settings = tracer->GetConfig();
                             const auto event = core::relativity::KerrFiniteImage(
                                 position, *tangent, config_.black_hole_mass,
@@ -809,6 +820,14 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                                 if (slot) {
                                     if (!StoreOrbitSky(*slot, trace_result))
                                         return fail_sample("invalid orbit sky frame");
+                                    if (orbit_key_->volume && trace_result.volumetric_hit) {
+                                        auto& layer =
+                                            orbit_samples_[orbit_key_->PlaneSize() +
+                                                           (slot - orbit_samples_.data())];
+                                        layer.scale = trace_result.optical_depth;
+                                        for (int i = 0; i < 3; ++i)
+                                            layer.rgb[i] = trace_result.volumetric_emission[i];
+                                    }
                                     if (!ResolveOrbitSample(*slot, orbit_poses_.front(), esc))
                                         return fail_sample("invalid orbit sky projection");
                                 } else {
@@ -838,7 +857,8 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                     // Volumetric transfer composes with the terminal surface/background;
                     // it is not a terminal ray outcome. Apply I = I_bg exp(-tau) + I_vol
                     // after shading the actual fate of the central ray.
-                    if (trace_result.volumetric_hit) {
+                    // Cached escapes already composed the foreground during replay.
+                    if (trace_result.volumetric_hit && !(slot && slot->scale > 0)) {
                         PixelResult volume = ShadeDiskHit(trace_result);
                         const float transmission =
                             std::exp(-std::max(trace_result.optical_depth, 0.0f));

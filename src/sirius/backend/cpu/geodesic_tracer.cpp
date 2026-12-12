@@ -5,6 +5,7 @@
 
 #include "sirius/core/constants.h"
 #include "sirius/core/disk/novikov_thorne_disk.h"
+#include "sirius/core/kerr_image.h"
 #include "sirius/core/metrics/morris_thorne_family.h"
 #include "sirius/core/metrics/warp_drive_family.h"
 #include "sirius/core/observer_frame.h"
@@ -2420,6 +2421,128 @@ float GeodesicTracer::ComputeVolumetricTemperature(float r, [[maybe_unused]] flo
     // selected thin-disk radial temperature and makes no ungrounded atmosphere
     // gradient claim.
     return ComputeDiskTemperature(r);
+}
+
+std::optional<TraceResult> GeodesicTracer::TraceKerrVolumeImage(const Vec4& position,
+                                                                const Vec4& tangent) {
+    const auto* family = dynamic_cast<const KerrSchildFamily*>(metric_);
+    if (!family || step_executor_ || !config_.enable_disk || !config_.enable_volumetric ||
+        config_.enable_polarisation || config_.enable_ray_bundles ||
+        config_.finite_causal_boundary || family->GetParams().Q != 0 ||
+        family->GetParams().Lambda != 0)
+        return {};
+    CacheMetricParameters();
+    namespace image = relativity::kerr_image_detail;
+    const double mass = cached_m_, a = cached_a_, spin = mass * a;
+    const double cap = config_.volumetric_tau_max;
+    const double max_step = config_.integrator.max_step;
+    const double min_u = mass / config_.disk_outer, max_u = mass / config_.disk_inner;
+    relativity::GreyTransferState transfer{};
+    double active_length = 0;
+    // The conserved Killing quantities refer to the physical future photon.
+    // d lambda / d chi = M (r²/M² + a² cos² theta) / frequency.
+    const auto march = [&](const image::Segment& segment, double end, double frequency, double L) {
+        if (should_cancel_ && should_cancel_()) return false;
+        if (transfer.optical_depth >= cap || config_.volumetric_tau_midplane == 0) return true;
+        const double angular_momentum = -mass * frequency * L;
+        const auto visit = [&](auto&& self, double lo, double hi, int depth) -> bool {
+            if (transfer.optical_depth >= cap) return true;
+            const auto ur = image::Bounds(segment.u, lo, hi);
+            if (ur[1] < min_u || ur[0] > max_u) return true;
+            const auto zr = image::Bounds(segment.z, lo, hi);
+            // z in the angular series is cos(theta). H/r is monotone in
+            // radius even when clamped. Bound both over the entire interval.
+            const auto thickness = [&](double u) {
+                const float radius = static_cast<float>(mass / u);
+                return 3. * ComputeScaleHeight(radius) / radius;
+            };
+            const double z1 = thickness(std::max(ur[0], min_u)),
+                         z2 = thickness(std::min(ur[1], max_u));
+            const double top = std::max(z1, z2) + 2e-6;
+            if (zr[0] > top || zr[1] < -top) return true;
+            const double bottom = std::min(z1, z2) - 2e-6;
+            const bool interior =
+                ur[0] >= min_u && ur[1] <= max_u && zr[0] >= -bottom && zr[1] <= bottom;
+            const double interval = segment.h * (hi - lo) * mass / frequency;
+            const double affine_bound =
+                interval * (1 / std::pow(std::max(ur[0], min_u), 2) + a * a);
+            // Resolve partial cells more finely than the midpoint mesh.
+            // Never infer a miss from endpoint membership.
+            const double spacing = max_step / config_.volumetric_samples;
+            if (!interior && affine_bound > std::min(spacing / 16, 1e-3 * mass)) {
+                if (depth == 0) return false;
+                const double mid = .5 * (lo + hi);
+                return self(self, lo, mid, depth - 1) && self(self, mid, hi, depth - 1);
+            }
+            const double count = std::ceil(affine_bound / spacing);
+            if (!(count > 0 && count <= 1000000)) return false;
+            const int samples = static_cast<int>(count);
+            for (int i = 0; i < samples; ++i) {
+                if ((i % 256) == 0 && should_cancel_ && should_cancel_()) return false;
+                const double f = lo + (hi - lo) * ((i + .5) / samples);
+                const double u = image::Value(segment.u, f);
+                if (!(u >= min_u && u <= max_u)) continue;
+                const double radius = mass / u;
+                const double mu = image::Value(segment.z, f);
+                const float r = static_cast<float>(radius), z = static_cast<float>(radius * mu);
+                float phi = 0;
+                if (config_.enable_turbulence) {
+                    const double x0 = image::Value(segment.x, f), y0 = image::Value(segment.y, f);
+                    phi = static_cast<float>(std::atan2(y0 + a * u * x0, x0 - a * u * y0) +
+                                             image::Value(segment.twist, f));
+                }
+                const float density = ComputeVolumetricOpacityDensity(r, z, phi);
+                if (!(density > 0)) continue;
+                const auto emitter = relativity::TryKerrStationaryFrameFrequencyTransfer(
+                    1, frequency, angular_momentum, mass, spin, radius, mu,
+                    ComputeOrbitalVelocity(r));
+                const auto zamo = relativity::KerrZamoFrequencyTransfer(
+                    1, frequency, angular_momentum, mass, spin, radius, mu);
+                if (!emitter || !zamo) continue;
+                const double dl = interval * (1 / (u * u) + a * a * mu * mu) / samples;
+                // k.u_fluid is the emitter frequency even when only
+                // the displayed colour uses the Doppler-suppressed branch.
+                const double tau = density * emitter->frame_frequency * dl;
+                const float temperature = ComputeVolumetricTemperature(r, z);
+                spectral::Rgb source{};
+                if (temperature > 0) {
+                    const float g =
+                        static_cast<float>(config_.doppler_beaming ? emitter->g : zamo->g);
+                    source = color_modes::ApplyColorMode(config_.color_mode, temperature, g,
+                                                         std::pow(temperature, 4.f), nullptr,
+                                                         config_.disk_temperature_scale_kelvin);
+                }
+                const auto accepted = relativity::AccumulateObserverToSourceLayer(
+                    transfer, {source.r, source.g, source.b}, tau, cap);
+                if (!accepted) return false;
+                active_length += dl * *accepted;
+                if (transfer.optical_depth >= cap) break;
+            }
+            return true;
+        };
+        return visit(visit, 0, end, 32);
+    };
+    const auto event =
+        relativity::KerrFiniteImage(position, tangent, mass, a, config_.escape_radius,
+                                    config_.disk_inner, config_.disk_outer, march);
+    if (!event) return {};
+    TraceResult result;
+    if (event->kind == relativity::KerrImageEvent::Kind::Sky) {
+        auto direction = ProjectTerminalSky(*metric_, event->position, event->tangent);
+        if (!direction) return {};
+        result.outcome = TraceResult::Outcome::Escaped;
+        result.final_direction = *direction;
+        result.final_position = event->position;
+    } else if (event->kind == relativity::KerrImageEvent::Kind::Capture) {
+        result.outcome = TraceResult::Outcome::Horizon;
+    } else
+        return {};
+    result.volumetric_hit = transfer.optical_depth > 0;
+    result.optical_depth = static_cast<float>(transfer.optical_depth);
+    result.volumetric_affine_length = static_cast<float>(active_length);
+    for (int i = 0; i < 3; ++i)
+        result.volumetric_emission[i] = static_cast<float>(transfer.observed_emission[i]);
+    return result;
 }
 
 bool GeodesicTracer::AccumulateVolumetricEmission(const Vec4& entry_velocity,

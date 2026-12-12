@@ -274,12 +274,12 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
         if (config.metric_id == MetricId::MorrisThorne && config.backend != RenderBackend::Cpu)
             return "Morris-Thorne orbit maps require the CPU tracer";
         if (!SupportsOrbitMap(config.metric_id) || config.point_starfield || config.ray_bundles ||
-            config.enable_volumetric_disk || config.enable_turbulence ||
-            config.color_mode != core::color_modes::Mode::TrueColor)
+            (config.enable_volumetric_disk && config.backend != RenderBackend::Cpu) ||
+            config.enable_turbulence || config.color_mode != core::color_modes::Mode::TrueColor)
             return "orbit cache requires a non-flat Kerr-Schild or Ellis TrueColor texture scene "
-                   "without bundles, volumetric emission or turbulence";
-        const auto bytes =
-            OrbitCache::RequiredBytes(config.width, config.height, config.samples_per_pixel);
+                   "without bundles, Vulkan volume transfer or turbulence";
+        const auto bytes = OrbitCache::RequiredBytes(
+            config.width, config.height, config.samples_per_pixel, config.enable_volumetric_disk);
         if (bytes > config.orbit_cache->Budget())
             return "orbit cache requires " + std::to_string(bytes) + " bytes";
     }
@@ -659,7 +659,11 @@ std::string OrbitCache::MapHeader(const Key& key) {
     } else {
         out << "Sirius-CPU-orbit-v1 ";
     }
-    if (key.metric == core::MetricId::MorrisThorne)
+    if (key.volume) {
+        const auto& v = *key.volume;
+        out << "kerr-volume-v1 " << std::hexfloat << v.height << ' ' << v.power << ' ' << v.tau
+            << ' ' << v.samples << ' ';
+    } else if (key.metric == core::MetricId::MorrisThorne)
         out << "ellis-v2 " << std::hexfloat << key.throat_radius << ' '
             << (key.topology == WormholeTopology::TwoSheet ? "two " : "one ");
     else if (!key.device && key.metric == core::MetricId::Kerr)
@@ -690,15 +694,16 @@ std::string OrbitCache::MapHeader(const Key& key) {
 
 std::pair<std::string, std::uint64_t> OrbitCache::FileIdentity(
     const SessionConfig& config, const std::optional<Device>& device) {
-    const auto header = MapHeader(MakeKey(config, device));
-    const auto count =
-        static_cast<std::uint64_t>(config.width) * config.height * config.samples_per_pixel;
+    const auto key = MakeKey(config, device);
+    const auto header = MapHeader(key);
+    const auto count = key.RecordCount();
     return {base::Sha256Hex(header).value(), header.size() + count * sizeof(Record) + 32};
 }
 
 // Transfer only active fields, with deterministic zero padding. In particular,
 // never write the inactive tail of the sample union or a compiler's struct layout.
-bool OrbitCache::TransferRecord(Sample& sample, Record& record, bool reading, const Key& key) {
+bool OrbitCache::TransferRecord(Sample& sample, Record& record, bool reading, const Key& key,
+                                std::size_t index) {
     static_assert(sizeof(double) == 8 && sizeof(float) == 4 &&
                   std::numeric_limits<double>::is_iec559 && std::numeric_limits<float>::is_iec559);
     std::size_t offset = 0;
@@ -718,7 +723,14 @@ bool OrbitCache::TransferRecord(Sample& sample, Record& record, bool reading, co
         return std::isfinite(value);
     };
     if (!field(sample.scale)) return false;
-    if (sample.scale == Sample::kDisk && key.evolving) {
+    if (key.volume && index >= key.PlaneSize()) {
+        // The second plane stores optical depth and premultiplied
+        // foreground emission. Never interpret it as sky geometry.
+        if (sample.scale < 0 || sample.scale > TracerConfig{}.volumetric_tau_max) return false;
+        if (reading) std::construct_at(&sample.rgb);
+        for (auto& channel : sample.rgb)
+            if (!field(channel)) return false;
+    } else if (sample.scale == Sample::kDisk && key.evolving) {
         if (reading) std::construct_at(&sample.disk);
         auto& d = sample.disk;
         if (!field(d.time) || !field(d.azimuth) || !field(d.radius) || !field(d.temperature) ||
@@ -775,7 +787,7 @@ std::optional<std::string> OrbitCache::Load(const SessionConfig& config, const s
     }
     const auto key = MakeKey(config, std::move(device));
     const auto header = MapHeader(key);
-    const auto count = static_cast<std::size_t>(key.width) * key.height * key.spp;
+    const auto count = key.RecordCount();
     std::error_code ec;
     const auto size = std::filesystem::file_size(path, ec);
     if (ec || size != header.size() + count * sizeof(Record) + 32)
@@ -807,7 +819,7 @@ std::optional<std::string> OrbitCache::Load(const SessionConfig& config, const s
             return "invalid orbit map sample";
         for (std::size_t j = 0; j < n; ++j) {
             Sample scratch;
-            if (!TransferRecord(verify_only ? scratch : loaded[i + j], batch[j], true, key))
+            if (!TransferRecord(verify_only ? scratch : loaded[i + j], batch[j], true, key, i + j))
                 return "invalid orbit map sample";
         }
         hash.Update({reinterpret_cast<const std::uint8_t*>(&batch), bytes});
@@ -831,8 +843,7 @@ std::optional<std::string> OrbitCache::Save(const std::string& path) {
     OrbitLease lease{busy_};
     if (!exportable_ || maps_.Empty()) return "saving requires a complete orbit map";
     const auto& key = maps_.CurrentKey();
-    const auto samples = std::span(maps_.Current().get(),
-                                   static_cast<std::size_t>(key.width) * key.height * key.spp);
+    const auto samples = std::span(maps_.Current().get(), key.RecordCount());
     if (key.device && !key.device->unique_identity)
         return "saving requires an unambiguous Vulkan device and driver";
     const auto temporary = path + ".partial";
@@ -849,7 +860,7 @@ std::optional<std::string> OrbitCache::Save(const std::string& path) {
         const auto bytes = n * sizeof(Record);
         for (std::size_t j = 0; j < n; ++j) {
             batch[j] = {};  // Clear unused wire fields on each reuse.
-            if (!TransferRecord(samples[i + j], batch[j], false, key))
+            if (!TransferRecord(samples[i + j], batch[j], false, key, i + j))
                 return "invalid orbit map sample";
         }
         hash.Update({reinterpret_cast<const std::uint8_t*>(&batch), bytes});
@@ -875,24 +886,29 @@ bool OrbitCache::Spherical(const SessionConfig& config) {
 OrbitCache::Key OrbitCache::MakeKey(const SessionConfig& config, std::optional<Device> device) {
     // Always trace at the same reference meridian, including standalone
     // ranges. Rotate escape events before projecting onto the fixed sky.
-    return Key{ReferenceCamera(config, Spherical(config)),
-               config.width,
-               config.height,
-               config.samples_per_pixel,
-               config.metric_id,
-               config.black_hole_mass,
-               config.black_hole_spin,
-               config.black_hole_charge,
-               config.cosmological_constant,
-               config.throat_radius,
-               config.wormhole_topology,
-               config.enable_disk,
-               config.doppler_beaming,
-               !config.disk_spots.empty(),
-               Spherical(config),
-               config.temperature_model,
-               config.disk_temperature_scale,
-               std::move(device)};
+    return Key{
+        ReferenceCamera(config, Spherical(config)),
+        config.width,
+        config.height,
+        config.samples_per_pixel,
+        config.metric_id,
+        config.black_hole_mass,
+        config.black_hole_spin,
+        config.black_hole_charge,
+        config.cosmological_constant,
+        config.throat_radius,
+        config.wormhole_topology,
+        config.enable_disk,
+        config.doppler_beaming,
+        !config.disk_spots.empty(),
+        Spherical(config),
+        config.temperature_model,
+        config.disk_temperature_scale,
+        config.enable_volumetric_disk
+            ? std::optional{Volume{config.volumetric_h_over_r, config.volumetric_h_power,
+                                   config.volumetric_tau_midplane, config.volumetric_samples}}
+            : std::nullopt,
+        std::move(device)};
 }
 
 bool OrbitCache::CanReplay(const SessionConfig& config, const Device& device) {
@@ -954,8 +970,7 @@ base::Expected<void> RenderSession::PrepareOrbit() {
     if ((replay_only_ || cache.imported_) && !cache.maps_.Contains(*orbit_key_))
         return base::Fail(base::ErrorDomain::kConfiguration, "prepare orbit cache",
                           "orbit map no longer matches the requested scene or backend");
-    const auto count =
-        static_cast<std::size_t>(config_.width) * config_.height * config_.samples_per_pixel;
+    const auto count = orbit_key_->RecordCount();
     reuse_orbit_ = cache.maps_.Select(*orbit_key_, count * sizeof(OrbitCache::Sample));
     cache.pending_ = !reuse_orbit_;
     auto& storage = cache.maps_.Current();
@@ -1074,9 +1089,8 @@ base::Expected<void> RenderSession::Initialise() {
         ((config_.metric_id == MetricId::MorrisThorne && !config_.enable_disk) ||
          ((config_.metric_id == MetricId::Schwarzschild || config_.metric_id == MetricId::Kerr) &&
           !config_.point_starfield)) &&
-        config_.backend == RenderBackend::Cpu && !config_.enable_volumetric_disk &&
-        !config_.enable_polarisation && !config_.ray_bundles &&
-        config_.color_mode == core::color_modes::Mode::TrueColor;
+        config_.backend == RenderBackend::Cpu && !config_.enable_polarisation &&
+        !config_.ray_bundles && config_.color_mode == core::color_modes::Mode::TrueColor;
     if (UsesFlatTextureEscape(config_) ||
         (separated_sky_ && config_.lens_type != core::LensType::ThinLens)) {
         // In flat space even displaced pupil events share one tetrad.
