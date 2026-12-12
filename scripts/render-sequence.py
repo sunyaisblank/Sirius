@@ -74,7 +74,7 @@ def ranges(first, end, size, worker):
         yield start, min(start + size, end)
 
 
-def sample_runs(plan):
+def sample_runs(plan, *, trace_weight=1, shared_keys=()):
     """Intersect independent spatial and temporal runs without expanding frames."""
     frames = plan["end"] - plan["first"]
     poses = plan.get("pose_runs")
@@ -93,7 +93,12 @@ def sample_runs(plan):
             or sum(n * count for n, count in poses) != plan["camera_poses"]):
         raise ValueError("invalid pose runs in sequence plan")
 
-    remaining = row_remaining = 0
+    # Price a continuous pass. Direct bands trace every spatial/temporal
+    # sample. A fixed view traces one spatial set and replays it thereafter.
+    # Charge a persistent map once even when the edit revisits the view.
+    geometry = iter(plan["map_runs"]) if trace_weight != 1 else None
+    seen = set()
+    remaining = row_remaining = map_remaining = 0
     row_stream = iter(rows)
     stream = iter(spatial)
     for length, count in poses:
@@ -105,24 +110,44 @@ def sample_runs(plan):
             if per_row > count:
                 raise ValueError("row pose count exceeds frame pose count")
             overlap = min(length, remaining, row_remaining)
-            yield overlap, count, per_row * spp
+            cost = per_row * spp
+            if geometry is not None:
+                if not map_remaining:
+                    map_remaining, key, _ = next(geometry)
+                    cold = bool(key) and key not in seen
+                    if key in shared_keys:
+                        seen.add(key)
+                overlap = min(overlap, map_remaining)
+                if not key:
+                    cost *= trace_weight
+                elif cold:
+                    overlap = 1
+                    cost += (trace_weight - 1) * spp
+                    cold = False
+                map_remaining -= overlap
+            yield overlap, count, cost
             row_remaining -= overlap
             length -= overlap
             remaining -= overlap
 
 
-def pose_boundaries(plan, weights):
-    """Return frame and cumulative pose cuts nearest each sample capacity target."""
+def work_boundaries(plan, weights, *, trace_weight=1, shared_keys=()):
+    """Return cumulative frame, pose and work counts nearest each capacity target."""
     total = plan.get("total_samples_per_pixel", plan.get("camera_poses"))
     planned = sum(length * cost for length, _, cost in sample_runs(plan))
     if type(total) is not int or total != planned or (
             "spatial_runs" in plan and "total_samples_per_pixel" not in plan):
         raise ValueError("invalid spatial sample total in sequence plan")
 
+    def work():
+        return sample_runs(plan, trace_weight=trace_weight, shared_keys=shared_keys)
+
+    if trace_weight != 1:
+        total = sum(length * cost for length, _, cost in work())
     frame, poses, samples, capacity = plan["first"], 0, 0, 0
-    cuts = [(frame, poses)]
+    cuts = [(frame, poses, samples)]
     scale = sum(weights)
-    stream = sample_runs(plan)
+    stream = work()
     length, count, cost = next(stream)
     for weight in weights[:-1]:
         capacity += weight
@@ -137,9 +162,21 @@ def pose_boundaries(plan, weights):
         offset, remainder = divmod(target - samples * scale, cost * scale)
         if 2 * remainder >= cost * scale:
             offset += 1
-        cuts.append((frame + offset, poses + offset * count))
-    cuts.append((plan["end"], plan["camera_poses"]))
+        cuts.append((frame + offset, poses + offset * count, samples + offset * cost))
+    cuts.append((plan["end"], plan["camera_poses"], total))
     return cuts
+
+
+def pose_boundaries(plan, weights, **options):
+    return [(frame, poses) for frame, poses, _ in work_boundaries(plan, weights, **options)]
+
+
+def allocation(cuts, index, layout):
+    start, before, _ = cuts[index]
+    stop, after, _ = cuts[index + 1]
+    if layout:
+        return {"ranges": list(layout.expand([(start, stop)])), "poses": after - before}
+    return {"first": start, "end": stop, "poses": after - before}
 
 
 def peer_ranges(first, end, size, worker, cuts):
@@ -193,7 +230,7 @@ class MapBusy(Exception):
 class SharedMaps:
     """Plan one bounded set of files, independent of worker order and chunking."""
 
-    def __init__(self, root, plan, budget):
+    def __init__(self, root, plan, budget, *, adaptive=False):
         runs = plan.get("map_runs")
         if not isinstance(runs, list) or not runs:
             raise ValueError("missing orbit map runs")
@@ -223,11 +260,16 @@ class SharedMaps:
                 self.files[key] = sizes[key]
                 budget -= sizes[key]
         self.directory = root / "maps"
-        self.built = self.loaded = 0
+        self.built = self.loaded = self.direct_frames = 0
         self.starts, self.keys = [], []
         frame = plan["first"]
         for length, key, _ in runs:
+            # None keeps a private cache. An empty identity means the
+            # frame itself spans distinct geometries, so bypass it on request.
             selected = key if key in self.files else None
+            if adaptive and not key:
+                selected = ""
+                self.direct_frames += length
             if not self.keys or selected != self.keys[-1]:
                 self.starts.append(frame)
                 self.keys.append(selected)
@@ -427,7 +469,17 @@ def run(args):
         raise ValueError("balance is for rendering, omit it when verifying")
     if args.chunk_size < 1 or not 0 <= index < count:
         raise ValueError("require positive chunk size and 0 <= worker index < worker count")
+    adaptive = args.adaptive_orbit_mib
+    if adaptive is not None and (adaptive <= 0 or args.orbit_map_in):
+        raise ValueError("adaptive orbit budget must be positive and excludes --orbit-map-in")
+    if args.trace_weight is not None and (not adaptive or args.trace_weight < 1):
+        raise ValueError("trace weight must be positive and requires --adaptive-orbit-mib")
+    if args.plan_only and args.verify_only:
+        raise ValueError("choose planning or verification")
+    map_plan = adaptive or args.shared_map_mib
     weights = args.worker_weights
+    if args.trace_weight is not None and weights is None:
+        weights = [1] * count
     if weights is not None and (len(weights) != count or any(w <= 0 for w in weights)):
         raise ValueError("worker weights require one positive integer per worker")
     if args.shared_map_mib is not None and (args.shared_map_mib <= 0 or args.orbit_map_in):
@@ -437,6 +489,8 @@ def run(args):
         flags = flags[1:]
     reserved = {"--frames", "--shot", "--plan-sequence", "--pose-runs", "--map-runs", "--sequence", "--output", "-o",
                 "--config", "--orbit-map-out", "--orbit-map-in", "--cpu", "--gpu", "--backend"}
+    if adaptive and "--orbit-cache-mib" in flags:
+        raise ValueError("use --adaptive-orbit-mib without --orbit-cache-mib")
     if reserved.intersection(flags):
         raise ValueError("specify sequence, backend, map, range and output through the launcher")
     if not args.verify_only:
@@ -482,17 +536,19 @@ def run(args):
         before = snapshot()
         hashes = {name: digest(path) for name, path in inputs.items()}
 
+        cache_flags = ["--orbit-cache-mib", str(adaptive)] if adaptive else []
+
         def request(interval):
             selection = ["--frames", *map(str, interval)] if interval else []
             if weights:
                 selection.append("--pose-runs")
-            if args.shared_map_mib:
-                selection.append("--map-runs")
+            if map_plan:
+                selection.extend([*cache_flags, "--map-runs"])
             return invoke([*command, "--plan-sequence", *selection], env)
 
         layout = None
         if edit:
-            plan, layout = plan_edit(edit, root, request, weights, args.shared_map_mib)
+            plan, layout = plan_edit(edit, root, request, weights, map_plan)
         else:
             plan = request(args.frames)
         if (plan.get("state") != "Planned" or not isinstance(plan.get("first"), int)
@@ -500,7 +556,6 @@ def run(args):
                 or "fps" not in plan or (args.frames and list(args.frames) != [plan["first"], plan["end"]])):
             raise ValueError("missing sequence plan")
         first, end = plan["first"], plan["end"]
-        cuts = pose_boundaries(plan, weights) if weights else None
         spec = {"version": 1, "inputs": hashes, "backend": args.backend, "options": flags,
                 "format": args.format, "first": first, "end": end, "fps": plan["fps"]}
         if layout:
@@ -508,14 +563,43 @@ def run(args):
             del spec["first"], spec["end"]
             spec["version"] = 2
         shared = None
+        if map_plan:
+            shared = SharedMaps(root, plan, (args.shared_map_mib or 0) * 1024 * 1024,
+                                adaptive=bool(adaptive))
+        if adaptive:
+            spec["adaptive_orbit_mib"] = adaptive
         if args.shared_map_mib:
-            shared = SharedMaps(root, plan, args.shared_map_mib * 1024 * 1024)
             spec["shared_maps"] = {"mib": args.shared_map_mib,
                                    "identity": hashlib.sha256(encode(shared.files)).hexdigest()}
+        cuts = None
+        if weights:
+            cuts = work_boundaries(plan, weights, trace_weight=args.trace_weight or 1,
+                                   shared_keys=shared.files if shared else ())
         job = hashlib.sha256(encode(spec)).hexdigest()
         manifest = root / "job.json"
         if snapshot() != before:
             raise ValueError("inputs changed during planning")
+        result = {"job": job, "worker": index, "workers": count}
+        if adaptive:
+            direct = shared.direct_frames
+            result["adaptive"] = {"direct_frames": direct, "cached_frames": end - first - direct}
+        if args.trace_weight is not None:
+            result["trace_weight"] = args.trace_weight
+        if args.shared_map_mib:
+            result["shared_maps"] = {"selected": len(shared.files), "bytes": sum(shared.files.values()),
+                                     "built": shared.built, "loaded": shared.loaded}
+        if cuts:
+            result["primary"] = allocation(cuts, index, layout)
+        if args.plan_only:
+            result.update(state="Planned", frames=end - first, fps=plan["fps"])
+            if cuts:
+                result["allocations"] = [
+                    dict(allocation(cuts, i, layout), worker=i, weight=weight,
+                         work=cuts[i + 1][2] - cuts[i][2])
+                    for i, weight in enumerate(weights)]
+            else:
+                result["chunk_size"] = args.chunk_size
+            return result
         if args.verify_only:
             if manifest.is_symlink() or manifest.read_bytes() != encode(spec):
                 raise ValueError("job settings do not match")
@@ -534,7 +618,8 @@ def run(args):
             nonlocal rendered
 
             def execute(low, high, map_args):
-                response = invoke([*command, "--frames", str(low), str(high), *map_args], env)
+                cache = cache_flags if key != "" else []
+                response = invoke([*command, *cache, "--frames", str(low), str(high), *map_args], env)
                 seq = response.get("sequence", {})
                 if not isinstance(seq, dict) or (seq.get("first"), seq.get("end"),
                                                  seq.get("completed")) != (low, high, high - low):
@@ -542,7 +627,7 @@ def run(args):
                 if snapshot() != before:
                     raise ValueError("inputs changed during rendering")
 
-            if key is None:
+            if not key:
                 execute(start, stop, [])
             else:
                 shared.render(key, stage, execute, start, stop, count, wait)
@@ -579,19 +664,9 @@ def run(args):
         assisted = schedule(root, first, end, args, process, cuts, layout)
         if snapshot() != before:
             raise ValueError("inputs changed during the job")
-        result = {"job": job, "assigned": assigned, "rendered": rendered,
-                  "verified": assigned - rendered, "worker": index, "workers": count}
-        if shared:
-            result["shared_maps"] = {"selected": len(shared.files), "bytes": sum(shared.files.values()),
-                                     "built": shared.built, "loaded": shared.loaded}
-        if cuts:
-            start, before_poses = cuts[index]
-            stop, after_poses = cuts[index + 1]
-            if layout:
-                result["primary"] = {"ranges": list(layout.expand([(start, stop)])),
-                                     "poses": after_poses - before_poses}
-            else:
-                result["primary"] = {"first": start, "end": stop, "poses": after_poses - before_poses}
+        result.update(assigned=assigned, rendered=rendered, verified=assigned - rendered)
+        if args.shared_map_mib:
+            result["shared_maps"].update(built=shared.built, loaded=shared.loaded)
         if args.balance:
             result["assisted"] = assisted
         return result
@@ -611,6 +686,12 @@ def main():
     parser.add_argument("--frames", type=int, nargs=2, metavar=("FIRST", "END"))
     parser.add_argument("--edit", type=Path, help="render just this job's PNG ranges used by an edit list")
     parser.add_argument("--orbit-map-in", type=Path)
+    parser.add_argument("--adaptive-orbit-mib", type=int, metavar="MIB",
+                        help="use this cache budget only on frames with one orbit geometry")
+    parser.add_argument("--trace-weight", type=int, metavar="N",
+                        help="cost of tracing a sample relative to replay with --adaptive-orbit-mib")
+    parser.add_argument("--plan-only", action="store_true",
+                        help="inspect the job and worker allocation without publishing or rendering")
     parser.add_argument("--shared-map-mib", type=int,
                         help="disk budget for sharing reusable orbit maps between chunks and workers")
     parser.add_argument("--chunk-size", type=int, default=24, help="frames per invocation (default 24)")

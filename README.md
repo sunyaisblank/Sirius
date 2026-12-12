@@ -324,13 +324,48 @@ To inspect the counts, add `--pose-runs` to a native
 pair gives the number of successive frames and poses per frame after
 coalescing adjacent identical poses, starting at the selected first frame.
 Each `spatial_runs` pair gives the number of successive frames and the
-spatial samples per pixel for each pose. The launcher multiplies these
-counts per frame. The plan reports their sum as `total_samples_per_pixel`.
+spatial samples per pixel for each pose. For rolling shutters the launcher
+uses the maximum poses per row from `row_pose_runs`. It multiplies the
+temporal and spatial counts per frame. The plan reports their sum as
+`total_samples_per_pixel`.
 This measures requested sampling work before orbit reuse. For eligible
 sequences, `orbit_cache.traced_samples_per_pixel_if_enabled` counts only
 the samples needed to build maps in one invocation. Splitting a sequence
 can repeat map builds. If geometry stays fixed, a constant spatial count
 can be faster because it avoids rebuilding expensive maps.
+
+**Combining orbits and moving cameras.** The [Kerr flyby](scripts/scenes/kerr-flyby.json)
+has 48 frames that share one view geometry and 24 rolling-shutter frames
+that change geometry within each exposure. Use `--adaptive-orbit-mib` to
+give single-geometry frames a memory budget and trace multi-geometry frames
+directly. This avoids building a full map for each band during the swing.
+The scene, backend and budget must support the native `--map-runs` plan.
+Omit `--orbit-cache-mib` and `--orbit-map-in` in this mode.
+
+```bash
+flyby() {
+  python3 scripts/render-sequence.py --sequence scripts/scenes/kerr-flyby.json \
+    -o renders/flyby --adaptive-orbit-mib 16 --shared-map-mib 24 --chunk-size 12 "$@" -- \
+    -m Kerr -a 0.9 -w 384 -h 192 -s 4 --tile-size 16 --bloom 0.1 --exposure 0.65
+}
+flyby --plan-only --trace-weight 25 --worker 0 3 --worker-weights 1 3 1
+flyby --trace-weight 25 --worker 0 3 --worker-weights 1 3 1 --balance &
+flyby --trace-weight 25 --worker 1 3 --worker-weights 1 3 1 --balance &
+flyby --trace-weight 25 --worker 2 3 --worker-weights 1 3 1 --balance
+wait
+flyby --verify-only
+```
+
+`--plan-only` reports the job identity and, with weighted allocation, every
+worker's primary range and estimated work. It publishes no job files.
+`--trace-weight N` estimates that tracing a fresh sample costs as much as
+replaying N cached samples. Supply a positive integer based on timings
+for your scene and hardware. Here 25 is illustrative. Without explicit
+worker weights the launcher assumes equal capacity. The estimate charges
+one build per uninterrupted view, or one per shared map across revisits.
+Process restarts, worker boundaries and encoding can change actual times.
+Keep the adaptive budget fixed throughout a job. Weights can change between
+runs without invalidating existing frames.
 
 **Balancing unequal workers.** Add `--balance` to every rendering worker
 to let a faster machine take over unstarted chunks. Each worker starts
@@ -391,7 +426,8 @@ render_roll --verify-only
 
 The launcher favours maps covering the most frames, then smaller maps.
 It skips one-off views and frames where shutter poses require different
-maps. Those frames use ordinary in-process caching. The first worker to
+maps. By default those frames use ordinary in-process caching. Adaptive
+mode bypasses caching for the multi-geometry frames. The first worker to
 need a selected map publishes it under `maps/`. If a map is busy,
 workers can start independent chunks before waiting. The native reader
 checks every import. Keep the same

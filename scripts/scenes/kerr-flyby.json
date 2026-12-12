@@ -1,0 +1,53 @@
+{
+  "fps": 24,
+  "shutter": {"angle": 180, "samples": 4},
+  "diskSpot": {
+    "radiusM": 6,
+    "radialSigmaM": 1.4,
+    "angularSigmaDegrees": 21,
+    "initialAzimuthDegrees": 90,
+    "temperatureRatio": 2.35,
+    "timePerFrameM": 1.8,
+    "rotation": "keplerian",
+    "envelopeM": [[-50, 0.2, "smooth"], [5, 1, "smooth"], [105, 0.4]]
+  },
+  "shots": [
+    {
+      "name": "approach",
+      "frames": 24,
+      "tracks": {
+        "distance": [[0, 38]],
+        "inclination": [[0, 72]],
+        "azimuth": [[0, -36], [23, -12]],
+        "cameraRoll": [[0, -8]],
+        "fov": [[0, 46]],
+        "skyGain": [[0, 0.2]]
+      }
+    },
+    {
+      "name": "swing",
+      "frames": 24,
+      "shutter": {"angle": 135, "samples": 2, "bands": 8, "readoutFrames": 0.65},
+      "tracks": {
+        "distance": [[0, 38, "smooth"], [12, 25, "smooth"], [23, 38]],
+        "inclination": [[0, 72, "smooth"], [12, 84, "smooth"], [23, 72]],
+        "azimuth": [[0, -11], [23, 13]],
+        "cameraRoll": [[0, -8, "smooth"], [12, 6, "smooth"], [23, -8]],
+        "fov": [[0, 46, "smooth"], [12, 54, "smooth"], [23, 46]],
+        "skyGain": [[0, 0.2]]
+      }
+    },
+    {
+      "name": "departure",
+      "frames": 24,
+      "tracks": {
+        "distance": [[0, 38]],
+        "inclination": [[0, 72]],
+        "azimuth": [[0, 14], [23, 38]],
+        "cameraRoll": [[0, -8]],
+        "fov": [[0, 46]],
+        "skyGain": [[0, 0.2]]
+      }
+    }
+  ]
+}

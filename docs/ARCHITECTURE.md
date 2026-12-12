@@ -608,6 +608,18 @@ one frame, publishes the file by hard link, then releases the lock before
 other frames are rendered. Each consumer uses the native import checks.
 Frame receipts remain independent of derived cache availability.
 
+Adaptive sequence jobs use the native map identity to choose a rendering
+path for each frame before splitting the job. Frames spanning distinct
+geometries run without a map. Single-geometry frames use private memory
+or a selected shared file. The adaptive memory budget participates in
+the job hash. Changing worker speeds or trace cost changes only scheduling.
+The launcher intersects compressed pose, row, spatial and geometry runs
+without expanding the timeline. If a fresh sample costs N replay units,
+a direct frame costs N times its row sample count. A cold map adds
+(N − 1) units per spatial sample to the ordinary replay cost. Revisited
+shared keys incur this charge only on first use. The estimator assumes a
+continuous pass and makes no prediction about the order of lock acquisition.
+
 Map persistence uses the same normalized key as in-memory reuse.
 The v1 header encodes the requested key with exact hexadecimal floating
 point values. Each 40-byte little-endian record starts with a binary64

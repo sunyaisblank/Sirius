@@ -65,7 +65,8 @@ class RenderWorkflowTest(unittest.TestCase):
         output = self.root / "render"
         args = argparse.Namespace(binary=binary, output=output, sequence=program, backend="cpu",
                                   chunk_size=3, worker=(1, 2), worker_weights=None, balance=False, frames=(5, 13), options=["--", "-w", "128"],
-                                  format="exr", settings=None, orbit_map_in=None, shared_map_mib=None, verify_only=False)
+                                  format="exr", settings=None, orbit_map_in=None, shared_map_mib=None,
+                                  adaptive_orbit_mib=None, trace_weight=None, plan_only=False, verify_only=False)
         return job, args
 
     def sequence_renderer(self):
@@ -210,6 +211,116 @@ class RenderWorkflowTest(unittest.TestCase):
                 job.run(args)
             self.assertEqual(len(calls), 4)
             self.assertFalse(list(output.glob(".sirius-*")))
+
+    def test_adaptive_trace_partition_resumes_and_keeps_unshared_maps_private(self):
+        job, args = self.sequence_fixture()
+        args.adaptive_orbit_mib, args.trace_weight, args.chunk_size = 16, 9, 8
+        key = "f" * 64
+        plan = dict(state="Planned", first=5, end=13, fps=24, camera_poses=48,
+                    pose_runs=[[8, 6]], row_pose_runs=[[8, 2]], spatial_runs=[[8, 2]],
+                    total_samples_per_pixel=32, map_runs=[[2, key, 4], [2, "", 0], [4, key, 4]])
+        calls, render = self.sequence_renderer()
+        cached = []
+
+        def renderer(command, env):
+            if "--plan-sequence" in command:
+                self.assertIn("--pose-runs", command)
+                self.assertIn("--map-runs", command)
+                self.assertEqual(command[command.index("--orbit-cache-mib") + 1], str(args.adaptive_orbit_mib))
+                return plan
+            cached.append("--orbit-cache-mib" in command)
+            return render(command, env)
+
+        with patch.object(job, "invoke", renderer):
+            args.plan_only = True
+            preview = job.run(args)
+            self.assertEqual(preview["adaptive"], {"direct_frames": 2, "cached_frames": 6})
+            self.assertEqual(preview["primary"], dict(first=8, end=13, poses=30))
+            self.assertEqual(preview["allocations"], [
+                dict(first=5, end=8, poses=18, worker=0, weight=1, work=60),
+                dict(first=8, end=13, poses=30, worker=1, weight=1, work=68)])
+            self.assertFalse(list(args.output.iterdir()))
+            self.assertFalse(calls)
+            args.plan_only = False
+            result = job.run(args)
+            self.assertEqual(result["job"], preview["job"])
+            self.assertEqual(calls, [(8, 9), (9, 13)])
+            self.assertEqual(cached, [False, True])
+            self.assertFalse((args.output / "maps").exists())
+            args.trace_weight, args.worker = 1, (0, 2)
+            remaining = job.run(args)
+            self.assertEqual(remaining["primary"], dict(first=5, end=9, poses=24))
+            self.assertEqual(remaining["job"], preview["job"])
+            self.assertEqual(calls[2:], [(5, 7), (7, 8)])
+            self.assertEqual(cached[2:], [True, False])
+            args.worker, args.verify_only = (0, 1), True
+            self.assertEqual(job.run(args)["verified"], 8)
+            args.adaptive_orbit_mib = 8
+            with self.assertRaisesRegex(ValueError, "job settings"):
+                job.run(args)
+
+    def test_adaptive_shared_views_and_direct_bands_agree_across_edit_gaps(self):
+        job, args = self.sequence_fixture()
+        args.adaptive_orbit_mib, args.shared_map_mib, args.trace_weight = 16, 1, 5
+        args.frames, args.worker, args.format = None, (0, 1), "png"
+        args.edit = self.root / "mix.json"
+        args.edit.write_text(json.dumps({"fps": 24, "clips": [
+            {"source": "render/frame-{frame}.png", "frames": [5, 7]},
+            {"source": "render/frame-{frame}.png", "frames": [9, 12], "reverse": True}]}))
+        key = "a" * 64
+        calls, render = self.sequence_renderer()
+
+        def renderer(command, env):
+            if "--plan-sequence" in command:
+                offset = command.index("--frames")
+                first, end = map(int, command[offset + 1:offset + 3])
+                n = end - first
+                return dict(state="Planned", first=first, end=end, fps=24, camera_poses=n,
+                            pose_runs=[[n, 1]], spatial_runs=[[n, 1]], total_samples_per_pixel=n,
+                            map_runs=[[n, key, 4]] if first == 5 else [[1, "", 0], [2, key, 4]])
+            if "--orbit-map-out" in command:
+                Path(command[command.index("--orbit-map-out") + 1]).write_bytes(b"data")
+            elif "--orbit-map-in" not in command:
+                self.assertNotIn("--orbit-cache-mib", command)
+            return render(command, env)
+
+        with patch.object(job, "invoke", renderer):
+            result = job.run(args)
+            self.assertEqual(calls, [(5, 7), (9, 10), (10, 12)])
+            self.assertEqual(result["shared_maps"], dict(selected=1, bytes=4, built=1, loaded=1))
+            self.assertEqual(result["primary"]["ranges"], [(5, 7), (9, 12)])
+            self.assertEqual(result["adaptive"], dict(cached_frames=4, direct_frames=1))
+
+    def test_trace_cost_runs_preserve_integer_precision_and_count_shared_revisits_once(self):
+        job, _ = self.sequence_fixture()
+        key = "b" * 64
+        plan = dict(first=0, end=8, camera_poses=16, pose_runs=[[8, 2]],
+                    spatial_runs=[[4, 3], [4, 2]], total_samples_per_pixel=40,
+                    map_runs=[[2, key, 4], [3, "", 0], [3, key, 4]])
+        priced = list(job.sample_runs(plan, trace_weight=6, shared_keys={key}))
+        self.assertEqual(priced, [(1, 2, 21), (1, 2, 6), (2, 2, 36), (1, 2, 24), (3, 2, 4)])
+        self.assertEqual(list(job.sample_runs(plan, trace_weight=6))[-2:], [(1, 2, 14), (2, 2, 4)])
+        size = 100000000
+        huge = dict(first=0, end=size, camera_poses=size, pose_runs=[[size, 1]],
+                    spatial_runs=[[size, 1]], total_samples_per_pixel=size,
+                    map_runs=[[size, key, 4]])
+        self.assertEqual(job.pose_boundaries(huge, [1, 1], trace_weight=2**60)[1], (1, 1))
+
+    def test_adaptive_planning_rejects_conflicts_before_publication(self):
+        job, args = self.sequence_fixture()
+        for values in [dict(adaptive_orbit_mib=-1), dict(trace_weight=2),
+                       dict(adaptive_orbit_mib=4, orbit_map_in=Path("map")),
+                       dict(adaptive_orbit_mib=4, options=["--", "--orbit-cache-mib", "4"]),
+                       dict(adaptive_orbit_mib=4, trace_weight=0),
+                       dict(plan_only=True, verify_only=True)]:
+            with patch.object(job, "invoke") as invoke, self.assertRaises(ValueError):
+                job.run(argparse.Namespace(**{**vars(args), **values}))
+            invoke.assert_not_called()
+        args.adaptive_orbit_mib = 4
+        with patch.object(job, "invoke", return_value=dict(first=5, end=13, fps=24, state="Planned")):
+            with self.assertRaisesRegex(ValueError, "missing orbit map runs"):
+                job.run(args)
+        self.assertFalse((args.output / "job.json").exists())
 
     def test_shared_maps_bounded_selection_and_frame_splits(self):
         job, _ = self.sequence_fixture()
