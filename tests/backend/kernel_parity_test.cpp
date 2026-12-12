@@ -1492,6 +1492,44 @@ TEST(KernelParity, FullPageThorneDiskTemperatureMatchesIndependentCoreModel) {
         << "the orbit diagnostic must remain ISCO while the profile uses the declared edge";
 }
 
+TEST(KernelParity, PageThorneNearBothSpinLimitsAndTruncatedEdges) {
+    Fixture f = OpenProbe();
+    if (!f.ready) GTEST_SKIP() << "no Vulkan device or kernels absent";
+
+    using Disk = sirius::core::AccretionDiskD;
+    std::vector<Sample> samples;
+    std::vector<float> expected;
+    for (float a : {-.998f, -.01f, 0.f, .01f, .998f}) {
+        for (double truncation : {1., 1.3}) {
+            const auto edge =
+                std::nextafter(static_cast<float>(truncation * Disk::ComputeIsco(a)), 100.f);
+            Disk disk({.a_star = a, .r_inner = edge});
+            for (float ratio : {1.0005f, 1.002f, 1.1f, 1.5f, 3.f}) {
+                Sample ray;
+                ray.p1 = 1;
+                ray.p2 = a;
+                ray.c0 = edge * ratio;
+                ray.aux0 = edge;
+                ray.aux1 = 10000;
+                samples.push_back(ray);
+                expected.push_back(static_cast<float>(10000 * disk.Temperature(ray.c0) /
+                                                      disk.Temperature(1.5 * edge)));
+            }
+        }
+    }
+    std::vector<float> values;
+    ASSERT_NO_FATAL_FAILURE(RunProbe(*f.device, f.kernel, kOpDiskTemp, samples, values));
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+        SCOPED_TRACE(i);
+        EXPECT_TRUE(Close(values[i * kResultStride], expected[i], 2e-4f, 2e-3f, "disk T"));
+        if (expected[i] == 0) {
+            EXPECT_EQ(values[i * kResultStride + 1], 0);
+        } else {
+            EXPECT_GT(values[i * kResultStride + 1], 0);
+        }
+    }
+}
+
 TEST(KernelParity, RepresentedSmallKerrSpinDoesNotAliasToSchwarzschildIsco) {
     Fixture f = OpenProbe();
     if (!f.ready) GTEST_SKIP() << "no Vulkan device or kernels absent";

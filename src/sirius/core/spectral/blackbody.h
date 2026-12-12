@@ -77,6 +77,26 @@ inline Rgb LinearToSrgb(const Rgb& linear) {
                colour::EncodeClippedSrgbChannel(linear.b));
 }
 
+namespace detail {
+struct VisibleBand : PlanckBand {
+    std::array<Xyz, kBandNodes> matching{};
+    VisibleBand() : PlanckBand(std::make_index_sequence<kBandNodes>{}) {
+        for (int i = 0; i < kBandNodes; ++i) matching[i] = WavelengthToXyz(metres[i] * 1e9);
+    }
+};
+
+inline bool VisibleWeights(const VisibleBand& band, double kelvin, BandWeights& weights) {
+    if (TryPackedPlanckBand(band, kelvin, weights)) return true;
+    const PlanckTemperature temperature(kelvin);
+    for (int i = 0; i < kBandNodes; ++i) {
+        const auto radiance = TryPlanckSpectralRadiancePerMetre(band.nodes[i], temperature);
+        if (!radiance) return false;
+        weights[i] = static_cast<float>(*radiance * kBandWidth);
+    }
+    return true;
+}
+}  // namespace detail
+
 // Unnormalized visible-band integral in the existing catalogue's float
 // arithmetic and physical Planck scale. A finite-input overflow in this legacy
 // float colour representation may still produce nonfinite channels: consumers
@@ -84,29 +104,12 @@ inline Rgb LinearToSrgb(const Rgb& linear) {
 inline std::optional<Rgb> BlackbodyBandRgb(double T) {
     if (!std::isfinite(T) || T <= 0) return std::nullopt;
 
-    // Integrate over the visible spectrum.
+    static const detail::VisibleBand band;
+    detail::BandWeights weights;
+    if (!detail::VisibleWeights(band, T, weights)) return std::nullopt;
+    // Preserve the existing ordered binary32 XYZ reduction on every CPU.
     Xyz xyz;
-    constexpr int kNSamples = 32;
-    constexpr double kDLambda =
-        (constants::spectral::kLambdaMax - constants::spectral::kLambdaMin) / kNSamples;
-
-    // The quadrature nodes and CIE matching functions are temperature
-    // independent. Each temperature still gets all 32 Planck evaluations.
-    struct Node {
-        detail::PlanckWavelength wavelength;
-        Xyz matching;
-        explicit Node(double metres)
-            : wavelength(metres), matching(WavelengthToXyz(metres * 1e9)) {}
-    };
-    static const auto nodes = []<std::size_t... I>(std::index_sequence<I...>) {
-        return std::array{Node(constants::spectral::kLambdaMin + (I + 0.5) * kDLambda)...};
-    }(std::make_index_sequence<kNSamples>{});
-    const detail::PlanckTemperature temperature(T);
-    for (const auto& node : nodes) {
-        const auto radiance = TryPlanckSpectralRadiancePerMetre(node.wavelength, temperature);
-        if (!radiance) return std::nullopt;
-        xyz += node.matching * static_cast<float>(*radiance * kDLambda);
-    }
+    for (int i = 0; i < detail::kBandNodes; ++i) xyz += band.matching[i] * weights[i];
 
     // Convert to RGB.
     Rgb rgb = XyzToLinearRgb(xyz);

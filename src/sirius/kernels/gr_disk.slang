@@ -139,78 +139,47 @@ public float ComputeKerrISCO(float M, float aStar) {
 // --- Full Page-Thorne profile ------------------------------------------------
 // Independent fp32 port of core::AccretionDiskD::FullPageThorneFlux. The
 // physical prefactor cancels when the operator temperature scale is normalised
-// at 1.5 r_ISCO, leaving q(r)/r because the Kerr equatorial determinant factor
+// at 1.5 times the declared inner edge, leaving q(r)/r because the Kerr equatorial determinant factor
 // e^(nu+psi+mu) is r.
 static const float PT_GL_NODES[16] = {
-    -0.989400935f, -0.944575024f, -0.865631202f, -0.755404408f,
-    -0.617876244f, -0.458016778f, -0.281603551f, -0.095012510f,
-     0.095012510f,  0.281603551f,  0.458016778f,  0.617876244f,
-     0.755404408f,  0.865631202f,  0.944575024f,  0.989400935f
+    -0.9894009349916499f, -0.9445750230732326f, -0.8656312023878318f, -0.7554044083550030f,
+    -0.6178762444026438f, -0.4580167776572274f, -0.2816035507792589f, -0.0950125098376374f,
+    0.0950125098376374f, 0.2816035507792589f, 0.4580167776572274f, 0.6178762444026438f,
+    0.7554044083550030f, 0.8656312023878318f, 0.9445750230732326f, 0.9894009349916499f
 };
 static const float PT_GL_WEIGHTS[16] = {
-    0.027152459f, 0.062253524f, 0.095158512f, 0.124628971f,
-    0.149595989f, 0.169156520f, 0.182603515f, 0.189450611f,
-    0.189450611f, 0.182603515f, 0.169156520f, 0.149595989f,
-    0.124628971f, 0.095158512f, 0.062253524f, 0.027152459f
+    0.0271524594117541f, 0.0622535239386479f, 0.0951585116824928f, 0.1246289712555339f,
+    0.1495959888165767f, 0.1691565193950025f, 0.1826034150449236f, 0.1894506104550685f,
+    0.1894506104550685f, 0.1826034150449236f, 0.1691565193950025f, 0.1495959888165767f,
+    0.1246289712555339f, 0.0951585116824928f, 0.0622535239386479f, 0.0271524594117541f
 };
 static const float DISK_TEMPERATURE_REFERENCE_RADIUS_RATIO = 1.5f;
 
-float PtSpecificEnergy(float r, float a) {
-    float sqrtR = sqrt(r);
-    float root = sqrt(max(r * r - 3.0f * r + 2.0f * a * sqrtR, 1.0e-20f));
-    return (r * r - 2.0f * r + a * sqrtR) / (r * root);
+// Factor the circular-orbit laws before evaluating them in fp32.
+// y = sqrt(r) - 1 and gap = 1 - a avoid cancellation close to extremality.
+float PtOffset(float r) {
+    return (r - 1.0f) / (sqrt(r) + 1.0f);
 }
 
-float PtSpecificAngularMomentum(float r, float a) {
-    float sqrtR = sqrt(r);
-    float root = sqrt(max(r * r - 3.0f * r + 2.0f * a * sqrtR, 1.0e-20f));
-    return (r * r - 2.0f * a * sqrtR + a * a) / (sqrtR * root);
-}
-
-float PtAngularVelocity(float r, float a) {
-    return 1.0f / (pow(r, 1.5f) + a);
-}
-
-float PtAngularMomentumDerivative(float r, float a) {
-    float sqrtR = sqrt(r);
-    float N = r * r - 2.0f * a * sqrtR + a * a;
-    float radicand = r * r - 3.0f * r + 2.0f * a * sqrtR;
-    if (radicand <= 1.0e-12f) return 0.0f;
-    float aOverSqrtR = a / sqrtR;
-    float dN = 2.0f * r - aOverSqrtR;
-    float dRadicand = 2.0f * r - 3.0f + aOverSqrtR;
-    float denominator = sqrtR * sqrt(radicand);
-    float dLogDenominator = 0.5f / r + 0.5f * dRadicand / radicand;
-    return (dN - N * dLogDenominator) / denominator;
-}
-
-float PtAngularVelocityDerivative(float r, float a) {
-    float denominator = pow(r, 1.5f) + a;
-    return -3.0f * sqrt(r) / (2.0f * denominator * denominator);
+float PtDenominator(float y, float gap) {
+    return y * y * (3.0f + y) - 2.0f * gap;
 }
 
 public float FullPageThorneFluxShape(float r, float rInner, float aStar) {
     if (r <= rInner * 1.001f) return 0.0f;
-    float energy = PtSpecificEnergy(r, aStar);
-    float angularMomentum = PtSpecificAngularMomentum(r, aStar);
-    float omega = PtAngularVelocity(r, aStar);
+    float gap = 1.0f - aStar;
     float halfWidth = 0.5f * (r - rInner);
     float midpoint = 0.5f * (r + rInner);
     float integral = 0.0f;
     for (int i = 0; i < 16; ++i) {
         float ri = midpoint + halfWidth * PT_GL_NODES[i];
-        float ei = PtSpecificEnergy(ri, aStar);
-        float li = PtSpecificAngularMomentum(ri, aStar);
-        float oi = PtAngularVelocity(ri, aStar);
-        integral += PT_GL_WEIGHTS[i] * (ei - oi * li) *
-                    PtAngularMomentumDerivative(ri, aStar);
+        float y = PtOffset(ri);
+        float numerator = y * y * y * (4.0f + y) - gap * (2.0f + 8.0f * y + 3.0f * gap);
+        integral += PT_GL_WEIGHTS[i] * (numerator / (2.0f * ri * PtDenominator(y, gap)));
     }
     integral *= halfWidth;
-    float invariant = energy - omega * angularMomentum;
-    if (abs(invariant) < 1.0e-12f) return 0.0f;
-    float correction =
-        -PtAngularVelocityDerivative(r, aStar) * integral / (invariant * invariant);
-    return max(correction / r, 0.0f);
+    // The emitted shape is q/r, including the equatorial area factor.
+    return max(1.5f * integral / (r * r * PtDenominator(PtOffset(r), gap)), 0.0f);
 }
 
 public float FullPageThorneTemperature(float temperatureScale, float r, float rInner,

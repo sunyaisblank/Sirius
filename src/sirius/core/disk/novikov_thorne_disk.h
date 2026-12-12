@@ -201,12 +201,14 @@ class AccretionDiskD : public IDiskModel {
     double FullPageThorneFlux(double r) const {
         if (r <= r_inner_ || r > r_outer_) return 0;
 
-        double M = 1.0;  // Working in units of M = 1.
-        double a = a_;
-
-        double E_r = SpecificEnergy(r, M, a);
-        double L_r = SpecificAngularMomentum(r, M, a);
-        double Omega_r = AngularVelocity(r, M, a);
+        // In M=1 units let x=sqrt(r), D=x^3-3x+2a. Cancelling
+        // (x^3+a) in the circular-orbit laws gives
+        // (E-Omega L) L' = (x^4-6x^2+8ax-3a^2)/(2rD)
+        // and -Omega'/(E-Omega L)^2 = 3/(2rD).
+        // Expand about x=a=1 to retain the small near-extremal terms.
+        const double gap = 1 - a_;
+        const auto D = [gap](double y) { return y * y * (3 + y) - 2 * gap; };
+        const auto offset = [](double radius) { return (radius - 1) / (std::sqrt(radius) + 1); };
 
         // 16-point Gauss-Legendre nodes and weights on [-1, 1]; the interior
         // nodes avoid the ISCO boundary where the integrand is singular
@@ -230,31 +232,16 @@ class AccretionDiskD : public IDiskModel {
         for (int i = 0; i < 16; ++i) {
             double r_i = midpoint + half_width * kGlNodes[i];
 
-            double E_i = SpecificEnergy(r_i, M, a);
-            double L_i = SpecificAngularMomentum(r_i, M, a);
-            double Omega_i = AngularVelocity(r_i, M, a);
-            double dL_i = dLdr(r_i, M, a);
-
-            double integrand = (E_i - Omega_i * L_i) * dL_i;
+            const double y = offset(r_i);
+            const double numerator = y * y * y * (4 + y) - gap * (2 + 8 * y + 3 * gap);
+            const double integrand = numerator / (2 * r_i * D(y));
             integral += kGlWeights[i] * integrand;
         }
         integral *= half_width;
 
-        double E_minus_OmegaL = E_r - Omega_r * L_r;
-        if (std::abs(E_minus_OmegaL) < constants::tolerances::kDivisionSafeEps) return 0;
-
-        double dOmega_dr = dOmegadr(r, M, a);
-
-        // Page-Thorne radial factor:
-        // q = (-Omega,r / (E - Omega L)^2) integral (E - Omega L) L,r dr.
-        // The emitted flux is Mdot*q/(4*pi*r) in M=1 units because the
-        // equatorial determinant factor e^(nu+psi+mu) is r.  Expressing that
-        // result as the Newtonian 3GM*Mdot/(8*pi*R^3) prefactor requires the
-        // dimensionless correction R_PT=(2/3)*r^2*q, which tends to one in the
-        // Newtonian large-radius limit.  Multiplying the Newtonian prefactor by
-        // q directly would introduce a spurious extra r^-2 falloff.
-        const double radial_factor = (-dOmega_dr / (E_minus_OmegaL * E_minus_OmegaL)) * integral;
-        const double relativistic_correction = (2.0 / 3.0) * r * r * radial_factor;
+        // With the equatorial area factor r, the Newtonian prefactor
+        // takes the dimensionless correction (2/3) r^2 q = r integral / D.
+        const double relativistic_correction = r * integral / D(offset(r));
 
         // Classical Newtonian flux prefactor in SI.
         double r_physical = r * rs_ / 2;  // r in metres.

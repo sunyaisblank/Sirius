@@ -623,6 +623,11 @@ python3 scripts/assemble-sequence.py 'renders/dynamics/breathing-{frame}.png' \
   --frames 0 48 --fps 24 -o renders/dynamics/breathing.png
 ```
 
+To render the temperature shot at 1080p with four spatial samples per
+shutter phase, use `-w 1920 -h 1080 -s 4 --orbit-cache-mib 317` and a fresh
+output directory. The four shutter phases share each pixel's crossing
+data. The 317 MiB budget covers the map alone.
+
 #### Four seconds through a stationary atmosphere
 
 This 24 fps orbit combines four spatial samples with a four-sample

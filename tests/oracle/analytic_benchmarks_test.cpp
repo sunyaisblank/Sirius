@@ -171,14 +171,14 @@ TEST(AnalyticValidationTest, ISCONearExtremal) {
 }
 
 TEST(AnalyticValidationTest, PageThorneFluxMatchesIndependentQuadrature) {
-    for (const double spin : {-0.7, 0.0, 0.9}) {
+    for (const double spin : {-0.998, -0.7, 0.0, 0.9, 0.998}) {
         AccretionDiskD::Config config;
         config.a_star = spin;
         AccretionDiskD disk(config);
         const double reference_radius = 1.5 * disk.IscoRadius();
         const double reference_temperature = disk.Temperature(reference_radius);
         ASSERT_GT(reference_temperature, 0.0);
-        for (const double radius_scale : {1.05, 1.2, 2.0, 4.0}) {
+        for (const double radius_scale : {1.002, 1.05, 1.2, 2.0, 4.0}) {
             const double radius = radius_scale * disk.IscoRadius();
             const double production = disk.Temperature(radius) / reference_temperature;
             const double oracle = NormalisedOracleTemperature(radius, reference_radius, spin);

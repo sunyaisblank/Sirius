@@ -576,6 +576,7 @@ set_tests_properties(
     KernelParity.EllisTwoSheetTraceCrossesThroatAndMapsTheOppositeSky
     KernelParity.KerrSchildChristoffelMatchesLegacyToOnePartInMillion
     KernelParity.FullPageThorneDiskTemperatureMatchesIndependentCoreModel
+    KernelParity.PageThorneNearBothSpinLimitsAndTruncatedEdges
     KernelParity.RepresentedSmallKerrSpinDoesNotAliasToSchwarzschildIsco
     KernelParity.ShakuraSunyaevZeroTorqueTemperatureMatchesCoreModel
     KernelParity.TruncatedGaussianOpacityMatchesFiniteColumnCoreClosure
@@ -1541,6 +1542,7 @@ set_tests_properties(
     SpectralEmissionTest.BlackbodyColourDirection
     SpectralEmissionTest.BolometricDiskAuthorityAppliesExactlyOneGFourthFactor
     SpectralEmissionTest.DopplerShiftDirection
+    SpectralEmissionTest.EveryVisibleWeightMatchesScalarIncludingRoundingBoundaries
     SpectralEmissionTest.FixedNodesMatchDirectVisibleBandIntegrationExactly
     SpectralEmissionTest.MotionBlurAveragesNonlinearTemporalRadiance
     SpectralEmissionTest.SpinDisplayFormat

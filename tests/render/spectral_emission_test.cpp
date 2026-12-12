@@ -42,6 +42,38 @@ TEST(SpectralEmissionTest, FixedNodesMatchDirectVisibleBandIntegrationExactly) {
     }
 }
 
+TEST(SpectralEmissionTest, EveryVisibleWeightMatchesScalarIncludingRoundingBoundaries) {
+    using namespace sirius::core;
+    namespace spec = sirius::core::spectral;
+    namespace band = sirius::core::spectral::detail;
+    const band::VisibleBand nodes;
+    const auto check = [&](double t) {
+        band::BandWeights weights{};
+        ASSERT_TRUE(band::VisibleWeights(nodes, t, weights));
+        for (int i = 0; i < band::kBandNodes; ++i) {
+            const auto ref = spec::TryPlanckSpectralRadiancePerMetre(nodes.metres[i], t);
+            ASSERT_TRUE(ref);
+            ASSERT_EQ(weights[i], static_cast<float>(*ref * band::kBandWidth))
+                << "node " << i << " kelvin " << std::setprecision(17) << t;
+        }
+    };
+    for (int i = 0; i <= 16384; ++i) check(400. * std::exp2(i / 768.));
+    for (double t : {399.999, 400., 1.e9, 1.e9 + 1., 1.e-8, 1.e13}) check(t);
+    // Invert the Planck law halfway between adjacent binary32 weights.
+    // These cases exercise the scalar retry even on packed builds.
+    for (int i = 0; i < band::kBandNodes; ++i) {
+        for (float weight : {1.e-6f, 1.f, 1234.f, 1.e7f}) {
+            const double midpoint = .5 * (double(weight) + std::nextafter(weight, 2 * weight));
+            const double x = std::log1p(constants::physical::kPlanckC1 * band::kBandWidth /
+                                        (nodes.fifth[i] * midpoint));
+            const double t = constants::physical::kPlanckC2 / (nodes.metres[i] * x);
+            check(t);
+            check(std::nextafter(t, 0.));
+            check(std::nextafter(t, 2 * t));
+        }
+    }
+}
+
 TEST(SpectralEmissionTest, BlackbodyColourDirection) {
     using namespace sirius::core::spectral;
 

@@ -466,8 +466,14 @@ ordered profiles. Single-profile evidence retains its original shape.
 
 The visible-band blackbody integral shares immutable wavelength factors
 and CIE matching values across temperatures. The same 32 midpoints use
-the scalar Planck evaluator with one temperature logarithm per integral.
-The float XYZ sum follows wavelength order. Within an orbit tile, eight
+the scalar Planck evaluator with one temperature logarithm per integral
+on the portable path. On Linux x86-64, GCC can select AVX2 and FMA at
+runtime for 400 through 10⁹ K in round-to-nearest mode. Groups of four
+wavelengths reduce the exponent by the nearest multiple of ln 2 and
+evaluate expm1 through degree 14 in binary64. Each quadrature weight must
+round to the same binary32 value at both ends of a relative ±2⁻⁴² guard
+interval. An ambiguous weight sends the entire band to the scalar law.
+The float XYZ sum follows wavelength order on both paths. Within an orbit tile, eight
 entries indexed by spatial sample cache disk RGB only when the binary32
 emitted temperature, frequency shift and kelvin scale match bit for bit. Other
 colour parameters are fixed for the tile. Every shutter sample still
@@ -790,6 +796,14 @@ impossible null projection instead of accepting an unchanged non-null state. Sto
 crossings are accumulated before the bounded film-inspired display finish. Vulkan,
 volumetric transfer, and temporal disk blur do not cross this capability
 boundary.
+
+The host and Slang disk integrals each evaluate the 16 Gauss–Legendre
+nodes in radius. In M = 1 units set x = √r and D = x³ − 3x + 2a. Substitution
+of the circular orbit laws gives (E − ΩL) dL/dr = (x⁴ − 6x² + 8ax − 3a²)
+divided by 2rD. The factor −Ω′/(E − ΩL)² reduces to 3/(2rD). Both
+implementations expand about x = a = 1 to reduce cancellation near
+extremal prograde orbits. The independent oracle retains finite differences
+of the original angular momentum and a composite midpoint integral.
 
 The relativistic thin-disk default and physical parity authority remains the
 zero-torque Page-Thorne profile integrated from the declared stable-orbit
