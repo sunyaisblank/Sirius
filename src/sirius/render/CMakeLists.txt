@@ -68,3 +68,13 @@ set_source_files_properties(
     exr_writer.cpp
     PROPERTIES COMPILE_OPTIONS "-w"
 )
+
+# Standalone CPU strip processor for the Python edit assembler. No runtime,
+# GPU or Python headers are required to build this optional target.
+add_library(sirius_blend SHARED EXCLUDE_FROM_ALL sequence_blend.cpp)
+sirius_configure_target(sirius_blend)
+if(MSVC)
+    target_compile_options(sirius_blend PRIVATE /fp:strict)
+else()
+    target_compile_options(sirius_blend PRIVATE -ffp-contract=off)
+endif()

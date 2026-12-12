@@ -134,7 +134,45 @@ def strip_processor():
     return vector_strip
 
 
-def transition_image(outgoing, incoming, transition, step):
+def native_processor(path):
+    """Load the versioned CPU strip processor from an explicitly chosen build."""
+    import ctypes as ct
+
+    library = ct.CDLL(str(path.resolve(strict=True)))
+    try:
+        blend = library.sirius_blend_rgba8_v1
+    except AttributeError as error:
+        raise ValueError("expected a Sirius RGBA8 v1 blend library") from error
+    byte, real, size = ct.c_ubyte, ct.c_double, ct.c_size_t
+    blend.argtypes = (ct.POINTER(byte), ct.POINTER(byte), size, size, ct.POINTER(real),
+                      size, ct.c_int, ct.POINTER(real), ct.POINTER(real), ct.POINTER(byte))
+    blend.restype = ct.c_int
+    light = (real * 256)(*LIGHT)
+    thresholds = (real * 255)(*THRESHOLDS)
+    # Each bin must require at most one comparison in the native quantizer.
+    if any(b - a <= 1 / 4096 for a, b in zip(THRESHOLDS, THRESHOLDS[1:])):
+        raise ValueError("blend thresholds are too close for RGBA8 v1")
+    lower = (byte * 4097)(*(bisect_right(THRESHOLDS, i / 4096) for i in range(4097)))
+
+    def process(left, right, stride, weights, vertical, y):
+        if len(left) != len(right) or stride < 5:
+            raise ValueError("invalid blend strip dimensions")
+        if vertical:
+            weights = weights[y:y + len(left) // stride]
+        mask = (real * len(weights))(*weights)
+        buffer = byte * len(left)
+        status = blend(buffer.from_buffer(left), buffer.from_buffer(right), len(left), stride,
+                       mask, len(mask), vertical, light, thresholds, lower)
+        if status == 2:
+            raise ValueError("transitions require Sirius PNG None or Sub rows")
+        if status:
+            raise ValueError("invalid blend strip dimensions or weights")
+        return left
+
+    return process
+
+
+def transition_image(outgoing, incoming, transition, step, processor=None):
     header, rate, old = outgoing
     if incoming[:2] != (header, rate):
         raise ValueError("frame dimensions or rate changed during transition")
@@ -144,7 +182,8 @@ def transition_image(outgoing, incoming, transition, step):
     stride = width * 4 + 1
     rows = max(1, 65536 // width)
     weights, vertical = mask(transition, step, width, height)
-    processor = strip_processor()
+    if processor is None:
+        processor = strip_processor()
     encoder = zlib.compressobj(1)
     output = bytearray()
     pairs = zip(strips(old, stride, height, rows), strips(incoming[2], stride, height, rows), strict=True)

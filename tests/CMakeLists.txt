@@ -243,3 +243,14 @@ if(SIRIUS_REQUIRE_VULKAN_RUNTIME)
             # repetitions, classifier points or numerical/work criteria.
             TIMEOUT 28800)
 endif()
+
+# The opt-in Python accelerator must match the host interpreter's architecture.
+# An instrumented shared object cannot be loaded in an ordinary Python process.
+if(NOT CMAKE_CROSSCOMPILING AND SIRIUS_SANITIZERS STREQUAL "none")
+    add_custom_target(sirius_blend_check
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/operational/sequence_blend_test.py"
+            "$<TARGET_FILE:sirius_blend>"
+        DEPENDS sirius_blend
+        VERBATIM)
+endif()

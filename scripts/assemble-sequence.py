@@ -17,7 +17,7 @@ import zlib
 
 from spherical_video import spherical_metadata, tag_video
 from sequence_edit import EditRanges, edit_plan, edit_windows, read_edit, source_ranges
-from sequence_transition import transition_image
+from sequence_transition import native_processor, transition_image
 
 
 PNG = b"\x89PNG\r\n\x1a\n"
@@ -126,7 +126,31 @@ def clip_images(rate, window, animations, ranges):
             yield image
 
 
-def edited_images(rate, clips, timeline=None):
+def overlap_images(previous, current, window, processor, workers):
+    # Bound both queued inputs and completed outputs. Emitting the oldest
+    # future first preserves timeline order even when later frames finish early.
+    transition = window.clip.transition
+    steps = range(window.first + 1, window.first + 1 + window.incoming)
+    if workers == 1 or len(steps) <= 1:
+        for step in steps:
+            yield transition_image(next(previous), next(current), transition, step, processor)
+        return
+
+    from collections import deque
+    from concurrent.futures import ThreadPoolExecutor
+
+    pending = deque()
+    with ThreadPoolExecutor(max_workers=min(workers, len(steps))) as pool:
+        for step in steps:
+            pending.append(pool.submit(transition_image, next(previous), next(current),
+                                       transition, step, processor))
+            if len(pending) == workers:
+                yield pending.popleft().result()
+        while pending:
+            yield pending.popleft().result()
+
+
+def edited_images(rate, clips, timeline=None, processor=None, workers=1):
     # Stop at the start of each outgoing overlap. The next clip consumes
     # that tail alongside its own head, without buffering the overlap.
     animations = {}
@@ -139,9 +163,7 @@ def edited_images(rate, clips, timeline=None):
             outgoing = windows[i + 1].incoming if i + 1 < len(windows) else 0
             if previous is not None:
                 with closing(previous):
-                    for step in range(window.incoming):
-                        yield transition_image(next(previous), next(current),
-                                               window.clip.transition, window.first + step + 1)
+                    yield from overlap_images(previous, current, window, processor, workers)
             for _ in range(window.end - window.first - window.incoming - outgoing):
                 yield next(current)
     finally:
@@ -267,7 +289,11 @@ def write_video(path, header, fps, images, threads, crf):
 
 
 def assemble(pattern, output, frames, fps, append, threads, crf, edit=None, spherical=False,
-             pose=None, latitude_fov=None, timeline=None):
+             pose=None, latitude_fov=None, timeline=None, blend_library=None, blend_workers=1):
+    if (blend_library or blend_workers != 1) and not edit:
+        raise ValueError("blend options require --edit")
+    if blend_workers < 1:
+        raise ValueError("--blend-workers must be positive")
     if timeline is not None and not edit:
         raise ValueError("--timeline requires --edit")
     suffix = output.suffix.lower()
@@ -293,7 +319,11 @@ def assemble(pattern, output, frames, fps, append, threads, crf, edit=None, sphe
                 tag_video(pattern, pending, metadata)
                 os.link(pending, output)
             return
-    inputs = edited_images(*edit, timeline) if edit else sources(pattern, frames, fps, append)
+    if edit:
+        processor = native_processor(blend_library) if blend_library else None
+        inputs = edited_images(*edit, timeline, processor, blend_workers)
+    else:
+        inputs = sources(pattern, frames, fps, append)
     header, rate, first = next(inputs)
 
     def images():
@@ -303,7 +333,7 @@ def assemble(pattern, output, frames, fps, append, threads, crf, edit=None, sphe
                 raise ValueError("frame dimensions or rate changed")
             yield pixels
 
-    with tempfile.TemporaryDirectory(dir=output.parent, prefix=".sirius-") as directory:
+    with closing(inputs), tempfile.TemporaryDirectory(dir=output.parent, prefix=".sirius-") as directory:
         pending = Path(directory) / ("animation" + suffix)
         if suffix in (".png", ".apng"):
             write_animation(pending, header, rate, images())
@@ -329,6 +359,10 @@ def main():
     parser.add_argument("--edit", type=Path, help="JSON edit list of numbered frames and/or APNG shots")
     parser.add_argument("--timeline", type=int, nargs=2, metavar=("FIRST", "END"),
                         help="select output frames of --edit, excluding END")
+    parser.add_argument("--blend-library", type=Path,
+                        help="use a trusted local sirius_blend shared library for transitions")
+    parser.add_argument("--blend-workers", type=int, default=1,
+                        help="maximum simultaneous transition frames (default 1)")
     parser.add_argument("--plan", action="store_true", help="list required source ranges without reading images")
     parser.add_argument("--frames", type=int, nargs=2, metavar=("FIRST", "END"),
                         help="absolute frame range, excluding END")
@@ -350,7 +384,8 @@ def main():
             parser.error("--edit supplies its own sources, frames and fps")
         edit = read_edit(args.edit) if args.edit else None
         if args.plan:
-            if (not edit or args.output or args.threads is not None or args.crf is not None
+            if (not edit or args.output or args.blend_library or args.blend_workers != 1
+                    or args.threads is not None or args.crf is not None
                     or args.spherical or args.sphere_pose or args.latitude_fov is not None):
                 parser.error("--plan requires --edit without output options")
             print(json.dumps(edit_plan(*edit, args.timeline), indent=2))
@@ -358,7 +393,8 @@ def main():
         if not args.output or not (args.pattern or edit):
             parser.error("supply input or --edit and -o OUTPUT")
         assemble(args.pattern, args.output, args.frames, args.fps, args.append, args.threads, args.crf, edit,
-                 args.spherical, args.sphere_pose, args.latitude_fov, args.timeline)
+                 args.spherical, args.sphere_pose, args.latitude_fov, args.timeline,
+                 args.blend_library, args.blend_workers)
     except (OSError, ValueError, argparse.ArgumentTypeError) as error:
         parser.error(str(error))
 

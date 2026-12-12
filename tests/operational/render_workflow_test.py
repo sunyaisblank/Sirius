@@ -461,6 +461,56 @@ class RenderWorkflowTest(unittest.TestCase):
         self.assertEqual(raw[:9], bytes([0, 10, 20, 255, 255, 13, 27, 63, 255]))
         self.assertEqual(raw[-len(b):], b)
 
+    def test_threaded_blending_limits_read_ahead_and_keeps_frame_order(self):
+        from sequence_edit import Clip, ClipWindow, Transition
+        from threading import Event
+
+        spec = importlib.util.spec_from_file_location("assembler", ROOT / "scripts/assemble-sequence.py")
+        movie = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(movie)
+        clip = Clip(self.root / "source", 0, 12, False, 1, Transition(10))
+        window = ClipWindow(1, clip, 0, 2, 10)
+        seen = []
+        second = Event()
+
+        def inputs():
+            for i in range(2, 10):
+                seen.append(i)
+                yield i
+
+        def delayed(old, new, transition, step, processor):
+            if step == 3:
+                self.assertTrue(second.wait(5))
+            if step == 4:
+                second.set()
+            return old, new, step
+
+        with patch.object(movie, "transition_image", delayed):
+            frames = movie.overlap_images(inputs(), iter(range(2, 10)), window, None, 2)
+            self.assertEqual(next(frames), (2, 2, 3))
+            self.assertEqual(seen, [2, 3])
+            self.assertEqual(list(frames), [(i, i, i + 1) for i in range(3, 10)])
+
+    def test_failed_parallel_transition_does_not_publish_a_partial_film(self):
+        from sequence_edit import Clip, Transition
+        spec = importlib.util.spec_from_file_location("assembler", ROOT / "scripts/assemble-sequence.py")
+        movie = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(movie)
+        source, output = self.root / "take.png", self.root / "cut.png"
+        header = struct.pack(">II5B", 1, 1, 8, 6, 0, 0, 0)
+        good = zlib.compress(bytes([0, 200, 10, 5, 255]))
+        bad = zlib.compress(bytes([4, 200, 10, 5, 255]))
+        movie.write_animation(source, header, movie.frame_rate("24"), [good]*5 + [bad, good])
+        edit = (24, [Clip(source, 0, 4, False, 1),
+                     Clip(source, 4, 7, False, 1, Transition(3))])
+        for options, error in [({"blend_workers": 0}, ValueError),
+                               ({"blend_library": self.root / "absent.so"}, OSError),
+                               ({"blend_workers": 3}, ValueError)]:
+            with self.assertRaises(error):
+                movie.assemble(None, output, None, None, [], None, None, edit, **options)
+            self.assertFalse(output.exists())
+            self.assertFalse(list(self.root.glob(".sirius-*")))
+
     def test_transition_validation_and_atomic_output(self):
         from sequence_edit import read_edit
         spec = importlib.util.spec_from_file_location("assembler", ROOT / "scripts/assemble-sequence.py")

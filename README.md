@@ -1318,6 +1318,36 @@ scene-linear EXRs for scientific comparisons. NumPy is optional and
 accelerates large blends. The standard-library path uses the same transfer
 thresholds and weights.
 
+#### Accelerating transition assembly
+
+For large transitions, build and check the optional CPU library with a
+native preset. This target needs neither GPU kernels nor Python development
+headers. Use the library from your own trusted build, with the same CPU
+architecture as the Python interpreter.
+
+```bash
+cmake --preset linux-gcc
+cmake --build --preset linux-gcc --target sirius_blend_check
+python3 scripts/assemble-sequence.py --edit scripts/edits/kerr-light-hd.json \
+  --timeline 91 113 --blend-workers 4 \
+  --blend-library bin/linux-gcc/src/sirius/render/libsirius_blend.so \
+  -o renders/light-window.png
+```
+
+The example needs the 1080p source shots listed in the edit. On other
+platforms pass the corresponding built shared library (`.dylib` or `.dll`).
+The check target uses a native, test-enabled preset without sanitizers.
+The native path receives the same mask, linear-light table and rounding
+thresholds as the Python path. An explicitly requested library must load
+successfully. Omit `--blend-library` to use NumPy when available or plain Python.
+
+`--blend-workers` bounds the number of transition frames in flight. Start
+with one (the default) for low memory use and increase it for large overlaps.
+Each worker can retain two compressed input frames, a compressed output
+and temporary scanline buffers. Results are emitted in timeline order.
+The setting also works without the library. Plain cuts use no worker pool.
+MP4 encoding uses its own `--threads` budget.
+
 #### Camera motion blur
 
 Frames are instantaneous by default. To integrate camera motion, add
