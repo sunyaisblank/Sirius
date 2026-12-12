@@ -45,18 +45,22 @@ class CameraSequence {
         double control1 = 0;
         double control2 = 0;
     };
-    struct Track {
-        void (*apply)(SiriusConfig&, double);
+    struct Keyframes {
         std::vector<Key> keys;
         double Evaluate(double frame) const;
+    };
+    struct Track {
+        void (*apply)(SiriusConfig&, double);
+        Keyframes curve;
     };
     struct Shot {
         ShotInfo info;
         std::string lens;
         std::vector<Track> tracks;
+        std::optional<Keyframes> disk_frame;
         SiriusConfig Evaluate(const SiriusConfig& base, double local_frame) const;
     };
-    static std::vector<Track> ParseTracks(const nlohmann::json& tracks, int frames);
+    void ParseTracks(Shot& shot, const nlohmann::json& tracks) const;
     const Shot& FindShot(double frame) const;
     std::vector<Shot> shots_;
     std::vector<core::OrbitingSpot> spots_;

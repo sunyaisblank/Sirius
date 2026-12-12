@@ -626,6 +626,16 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     EXPECT_EQ(plan({"-a", "0.9", "--no-disk"}).at("success"), false);
     EXPECT_EQ(plan({"-a", "0"}).at("success"), false);
     EXPECT_EQ(plan({"-a", "0.9", "--volumetric"}).at("success"), false);
+    // Frozen disk time coalesces identical poses. Reverse playback keeps
+    // the distinct arrival times on the same transfer map.
+    std::ofstream(program) << R"({"fps":24,"frames":8,
+        "diskSpot":{"radiusM":6,"radialSigmaM":1,"angularSigmaDegrees":15,
+                    "initialAzimuthDegrees":90,"temperatureRatio":2,"timePerFrameM":1},
+        "shutter":{"samples":4,"angle":180},"tracks":{"diskFrame":[[0,8],[3,2],[7,2]]}})";
+    const auto retimed = plan({"-a", "0.9", "--orbit-cache-mib", "317", "--frames", "2", "5"});
+    EXPECT_EQ(retimed.at("camera_poses"), 4 + 3 + 1);
+    EXPECT_EQ(retimed.at("orbit_cache").at("builds_if_enabled"), 1);
+    EXPECT_EQ(retimed.at("batched_shutter_frames"), 3);
     EXPECT_EQ(std::distance(std::filesystem::directory_iterator(dir.path()),
                             std::filesystem::directory_iterator{}),
               1);

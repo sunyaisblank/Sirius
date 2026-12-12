@@ -42,6 +42,46 @@ TEST(CameraSequence, DiskSpotClockSpansCutsAndShutterSubframes) {
     }
 }
 
+TEST(CameraSequence, RetimeDiskIndependentlyAtEachShutterSample) {
+    const auto read = [](const nlohmann::json& program) {
+        std::istringstream input(program.dump());
+        return CameraSequence::Read(input);
+    };
+    auto program = nlohmann::json::parse(R"({"fps":24,
+      "diskSpot":{"radiusM":8,"radialSigmaM":1,"angularSigmaDegrees":30,
+                  "initialAzimuthDegrees":90,"temperatureRatio":2,"timePerFrameM":4},
+      "shutter":{"samples":2,"angle":180},
+      "shots":[{"name":"before","frames":3,"tracks":{"azimuth":[[0,0]]}},
+               {"name":"reverse","frames":5,"tracks":{"azimuth":[[0,0],[4,40]],
+                    "diskFrame":[[0,6],[2,2,"hold"],[4,-1]]}},
+               {"name":"after","frames":2,"tracks":{"azimuth":[[0,90]]}}]})");
+    const auto sequence = read(program);
+    ASSERT_TRUE(sequence) << sequence.error();
+    EXPECT_EQ(sequence->ObserverTime(2, 1), 8.5);
+    EXPECT_EQ(sequence->ObserverTime(3, 0), 24);
+    EXPECT_EQ(sequence->ObserverTime(4, 0), 17);
+    EXPECT_EQ(sequence->ObserverTime(4), 16);
+    EXPECT_EQ(sequence->ObserverTime(4, 1), 15);
+    EXPECT_EQ(sequence->ObserverTime(6, 0), 8);
+    EXPECT_EQ(sequence->ObserverTime(6, 1), 8);
+    EXPECT_EQ(sequence->SampleShutter(SiriusConfig::Defaults(), 6, 1).observer.azimuth, 31.25);
+    EXPECT_EQ(sequence->ObserverTime(7, 0), 8);
+    EXPECT_EQ(sequence->ObserverTime(7, 1), -4);
+    EXPECT_EQ(sequence->ObserverTime(8, 0), 31.5);
+
+    auto& tracks = program["shots"][1]["tracks"];
+    tracks = nlohmann::json::parse(R"({"diskFrame":[[0,0,["bezier",0,4]],[4,4]]})");
+    const auto ramp = read(program);
+    ASSERT_TRUE(ramp) << ramp.error();
+    EXPECT_EQ(ramp->ObserverTime(4), 2.5);
+    auto missing = program;
+    missing.erase("diskSpot");
+    EXPECT_FALSE(read(missing));
+    program["diskSpot"]["timePerFrameM"] = 1e300;
+    tracks["diskFrame"][0][2][1] = 1e20;
+    EXPECT_FALSE(read(program));
+}
+
 TEST(CameraSequence, DiskSpotsShareOneClockAndCombineOnlyExcessFlux) {
     using namespace sirius::core;
     const auto json = nlohmann::json::parse(R"({"fps":24,"shots":[

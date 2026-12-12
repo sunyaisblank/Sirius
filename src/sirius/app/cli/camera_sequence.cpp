@@ -195,8 +195,11 @@ std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& in
             if (shot.info.frames == 0 || shot.info.frames > 100000000 - sequence.frames_)
                 throw std::invalid_argument(
                     "shot duration must be positive and timeline at most 100000000 frames");
-            shot.tracks = ParseTracks(entry.at("tracks"), shot.info.frames);
+            sequence.ParseTracks(shot, entry.at("tracks"));
             sequence.frames_ += shot.info.frames;
+            if (!shot.disk_frame && !sequence.spots_.empty() &&
+                !std::isfinite(sequence.frames_ * sequence.spots_.front().time_per_frame_m))
+                throw std::invalid_argument("diskSpot time exceeds the represented range");
             sequence.shots_.push_back(std::move(shot));
         };
         if (timeline) {
@@ -214,29 +217,28 @@ std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& in
         } else {
             append(root);
         }
-        if (!std::isfinite(sequence.ObserverTime(sequence.frames_)))
-            return std::unexpected("diskSpot time exceeds the represented range");
         return sequence;
     } catch (const std::exception& error) {
         return std::unexpected(error.what());
     }
 }
 
-std::vector<CameraSequence::Track> CameraSequence::ParseTracks(const Json& tracks, int frames) {
-    std::vector<Track> result;
+void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) const {
     if (!tracks.is_object() || tracks.empty())
         throw std::invalid_argument("expected camera tracks");
     for (const auto& [name, keys] : tracks.items()) {
         auto channel = kChannels.find(name);
-        if (channel == kChannels.end()) throw std::invalid_argument("unknown track " + name);
+        if (name != "diskFrame" && channel == kChannels.end())
+            throw std::invalid_argument("unknown track " + name);
         if (!keys.is_array() || keys.empty())
             throw std::invalid_argument(name + " requires at least one key");
-        Track track{channel->second, {}};
+        Keyframes track;
         for (const auto& key : keys) {
             if (!key.is_array() || (key.size() != 2 && key.size() != 3) || !TrackValue(key[1]))
                 throw std::invalid_argument(name + " expects [frame, value, optional curve]");
             const int frame = Index(key[0]);
-            if (frame >= frames || (!track.keys.empty() && frame <= track.keys.back().frame))
+            if (frame >= shot.info.frames ||
+                (!track.keys.empty() && frame <= track.keys.back().frame))
                 throw std::invalid_argument(name + " key indices must increase within the shot");
             Key parsed{frame, key[1].get<double>()};
             if (key.size() == 3) {
@@ -257,9 +259,20 @@ std::vector<CameraSequence::Track> CameraSequence::ParseTracks(const Json& track
         }
         if (track.keys.back().outgoing == Curve::Bezier)
             throw std::invalid_argument(name + " bezier segment needs an end key");
-        result.push_back(std::move(track));
+        if (name == "diskFrame") {
+            if (spots_.empty())
+                throw std::invalid_argument("diskFrame requires diskSpot or diskSpots");
+            // All supported curves stay within the convex hull of their keys and controls.
+            const double step = spots_.front().time_per_frame_m;
+            for (const auto& key : track.keys)
+                for (double value : {key.value, key.control1, key.control2})
+                    if (!std::isfinite(value * step))
+                        throw std::invalid_argument("diskFrame exceeds the represented time range");
+            shot.disk_frame = std::move(track);
+        } else {
+            shot.tracks.push_back({channel->second, std::move(track)});
+        }
     }
-    return result;
 }
 
 const CameraSequence::ShotInfo* CameraSequence::NamedShot(const std::string& name) const {
@@ -272,8 +285,13 @@ const CameraSequence::ShotInfo* CameraSequence::NamedShot(const std::string& nam
 
 double CameraSequence::ObserverTime(int frame, int sample) const {
     if (spots_.empty()) return 0;
-    const double offset = sample < 0 ? 0 : ShotAt(frame).shutter.Offset(sample);
-    return (frame + offset) * spots_.front().time_per_frame_m;
+    const auto& shot = FindShot(frame);
+    const double offset = sample < 0 ? 0 : shot.info.shutter.Offset(sample);
+    // Keys use local playback frames. Values always address the shared disk clock.
+    const double source = shot.disk_frame
+                              ? shot.disk_frame->Evaluate((frame - shot.info.first) + offset)
+                              : frame + offset;
+    return source * spots_.front().time_per_frame_m;
 }
 
 double CameraSequence::Shutter::Offset(int sample) const {
@@ -292,7 +310,7 @@ const CameraSequence::ShotInfo& CameraSequence::ShotAt(int frame) const {
     return FindShot(frame).info;
 }
 
-double CameraSequence::Track::Evaluate(double frame) const {
+double CameraSequence::Keyframes::Evaluate(double frame) const {
     auto right = std::upper_bound(keys.begin(), keys.end(), frame,
                                   [](double index, const Key& key) { return index < key.frame; });
     if (right == keys.begin()) return keys.front().value;
@@ -329,7 +347,7 @@ SiriusConfig CameraSequence::Shot::Evaluate(const SiriusConfig& base, double loc
         config.observer.lens_model = lens;
         ApplyCompatibleLensDefaults(config.observer);
     }
-    for (const auto& track : tracks) track.apply(config, track.Evaluate(local_frame));
+    for (const auto& track : tracks) track.apply(config, track.curve.Evaluate(local_frame));
     return config;
 }
 

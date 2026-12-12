@@ -379,8 +379,9 @@ python3 scripts/assemble-sequence.py 'renders/kerr-hotspot/hot-{frame}.png' \
 Add a top-level `diskSpot` object for one spot or a nonempty `diskSpots`
 array of these objects for several. Use one form per track program or
 shot timeline. All spots must share the same `timePerFrameM`.
-The emission clock runs through cuts, holds and independently rendered ranges.
-Frame zero is the origin of observer time. The centred shutter can sample
+By default observer time follows the global playback frame across cuts,
+holds and independently rendered ranges. Source frame zero sets the
+origin of observer time. The centred shutter can sample
 negative times. Playback fps and the physical time step are independent.
 
 | Field | Meaning |
@@ -390,7 +391,7 @@ negative times. Playback fps and the physical time step are independent.
 | `angularSigmaDegrees` | Angular standard deviation in (0, 180] degrees |
 | `initialAzimuthDegrees` | Centre at the reference epoch in the ingoing Cartesian XY plane, from −360 to 360 degrees |
 | `temperatureRatio` | Peak emitted temperature divided by local steady temperature, at least 1 |
-| `timePerFrameM` | Positive interval between frame centres in geometric time units of M |
+| `timePerFrameM` | Positive interval between source frames in geometric time units of M |
 
 The six fields above are required. The following controls are optional.
 
@@ -447,6 +448,34 @@ a Kerr or Schwarzschild TrueColor thin disk with a sky texture and an
 optional camera shutter. The legacy disk motion
 blur switch remains unsupported. Use EXR for linear radiance and per-frame
 model and shutter metadata.
+
+#### Speed ramps, freezes and rewind
+
+The [six-second Kerr rewind](scripts/scenes/kerr-rewind.json) moves through
+84 source frames in two seconds, holds the disk clock while the camera
+sweeps through 80 degrees, then runs the disk backwards. It reuses the
+same transfer map as the Kerr hot spot.
+
+```bash
+sirius render --cpu -m Kerr -a 0.9 -w 128 -h 128 -s 1 --tile-size 16 \
+  --sequence scripts/scenes/kerr-rewind.json --orbit-cache-mib 1 \
+  --orbit-map-in renders/parts/hot.map -o 'renders/parts/back-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/parts/back-{frame}.png' \
+  --frames 0 144 --fps 24 -o renders/parts/back.png
+```
+
+Add `diskFrame` to the `tracks` of a shot with `diskSpot` or `diskSpots`.
+Each key pairs a local playback frame with an absolute source frame.
+Source frames can be fractional or negative. All camera curves work here,
+including Bézier controls in source frames. Equal values joined linearly
+freeze the clock. A `hold` followed by a different value jumps at the key.
+Omitting the track restores the global playback frame as the source frame.
+
+Each shutter sample evaluates the track separately. Sirius multiplies the
+source frame by `timePerFrameM` to get the observer time in M, then applies
+each ray's travel delay to evaluate emission. The camera and shutter still
+follow playback time. This is an editing control. Rewind leaves the orbital
+physics and light propagation unchanged.
 
 #### Multi-shot timelines
 
