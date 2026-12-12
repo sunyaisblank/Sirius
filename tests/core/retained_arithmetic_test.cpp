@@ -1,13 +1,16 @@
 #include "sirius/core/first_order_number.h"
 #include "sirius/core/metrics/outgoing_kerr_schild.h"
 #include "sirius/core/twofold.h"
+#include "sirius/core/twofold_lanes.h"
 
 #include <gtest/gtest.h>
 
 #include "support/cpu_critical/metric_reference.h"
 
+#include <bit>
 #include <cmath>
 #include <limits>
+#include <random>
 
 namespace sirius::test {
 using namespace sirius::core;
@@ -93,6 +96,69 @@ TEST(RetainedArithmetic, ProductsCrossGuardedScaleWithoutDroppingLimbs) {
     }
     EXPECT_FALSE(
         std::isfinite((Twofold(std::numeric_limits<double>::max()) * Twofold(2.0)).Rounded()));
+}
+
+#ifdef SIRIUS_PACK_VARIATIONS
+namespace {
+using Row = std::array<Twofold, 4>;
+
+// Keep the vector ABI inside the targeted function even in unoptimized tests.
+__attribute__((target("avx2,fma"), optimize("fp-contract=off"))) std::array<Row, 3>
+PackedArithmetic(Twofold factor, const Row& a, const Row& b) {
+    using core::detail::TwofoldLanes;
+    const auto left = TwofoldLanes::Load(a);
+    const auto right = TwofoldLanes::Load(b);
+    return {(factor * right).Store(), (left + right).Store(), (left - right).Store()};
+}
+}  // namespace
+#endif
+
+TEST(RetainedArithmetic, FourVariationLanesKeepScalarLimbsAndExceptionalProducts) {
+#ifdef SIRIUS_PACK_VARIATIONS
+    if (!core::detail::CanPackVariations()) GTEST_SKIP() << "requires AVX2 and FMA";
+    const auto compare = [](double actual, double expected) {
+        if (std::isnan(expected)) {
+            EXPECT_TRUE(std::isnan(actual));
+        } else {
+            EXPECT_EQ(std::bit_cast<std::uint64_t>(actual), std::bit_cast<std::uint64_t>(expected));
+        }
+    };
+    const auto verify = [&](Twofold scale, const Row& a, const Row& b) {
+        const auto rows = PackedArithmetic(scale, a, b);
+        for (int k = 0; k < 4; ++k) {
+            const Twofold expected[] = {scale * b[k], a[k] + b[k], a[k] - b[k]};
+            for (int i = 0; i < 3; ++i) {
+                compare(rows[i][k].hi, expected[i].hi);
+                compare(rows[i][k].lo, expected[i].lo);
+            }
+        }
+    };
+    const Row ordinary{Twofold(1, 0x1p-400), Twofold(1, -0x1p-400), -Twofold(1),
+                       Twofold(3, 0x1p-54)};
+    const Row exceptional{0., -0., std::numeric_limits<double>::denorm_min(),
+                          std::numeric_limits<double>::max()};
+    for (const auto scale :
+         {Twofold(0), Twofold(-1), Twofold(1, 0x1p-400), Twofold(0x1p-900), Twofold(0x1p900)}) {
+        verify(scale, ordinary, ordinary);
+        verify(scale, ordinary, exceptional);
+        verify(scale, exceptional, ordinary);
+    }
+    std::mt19937_64 generator(471);
+    const auto sample = [&] {
+        const int exponent = static_cast<int>(generator() % 1101) - 550;
+        const auto limb = [&](int e) {
+            return std::ldexp(static_cast<double>(static_cast<std::int32_t>(generator())), e - 32);
+        };
+        return Twofold(limb(exponent), limb(exponent - 54));
+    };
+    for (int i = 0; i < 1024; ++i) {
+        const Row a{sample(), sample(), sample(), sample()};
+        const Row b{sample(), sample(), Twofold(sample().hi), -a[3]};
+        verify(i % 2 ? sample() : Twofold(sample().hi), a, b);
+    }
+#else
+    GTEST_SKIP() << "no packed variation implementation on this build";
+#endif
 }
 
 TEST(RetainedArithmetic, CartesianGradientMatchesIndependentRationalValues) {

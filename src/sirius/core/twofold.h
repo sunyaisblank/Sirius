@@ -1,5 +1,7 @@
 #pragma once
+#include <bit>
 #include <cmath>
+#include <cstdint>
 
 #if defined(_MSC_VER)
 #define SIRIUS_TWOFOLD_INLINE __forceinline
@@ -16,6 +18,8 @@ namespace sirius::core {
 // Operations require ordinary IEEE arithmetic (no reassociation/fast-math);
 // callers reject nonfinite results before publishing a physical state.
 struct Twofold {
+    static constexpr double kProductMinimum = 0x1p-900;
+    static constexpr double kProductMaximum = 0x1p900;
     double hi = 0, lo = 0;
     Twofold(double value = 0) : hi(value) {}
     // Establish the normalized representation once, including a leading zero.
@@ -48,12 +52,18 @@ struct Twofold {
     static SIRIUS_TWOFOLD_INLINE Twofold FastSum(double a, double b) {
         const double s = a + b;
         const double e = b - (s - a);
-        if (s == 0 && e == 0) return {};
         return Raw(s, e);
     }
     // The short product keeps its leading error-free transform away from
     // overflow and underflow. Extreme products retain the general fallback.
-    static bool ProductRange(double p) { return std::abs(p) >= 0x1p-900 && std::abs(p) <= 0x1p900; }
+    static bool ProductRange(double p) {
+        // Positive IEEE binary64 encodings are ordered by magnitude. The
+        // unsigned subtraction also excludes zero, subnormals and NaNs.
+        constexpr auto low = std::bit_cast<std::uint64_t>(kProductMinimum);
+        constexpr auto high = std::bit_cast<std::uint64_t>(kProductMaximum);
+        const auto magnitude = std::bit_cast<std::uint64_t>(p) & 0x7fffffffffffffffULL;
+        return magnitude - low <= high - low;
+    }
 
     // Keep the exceptional four-product path out of the inlined stage
     // contractions. Its independently rounded terms cover extreme scales.
@@ -70,7 +80,11 @@ struct Twofold {
         if (b.hi == 0 && std::isfinite(a.hi)) return a;
         const auto s = Sum(a.hi, b.hi), t = Sum(a.lo, b.lo);
         const auto v = FastSum(s.hi, s.lo + t.hi);
-        return FastSum(v.hi, t.lo + v.lo);
+        // Only the published sum needs canonical zero. Guarded products
+        // have a nonzero normal leading limb and cannot cancel it.
+        const auto result = FastSum(v.hi, t.lo + v.lo);
+        if (result.hi == 0 && result.lo == 0) return {};
+        return result;
     }
     friend SIRIUS_TWOFOLD_INLINE Twofold operator-(Twofold a) { return Raw(-a.hi, -a.lo); }
     friend SIRIUS_TWOFOLD_INLINE Twofold operator-(Twofold a, Twofold b) { return a + -b; }
@@ -92,18 +106,20 @@ struct Twofold {
         return ExtendedProduct(a, b);
     }
     friend SIRIUS_TWOFOLD_INLINE Twofold operator*(Twofold a, double b) {
+        const double scaled = a.hi * b;
+        if (ProductRange(scaled)) {
+            const double magnitude = std::abs(b);
+            if (magnitude == 1) return b == 1 ? a : -a;
+            if (magnitude == .5 || magnitude == 2) {
+                const double low = a.lo * b;
+                return Raw(scaled, low == 0 ? 0 : low);
+            }
+            return FastSum(scaled, std::fma(a.lo, b, std::fma(a.hi, b, -scaled)));
+        }
         if ((a.hi == 0 || b == 0) && std::isfinite(a.hi) && std::isfinite(b)) return {};
         if (b == 1 && std::isfinite(a.hi)) return a;
         if (b == -1 && std::isfinite(a.hi)) return -a;
-        const double scaled = a.hi * b;
-        // These binary scalings are exact in the guarded normal range.
-        if ((b == .5 || b == -.5 || b == 2 || b == -2) && ProductRange(scaled)) {
-            const double low = a.lo * b;
-            return Raw(scaled, low == 0 ? 0 : low);
-        }
-        const auto leading = Product(a.hi, b);
-        if (ProductRange(leading.hi)) return FastSum(leading.hi, std::fma(a.lo, b, leading.lo));
-        return leading + Product(a.lo, b);
+        return Product(a.hi, b) + Product(a.lo, b);
     }
     friend SIRIUS_TWOFOLD_INLINE Twofold operator*(double a, Twofold b) { return b * a; }
     friend SIRIUS_TWOFOLD_INLINE Twofold operator/(Twofold a, Twofold b) {

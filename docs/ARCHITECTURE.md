@@ -348,7 +348,12 @@ nonzero. Its residual comes from an explicit fused multiply-add. Extreme
 products retain all four separate limb products. On Linux x86-64, GCC
 dispatches the first-order metric arithmetic and RK45 contractions to FMA
 implementations on capable processors. Ordinary expression contraction
-remains disabled. The Hessian contraction halves a binary64 coefficient
+remains disabled. On processors with AVX2 and FMA the RK45 Jacobian
+acts on the four film and pupil variations in parallel, one per lane.
+Each lane keeps the scalar summation order and both limbs. A product
+outside the guarded range sends the group through scalar multiplication,
+with a shortcut for a zero coefficient and finite inputs. Other builds
+and processors use the scalar Jacobian. The Hessian contraction halves a binary64 coefficient
 directly only when the scaled result is guaranteed normal.
 
 Both renderer paths share the 20,000-attempt render ceiling and the same host trace-domain,

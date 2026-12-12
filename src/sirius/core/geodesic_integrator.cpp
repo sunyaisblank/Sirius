@@ -14,6 +14,7 @@
 #include "sirius/core/constants.h"
 #include "sirius/core/trace_boundary.h"
 #include "sirius/core/twofold.h"
+#include "sirius/core/twofold_lanes.h"
 
 #include <algorithm>
 #include <cmath>
@@ -631,6 +632,45 @@ struct PhaseVariation {
 };
 using PhaseVariations = std::array<PhaseVariation, 4>;
 
+#ifdef SIRIUS_PACK_VARIATIONS
+using detail::TwofoldLanes;
+
+__attribute__((target("avx2,fma"))) static TwofoldLanes Gather(const PhaseVariations& columns,
+                                                               int i,
+                                                               WideVector PhaseVariation::*member) {
+    return TwofoldLanes::Load({(columns[0].*member)(i), (columns[1].*member)(i),
+                               (columns[2].*member)(i), (columns[3].*member)(i)});
+}
+__attribute__((target("avx2,fma"))) static void Scatter(TwofoldLanes row, PhaseVariations& columns,
+                                                        int i, WideVector PhaseVariation::*member) {
+    const auto values = row.Store();
+    for (int k = 0; k < 4; ++k) (columns[k].*member)(i) = values[k];
+}
+
+// Apply each Hamiltonian Jacobian block to all four film and pupil
+// directions, preserving the scalar component order within each lane.
+__attribute__((target("avx2,fma"))) static void ApplyPackedJacobian(
+    const Twofold first[4][4], const Twofold second[4][4], const Tensor<Twofold, 4, 4>& inverse,
+    const PhaseVariations& columns, PhaseVariations& rhs) {
+    TwofoldLanes x[4], covector[4], dx[4]{};
+    for (int i = 0; i < 4; ++i) x[i] = Gather(columns, i, &PhaseVariation::x);
+    for (int a = 0; a < 4; ++a) {
+        covector[a] = Gather(columns, a, &PhaseVariation::p);
+        for (int axis = 0; axis < 4; ++axis) covector[a] = covector[a] - first[axis][a] * x[axis];
+    }
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < 4; ++j) dx[i] = dx[i] + inverse(i, j) * covector[j];
+        Scatter(dx[i], rhs, i, &PhaseVariation::x);
+    }
+    for (int mu = 0; mu < 4; ++mu) {
+        TwofoldLanes value{};
+        for (int axis = 0; axis < 4; ++axis)
+            value = value + (first[mu][axis] * dx[axis] + second[mu][axis] * x[axis]);
+        Scatter(value, rhs, mu, &PhaseVariation::p);
+    }
+}
+#endif
+
 // Private to one attempted interval. The full and first half trials share
 // their exact initial state. At the projected midpoint only the geometry
 // transfers to the second half, never the unprojected stage-seven tangent.
@@ -741,6 +781,14 @@ bool EvaluateVariationStage(IMetric& metric, const Vec4& position, const WideVec
                     }
                 }
     }
+#ifdef SIRIUS_PACK_VARIATIONS
+    if (detail::CanPackVariations()) {
+        ApplyPackedJacobian(first_contraction, second_contraction, inverse, columns, rhs);
+        for (const auto& column : rhs)
+            if (!FiniteVector(column.x) || !FiniteVector(column.p)) return false;
+        return true;
+    }
+#endif
     for (std::size_t column = 0; column < columns.size(); ++column) {
         WideVector covector = columns[column].p;
         for (int a = 0; a < 4; ++a)
