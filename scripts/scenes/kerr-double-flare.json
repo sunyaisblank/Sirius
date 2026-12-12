@@ -1,0 +1,22 @@
+{
+  "frames": 144,
+  "fps": 24,
+  "shutter": {"angle": 216, "samples": 6},
+  "diskSpot": {
+    "radiusM": 7.5,
+    "radialSigmaM": 1.3,
+    "angularSigmaDegrees": 26,
+    "initialAzimuthDegrees": 160,
+    "temperatureRatio": 2.5,
+    "timePerFrameM": 1.2,
+    "rotation": "keplerian",
+    "epochM": 30,
+    "envelopeM": [[-48, 0, "smooth"], [-8, 0.75, "smooth"], [26, 0.12, "smooth"], [54, 1, "smooth"], [126, 0]]
+  },
+  "tracks": {
+    "azimuth": [[0, -42, ["bezier", -42, 68]], [143, 68]],
+    "inclination": [[0, 65]],
+    "distance": [[0, 30]],
+    "fov": [[0, 52]]
+  }
+}

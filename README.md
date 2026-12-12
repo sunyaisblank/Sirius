@@ -278,8 +278,8 @@ reuses the stationary disk radiance and transforms each escaped ray into
 the new local observer frame before filtering the sky texture. This
 preserves the individual spatial and shutter samples. Changes to inclination,
 distance, optics, velocity, sampling, disk or metric settings require a fresh
-map. Display exposure can vary freely. Each process builds its own map,
-so keep a long orbit together on one worker when possible.
+map. Display exposure can vary freely. By default each process builds
+its own map.
 
 `--orbit-cache-mib` limits the host memory for one map. At 40 bytes per
 pixel per spatial sample, 1920 × 1080 at 4 spp needs 317 MiB, in addition
@@ -290,6 +290,49 @@ Use TrueColor with a sky texture and either a stationary thin disk or no
 disk. Point catalogues, bundles and volumetric emission require the full
 path. The cache is off by default. Independent integrations at other
 azimuths can differ numerically, particularly near critical rays.
+
+#### Sharing a CPU orbit map across runs
+
+Render the first frame once, then reuse its map for later ranges, retries
+or edits to the spot profile. This example splits the same four-second
+clip across two processes. Both commands use absolute frame numbers.
+
+```bash
+mkdir -p renders/parts
+sirius render --cpu -m Kerr -a 0.9 -w 128 -h 128 -s 1 --tile-size 16 \
+  --sequence scripts/scenes/kerr-hotspot.json --orbit-cache-mib 1 \
+  --frames 0 1 --orbit-map-out renders/parts/hot.map -o 'renders/parts/hot-{frame}.png'
+sirius render --cpu -m Kerr -a 0.9 -w 128 -h 128 -s 1 --tile-size 16 \
+  --sequence scripts/scenes/kerr-hotspot.json --orbit-cache-mib 1 \
+  --frames 1 96 --orbit-map-in renders/parts/hot.map -o 'renders/parts/hot-{frame}.png'
+```
+
+Choose one file option per invocation. The selected range must use one
+map across every shutter sample. For changes of geometry, select separate
+ranges or omit the file options. Export publishes after the first completed
+frame and requires an existing directory with hard link support. Existing
+maps and staging files are never replaced. If publication fails, the first
+frame remains on disk.
+
+Add `--plan-sequence` to the input command to check the entire map before
+rendering, without allocating the sample buffer. A matching map gives zero
+planned builds. Each worker still needs its own memory budget. Use trusted
+maps from the same CPU build for reproducibility. The checksum detects
+corruption and does not establish the producer's identity. Vulkan maps stay
+in memory.
+
+The [double flare](scripts/scenes/kerr-double-flare.json) reuses that
+same map for a different six-second shot. It moves the camera through
+110 degrees, changes the shutter and drives two heating pulses through
+a shearing disk. Once `hot.map` exists, try
+
+```bash
+sirius render --cpu -m Kerr -a 0.9 -w 128 -h 128 -s 1 --tile-size 16 \
+  --sequence scripts/scenes/kerr-double-flare.json --orbit-cache-mib 1 \
+  --orbit-map-in renders/parts/hot.map -o 'renders/parts/flare-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/parts/flare-{frame}.png' \
+  --frames 0 144 --fps 24 -o renders/parts/flare.png
+```
 
 #### Evolving disk emission
 

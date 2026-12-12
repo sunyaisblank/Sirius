@@ -74,6 +74,8 @@ Render a black hole visualization using geodesic ray tracing.
 Sequence Options:
   --sequence <file>         Camera tracks or shots in JSON. Use {frame} in the output filename.
   --plan-sequence           Check the selected range and estimate orbit reuse without rendering
+  --orbit-map-in <file>     Verify and load a saved CPU map for the selected range
+  --orbit-map-out <file>    Save the first completed CPU map without overwriting
   --orbit-cache-mib <MiB>   Reuse stationary Kerr/Schwarzschild rays across azimuth changes
   --shot <name>             Render one named shot using global frame numbers
   --frames <first> <end>    Zero-based range with exclusive end (default: whole sequence)
@@ -178,6 +180,8 @@ int RenderCommand::Execute(const std::vector<std::string>& args, const GlobalOpt
     // Command objects are reusable through the router/test seam. Backend intent
     // belongs to this invocation and must never leak from an earlier --gpu run.
     sequence_path_.reset();
+    map_path_.reset();
+    load_map_ = false;
     orbit_budget_ = 0;
     plan_sequence_ = false;
     frame_range_.reset();
@@ -219,6 +223,10 @@ int RenderCommand::Execute(const std::vector<std::string>& args, const GlobalOpt
 #endif
     }
 
+    if (map_path_ && (!sequence_path_ || !orbit_budget_ || config.backend.preferred != "cpu"))
+        return cli::CommandFailure(
+            globals.json_output, "arguments",
+            "orbit map files require --cpu, --sequence and --orbit-cache-mib");
     if (sequence_path_) return ExecuteSequence(config, globals);
     if (plan_sequence_)
         return cli::CommandFailure(globals.json_output, "arguments",
@@ -257,6 +265,12 @@ std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std:
             } else if (arg == "--plan-sequence") {
                 if (plan_sequence_) return std::unexpected("duplicate --plan-sequence");
                 plan_sequence_ = true;
+            } else if ((arg == "--orbit-map-in" || arg == "--orbit-map-out") &&
+                       i + 1 < args.size()) {
+                if (map_path_) return std::unexpected("choose one orbit map input or output");
+                load_map_ = arg == "--orbit-map-in";
+                map_path_ = args[++i];
+                if (map_path_->empty()) return std::unexpected("empty orbit map path");
             } else if (arg == "--orbit-cache-mib" && i + 1 < args.size()) {
                 if (orbit_budget_) return std::unexpected("duplicate --orbit-cache-mib");
                 const int mib = ParseInteger(args[++i]);
@@ -621,6 +635,22 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     std::uint64_t map_bytes = 0, poses = 0, builds = 0;
     std::optional<std::string> cache_issue;
     std::optional<render::SessionCamera> last_map;
+    std::optional<std::filesystem::path> destination;
+    if (map_path_ && !load_map_) {
+        std::error_code ec;
+        for (const auto& file : {*map_path_, *map_path_ + ".partial"}) {
+            if (std::filesystem::symlink_status(file, ec).type() !=
+                std::filesystem::file_type::not_found)
+                return fail("orbit map or staging file already exists or cannot be inspected: " +
+                            file);
+        }
+        const std::filesystem::path path(*map_path_);
+        const auto parent =
+            std::filesystem::canonical(path.has_parent_path() ? path.parent_path() : ".", ec);
+        if (ec || !std::filesystem::is_directory(parent, ec) || path.filename().empty())
+            return fail("orbit map requires an existing destination directory and filename");
+        destination = parent / path.filename();
+    }
     if (orbit_budget_ || plan_sequence_ || sequence->DiskSpot()) {
         auto session = MakeSessionConfig(sample(first));
         if (!session) return fail(session.error().Description());
@@ -658,7 +688,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             return fail("camera shutter requires TrueColor radiance");
         std::optional<render::SessionCamera> previous;
         for (int i = 0; i < info.shutter.samples; ++i) {
-            if (info.shutter.samples == 1 && !plan_sequence_) break;
+            if (info.shutter.samples == 1 && !plan_sequence_ && !map_path_) break;
             const auto pose =
                 info.shutter.samples > 1 ? sequence->SampleShutter(shot, index, i) : shot;
             if (info.shutter.samples > 1) {
@@ -667,7 +697,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
                     return fail("frame " + std::to_string(index) + " shutter sample " +
                                 std::to_string(i) + ": " + issues.front());
             }
-            if (!plan_sequence_) continue;
+            if (!plan_sequence_ && !map_path_) continue;
             auto camera = MakeSessionCamera(pose);
             if (!camera) return fail(camera.error().Description());
             camera->observer_time_m = sequence->ObserverTime(index, i);
@@ -676,15 +706,33 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             previous = *camera;
             ++poses;
             // Scene, dimensions and sampling are fixed across the program.
-            camera->observer_azimuth = 0;
-            camera->observer_time_m = 0;
-            if (last_map != *camera) ++builds;
-            last_map = *camera;
+            const auto reference = render::OrbitCache::ReferenceCamera(*camera);
+            if (last_map != reference) ++builds;
+            last_map = reference;
         }
         std::error_code ec;
+        if (destination) {
+            const auto output = std::filesystem::weakly_canonical(
+                std::filesystem::absolute(shot.render.output_path), ec);
+            if (ec || *destination == output || destination->string() + ".partial" == output)
+                return fail("orbit map and frame outputs require distinct paths");
+        }
         const auto status = std::filesystem::symlink_status(shot.render.output_path, ec);
         if (status.type() != std::filesystem::file_type::not_found)
             return fail("output exists or cannot be inspected: " + shot.render.output_path);
+    }
+    if (map_path_ && builds != 1)
+        return fail(
+            "orbit map files require one camera geometry across all selected shutter samples");
+    if (load_map_) {
+        auto session = MakeSessionConfig(sample(first));
+        if (!session) return fail(session.error().Description());
+        static_cast<render::SessionCamera&>(*session) = *last_map;
+        session->disk_spot = sequence->DiskSpot();
+        session->orbit_cache = orbit_cache;
+        if (auto issue = orbit_cache->Load(*session, *map_path_, plan_sequence_))
+            return fail(*issue);
+        builds = 0;
     }
     if (plan_sequence_) {
         const auto mib = (map_bytes + 1048575) / 1048576;
@@ -800,6 +848,13 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
     });
 
     render::SessionState result = session.Execute();
+    if (frame && frame->index == frame->first && map_path_ && !load_map_ &&
+        result == render::SessionState::Complete) {
+        if (auto issue = frame->orbit_cache->Save(*map_path_))
+            return cli::CommandFailure(
+                globals.json_output, "sequence",
+                "first frame written but orbit map export failed: " + *issue);
+    }
 
     if (globals.json_output) {
         if (frame && frame->index + 1 < frame->end && result == render::SessionState::Complete)

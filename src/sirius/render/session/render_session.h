@@ -126,10 +126,21 @@ struct SessionCamera {
         core::kDefaultCameraFocusDistance;  // Geometric coordinate length from the camera.
 };
 
+struct SessionConfig;
+
 // One sequence-local transfer map. Its exclusive owner writes disjoint
 // sample slots and only a completed render makes the map reusable.
 class OrbitCache {
   public:
+    static SessionCamera ReferenceCamera(SessionCamera camera) {
+        camera.observer_azimuth = 0;
+        camera.observer_time_m = 0;
+        return camera;
+    }
+    // A plan streams and verifies the file without allocating sample storage.
+    std::optional<std::string> Load(const SessionConfig& config, const std::string& path,
+                                    bool verify_only = false);
+    std::optional<std::string> Save(const std::string& path);
     explicit OrbitCache(std::size_t bytes) : budget_(bytes) {}
     struct Device {
         backend::DeviceInfo info;
@@ -177,6 +188,10 @@ class OrbitCache {
         std::optional<Device> device;
         bool operator==(const Key&) const = default;
     };
+    using Record = std::array<std::uint8_t, 40>;
+    static bool TransferRecord(Sample&, Record&, bool reading, bool evolving);
+    static Key MakeKey(const SessionConfig& config, std::optional<Device> device = {});
+    static std::string MapHeader(const Key& key);
     const std::size_t budget_;
     std::atomic_flag busy_{};
     std::atomic<std::uint64_t> hits_{0}, builds_{0};

@@ -553,6 +553,25 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     EXPECT_EQ(one.at("camera_poses"), 4);
     EXPECT_EQ(one.at("orbit_cache").at("hits_if_enabled"), 3);
     EXPECT_EQ(one.at("orbit_cache").at("enabled"), true);
+    const auto file = (dir.path() / "test.map").string();
+    EXPECT_FALSE(plan({"--orbit-map-out", file}).at("success").get<bool>());
+    EXPECT_FALSE(
+        plan({"--orbit-cache-mib", "317", "--orbit-map-out", file}).at("success").get<bool>());
+    const auto exporting =
+        plan({"--orbit-cache-mib", "317", "--orbit-map-out", file, "--shot", "orbit"});
+    EXPECT_EQ(exporting.at("orbit_cache").at("builds_if_enabled"), 1);
+    EXPECT_FALSE(std::filesystem::exists(file));
+    EXPECT_FALSE(plan({"--orbit-cache-mib", "317", "--orbit-map-in", file, "--shot", "orbit"})
+                     .at("success")
+                     .get<bool>());
+    EXPECT_FALSE(plan({"--orbit-cache-mib", "317", "--orbit-map-out",
+                       (dir.path() / "test-00000001.png").string(), "--shot", "orbit"})
+                     .at("success")
+                     .get<bool>());
+    EXPECT_FALSE(
+        plan({"--orbit-cache-mib", "317", "--orbit-map-out", program.string(), "--shot", "orbit"})
+            .at("success")
+            .get<bool>());
     const auto cut = plan({"--shot", "cut"});
     EXPECT_EQ(cut.at("camera_poses"), 2);
     EXPECT_EQ(cut.at("orbit_cache").at("builds_if_enabled"), 1);

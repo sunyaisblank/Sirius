@@ -279,13 +279,26 @@ Observer time participates in pose equality during shutter integration,
 and drops out of the geometry key. Both render backends use this host
 shader on the event returned by the selected transport.
 
-Each process keeps one map keyed by camera parameters other than azimuth,
+Each process keeps one map keyed by camera parameters other than azimuth and arrival time,
 scene, sample count, dimensions and backend. The device key also binds the
 selected inventory, precision and spherical continuation policy. A fresh
 range uses the same zero-azimuth trace as a full run. An exclusive session
 owns the map while its workers fill disjoint sample slots. Only completion
 publishes a new key. Changing a key discards the old map before growing the
 buffer. Cancellation and failure cannot publish an incomplete map.
+
+CPU map persistence uses the same normalized key as in-memory reuse.
+The v1 header encodes the requested key with exact hexadecimal floating
+point values. Each 40-byte little-endian record starts with a binary64
+scale. Positive values carry three binary64 direction components and
+shear. Zero carries three binary32 radiance channels. Minus one carries
+two binary64 event coordinates and three binary32 disk quantities.
+Unused bytes are zero. A SHA-256 digest covers header and records.
+The reader derives the record count from the validated scene and only
+publishes the key after checking the entire stream. Increment the format
+version whenever the wire layout, key interpretation, sampling, transport
+or cached shading changes. The format does not certify equivalent floating
+point behavior across toolchains or processors.
 
 Each coupled CPU RK45 attempt owns a private workspace. The full step
 and the first half start with the same position, tangent and four variation

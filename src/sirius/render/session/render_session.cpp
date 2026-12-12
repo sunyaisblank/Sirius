@@ -5,6 +5,7 @@
 #include "sirius/render/session/render_session.h"
 
 #include "sirius/base/resource_locator.h"
+#include "sirius/base/sha256.h"
 #include "sirius/render/exr_writer.h"
 #include "sirius/render/film_pipeline.h"
 #include "sirius/render/image_buffer.h"
@@ -27,6 +28,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cctype>
 #include <chrono>
 #include <cmath>
@@ -39,6 +41,7 @@
 #include <memory>
 #include <sstream>
 #include <stdexcept>
+#include <type_traits>
 
 namespace sirius::render {
 
@@ -572,6 +575,183 @@ void RenderSession::OnEnterState(SessionState state) {
 // =============================================================================
 // Initialisation.
 // =============================================================================
+namespace {
+struct OrbitLease {
+    std::atomic_flag& busy;
+    ~OrbitLease() { busy.clear(); }
+};
+
+struct MapStagingFile {
+    const std::string& path;
+    std::ofstream& stream;
+    ~MapStagingFile() {
+        if (stream.is_open()) stream.close();
+        std::error_code ignored;
+        std::filesystem::remove(path, ignored);
+    }
+};
+}  // namespace
+
+// Increment the version for changes to sampling, transport, terminal shading
+// or the wire format. Compare against the requested scene, never size buffers
+// or select physics from a file.
+std::string OrbitCache::MapHeader(const Key& key) {
+    const auto& c = key.camera;
+    std::ostringstream out;
+    out.imbue(std::locale::classic());
+    out << "Sirius-CPU-orbit-v1 " << std::hexfloat << key.width << ' ' << key.height << ' '
+        << key.spp << ' ' << static_cast<int>(key.metric) << ' ' << key.mass << ' ' << key.spin
+        << ' ' << key.disk << ' ' << key.beaming << ' ' << key.evolving << ' '
+        << static_cast<int>(key.model) << ' ' << key.temperature << ' ' << c.observer_distance
+        << ' ' << c.observer_inclination << ' ' << c.camera_fov << ' ' << c.camera_beta_forward
+        << ' ' << c.camera_beta_up << ' ' << c.camera_beta_right << ' '
+        << static_cast<int>(c.lens_type) << ' ' << c.camera_focal_length << ' ' << c.camera_aperture
+        << ' ' << c.camera_focus_distance << '\n';
+    return out.str();
+}
+
+// Transfer only active fields, with deterministic zero padding. In particular,
+// never write the inactive tail of the sample union or a compiler's struct layout.
+bool OrbitCache::TransferRecord(Sample& sample, Record& record, bool reading, bool evolving) {
+    static_assert(sizeof(double) == 8 && sizeof(float) == 4 &&
+                  std::numeric_limits<double>::is_iec559 && std::numeric_limits<float>::is_iec559);
+    std::size_t offset = 0;
+    auto field = [&](auto& value) {
+        using T = std::remove_reference_t<decltype(value)>;
+        using Bits = std::array<std::uint8_t, sizeof(T)>;
+        Bits bits{};
+        if (!reading) bits = std::bit_cast<Bits>(value);
+        for (std::size_t i = 0; i < bits.size(); ++i) {
+            const auto j = std::endian::native == std::endian::little ? i : bits.size() - 1 - i;
+            if (reading)
+                bits[j] = record[offset++];
+            else
+                record[offset++] = bits[j];
+        }
+        if (reading) value = std::bit_cast<T>(bits);
+        return std::isfinite(value);
+    };
+    if (!field(sample.scale)) return false;
+    if (sample.scale == Sample::kDisk && evolving) {
+        if (reading) std::construct_at(&sample.disk);
+        auto& d = sample.disk;
+        if (!field(d.time) || !field(d.azimuth) || !field(d.radius) || !field(d.temperature) ||
+            !field(d.redshift) || d.radius <= 0 || d.temperature < 0)
+            return false;
+    } else if (sample.scale == 0) {
+        if (reading) std::construct_at(&sample.rgb);
+        for (auto& channel : sample.rgb)
+            if (!field(channel)) return false;
+    } else if (sample.scale > 0) {
+        if (reading) std::construct_at(&sample.sky);
+        for (auto& component : sample.sky.direction)
+            if (!field(component)) return false;
+        if (!field(sample.sky.shear) || sample.sky.direction == std::array<double, 3>{})
+            return false;
+    } else
+        return false;
+    while (offset < record.size())
+        if (record[offset++] != 0) return false;
+    return true;
+}
+
+std::optional<std::string> OrbitCache::Load(const SessionConfig& config, const std::string& path,
+                                            bool verify_only) {
+    if (config.backend != RenderBackend::Cpu || config.orbit_cache.get() != this)
+        return "orbit map requires this cache on a CPU session";
+    if (auto issue = SessionConfigIssue(config)) return issue;
+    if (busy_.test_and_set()) return "orbit cache already in use";
+    OrbitLease lease{busy_};
+    const auto key = MakeKey(config);
+    const auto header = MapHeader(key);
+    const auto count = static_cast<std::size_t>(key.width) * key.height * key.spp;
+    std::error_code ec;
+    const auto size = std::filesystem::file_size(path, ec);
+    if (ec || size != header.size() + count * sizeof(Record) + 32)
+        return "missing or incompatible orbit map size";
+    std::ifstream in(path, std::ios::binary);
+    std::string actual(header.size(), ' ');
+    if (!in.read(actual.data(), actual.size()) || actual != header)
+        return "incompatible orbit map header";
+    base::detail::Sha256Accumulator hash;
+    hash.Update({reinterpret_cast<const std::uint8_t*>(header.data()), header.size()});
+    std::vector<Sample> loaded;
+    if (!verify_only) {
+        key_.reset();
+        std::vector<Sample>().swap(samples_);
+        try {
+            loaded.resize(count);
+        } catch (const std::bad_alloc&) {
+            return "insufficient host memory for orbit map";
+        }
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        Record record;
+        Sample scratch;
+        if (!in.read(reinterpret_cast<char*>(record.data()), record.size()) ||
+            !TransferRecord(verify_only ? scratch : loaded[i], record, true, key.evolving))
+            return "invalid orbit map sample";
+        hash.Update(record);
+    }
+    std::array<std::uint8_t, 32> digest;
+    if (!in.read(reinterpret_cast<char*>(digest.data()), digest.size()) ||
+        digest != hash.Finalize() || in.peek() != std::char_traits<char>::eof() || in.bad())
+        return "invalid orbit map checksum or trailing data";
+    if (!verify_only) {
+        samples_.swap(loaded);
+        key_ = key;
+    }
+    return {};
+}
+
+std::optional<std::string> OrbitCache::Save(const std::string& path) {
+    if (busy_.test_and_set()) return "orbit cache already in use";
+    OrbitLease lease{busy_};
+    if (!key_ || key_->device) return "saving requires a complete CPU orbit map";
+    const auto temporary = path + ".partial";
+    std::ofstream out(temporary, std::ios::binary | std::ios::noreplace);
+    if (!out) return "cannot create orbit map staging file";
+    MapStagingFile cleanup{temporary, out};
+    const auto header = MapHeader(*key_);
+    base::detail::Sha256Accumulator hash;
+    out.write(header.data(), header.size());
+    hash.Update({reinterpret_cast<const std::uint8_t*>(header.data()), header.size()});
+    for (auto& sample : samples_) {
+        Record record{};
+        if (!TransferRecord(sample, record, false, key_->evolving))
+            return "invalid orbit map sample";
+        hash.Update(record);
+        if (!out.write(reinterpret_cast<const char*>(record.data()), record.size()))
+            return "cannot write orbit map";
+    }
+    const auto digest = hash.Finalize();
+    out.write(reinterpret_cast<const char*>(digest.data()), digest.size());
+    out.close();
+    if (!out) return "cannot finish orbit map";
+    std::error_code ec;
+    std::filesystem::create_hard_link(temporary, path, ec);
+    if (ec) return "cannot publish orbit map: " + ec.message();
+    return {};
+}
+
+OrbitCache::Key OrbitCache::MakeKey(const SessionConfig& config, std::optional<Device> device) {
+    // Always trace at the same reference meridian, including standalone
+    // ranges. Rotate escape events before projecting onto the fixed sky.
+    return Key{ReferenceCamera(config),
+               config.width,
+               config.height,
+               config.samples_per_pixel,
+               config.metric_id,
+               config.black_hole_mass,
+               config.black_hole_spin,
+               config.enable_disk,
+               config.doppler_beaming,
+               config.disk_spot.has_value(),
+               config.temperature_model,
+               config.disk_temperature_scale,
+               std::move(device)};
+}
+
 base::Expected<void> RenderSession::PrepareOrbit() {
     if (external_step_executor_ && !orbit_device_)
         return base::Fail(base::ErrorDomain::kConfiguration, "prepare orbit cache",
@@ -581,24 +761,7 @@ base::Expected<void> RenderSession::PrepareOrbit() {
         return base::Fail(base::ErrorDomain::kConfiguration, "prepare orbit cache",
                           "cache already in use by another render");
     orbit_ = &cache;
-    // Always trace at the same reference meridian, including standalone
-    // ranges. Rotate escape events before projecting onto the fixed sky.
-    SessionCamera camera = config_;
-    camera.observer_azimuth = 0;
-    camera.observer_time_m = 0;
-    orbit_key_ = OrbitCache::Key{camera,
-                                 config_.width,
-                                 config_.height,
-                                 config_.samples_per_pixel,
-                                 config_.metric_id,
-                                 config_.black_hole_mass,
-                                 config_.black_hole_spin,
-                                 config_.enable_disk,
-                                 config_.doppler_beaming,
-                                 config_.disk_spot.has_value(),
-                                 config_.temperature_model,
-                                 config_.disk_temperature_scale,
-                                 orbit_device_};
+    orbit_key_ = OrbitCache::MakeKey(config_, orbit_device_);
     orbit_cos_ = std::cos(config_.observer_azimuth);
     orbit_sin_ = std::sin(config_.observer_azimuth);
     reuse_orbit_ = cache.key_ == orbit_key_;

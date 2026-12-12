@@ -1774,6 +1774,74 @@ TEST(RenderSessionProbe, OrbitCacheMatchesIndependentRotatedKerrCameraAndShutter
     EXPECT_EQ(cache->Hits(), 3u);
 }
 
+TEST(RenderSessionProbe, OrbitCacheFileVerifiesAndReplaysLinearDiskAndSky) {
+    using namespace sirius::render;
+    const ScopedTemporaryDirectory directory("sirius-orbit-file");
+    auto texture = std::make_shared<StarfieldTexture>();
+    const auto bytes = OrbitCache::RequiredBytes(3, 3, 1);
+    for (bool evolving : {false, true}) {
+        auto config = DiskCompositionConfig(.7);
+        if (evolving) config.disk_spot = sirius::core::OrbitingSpot{11, 5, 1.3, 1.8, 1.6, 2};
+        const auto file = (directory.path() / (evolving ? "spot.map" : "static.map")).string();
+        const auto render = [&] {
+            RenderSession session(texture);
+            EXPECT_TRUE(session.Configure(config));
+            std::vector<float> pixels;
+            session.SetCompletedTileCallback([&](int, int, int, int, std::span<const float> rgba) {
+                pixels.assign(rgba.begin(), rgba.end());
+            });
+            EXPECT_EQ(session.Execute(), SessionState::Complete);
+            return pixels;
+        };
+        config.orbit_cache = std::make_shared<OrbitCache>(bytes);
+        EXPECT_TRUE(config.orbit_cache->Save(file));
+        ASSERT_FALSE(render().empty());
+        ASSERT_FALSE(config.orbit_cache->Save(file));
+        EXPECT_TRUE(config.orbit_cache->Save(file));
+        EXPECT_FALSE(std::filesystem::exists(file + ".partial"));
+        config.observer_time_m = 100;
+        config.observer_azimuth = .91;
+        const auto expected = render();
+        config.orbit_cache = std::make_shared<OrbitCache>(bytes - 1);
+        EXPECT_TRUE(config.orbit_cache->Load(config, file));
+        auto cache = std::make_shared<OrbitCache>(bytes);
+        config.orbit_cache = cache;
+        auto other = config;
+        other.camera_beta_up += .01;
+        EXPECT_TRUE(cache->Load(other, file));
+        other = config;
+        other.black_hole_spin = .6;
+        EXPECT_TRUE(cache->Load(other, file));
+        if (evolving) {
+            other = config;
+            other.disk_spot.reset();
+            EXPECT_TRUE(cache->Load(other, file));
+        }
+        ASSERT_FALSE(cache->Load(config, file, true));
+        EXPECT_TRUE(cache->Save(file + ".copy"));
+        ASSERT_FALSE(cache->Load(config, file));
+        EXPECT_EQ(render(), expected);
+        EXPECT_EQ(cache->Builds(), 0u);
+        EXPECT_EQ(cache->Hits(), 1u);
+        const auto size = std::filesystem::file_size(file);
+        std::ofstream(file, std::ios::binary | std::ios::app).put('x');
+        EXPECT_TRUE(cache->Load(config, file));
+        std::filesystem::resize_file(file, size);
+        {
+            std::fstream data(file, std::ios::in | std::ios::out | std::ios::binary);
+            data.seekg(-1, std::ios::end);
+            const int byte = data.get();
+            data.seekp(-1, std::ios::end);
+            data.put(static_cast<char>(byte ^ 1));
+        }
+        EXPECT_TRUE(cache->Load(config, file, true));
+        EXPECT_TRUE(cache->Load(config, file));
+        EXPECT_TRUE(cache->Save(file + ".failed"));
+        std::filesystem::resize_file(file, size - 1);
+        EXPECT_TRUE(cache->Load(config, file));
+    }
+}
+
 TEST(RenderSessionProbe, OrbitCacheRejectsUnsupportedScenesAndDiscardsCancelledMap) {
     using sirius::render::OrbitCache;
     SessionConfig config;

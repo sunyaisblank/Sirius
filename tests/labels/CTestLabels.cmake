@@ -1626,6 +1626,7 @@ set_tests_properties(
     RenderSessionProbe.LaterGoodCameraSampleCannotEraseCpuNumericalFailure
     RenderSessionProbe.NumericalRayFailureKeepsCpuTilesPrivateAndPreventsOutput
     RenderSessionProbe.OnePointRegionFeedsConcurrentDeviceProbesAndCancelsPrivately
+    RenderSessionProbe.OrbitCacheFileVerifiesAndReplaysLinearDiskAndSky
     RenderSessionProbe.OrbitCacheMatchesIndependentRotatedKerrCameraAndShutter
     RenderSessionProbe.OrbitCacheRejectsUnsupportedScenesAndDiscardsCancelledMap
     RenderSessionProbe.OrbitCacheSkyFrameMatchesFullEulerianProjection
