@@ -6,6 +6,7 @@
 #include "sirius/core/constants.h"
 #include "sirius/core/ellis_sky.h"
 #include "sirius/core/metrics/kerr_schild_family.h"
+#include "sirius/core/schwarzschild_sky.h"
 #include "sirius/core/spectral/blackbody.h"
 #include "sirius/render/pixel_sampling.h"
 #include "sirius/render/session/kerr_point_detector.h"
@@ -613,7 +614,7 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                             return;
                         }
                         trace_result = std::move(*traced->front());
-                    } else if (fixed_launch_frame_ || ellis_sky_) {
+                    } else if (fixed_launch_frame_ || separated_sky_) {
                         core::Vec4 position = fixed_launch_position_;
                         std::optional<core::Vec4> tangent;
                         if (fixed_launch_frame_) {
@@ -633,7 +634,22 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                             fail_sample("invalid camera launch");
                             return;
                         }
-                        if (ellis_sky_) {
+                        if (separated_sky_ && config_.metric_id == core::MetricId::Schwarzschild) {
+                            const auto sky = core::relativity::SchwarzschildFiniteSky(
+                                position, *tangent, config_.black_hole_mass,
+                                tracer->GetConfig().escape_radius);
+                            if (!sky) {
+                                auto traced = tracer->TraceImageRay(camera_ray);
+                                if (!traced) return;
+                                trace_result = std::move(*traced);
+                            } else if (sky->captured) {
+                                trace_result.outcome = TraceResult::Outcome::Horizon;
+                            } else {
+                                trace_result.outcome = TraceResult::Outcome::Escaped;
+                                trace_result.final_position = sky->position;
+                                trace_result.final_direction = sky->direction;
+                            }
+                        } else if (separated_sky_) {
                             const auto sky = core::relativity::EllisFiniteSky(
                                 position, *tangent, config_.throat_radius,
                                 tracer->GetConfig().escape_radius);

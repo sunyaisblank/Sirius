@@ -38,6 +38,13 @@ struct SphericalSkyFrame {
         return result;
     }
 
+    static Vec4 LocalDirection(Vector n, double h, Vector ray) {
+        const auto direction = Frame(n, h).Local(ray);
+        Vec4 result{};
+        for (int i = 0; i < 3; ++i) result(i + 1) = direction[i];
+        return result;
+    }
+
     bool Valid() const {
         if (!(h > 0) || !std::isfinite(h)) return false;
         for (double x : axes)

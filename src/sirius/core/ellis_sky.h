@@ -1,11 +1,11 @@
 #pragma once
 
+#include "sirius/core/carlson.h"
 #include "sirius/core/metrics/morris_thorne_family.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <limits>
 #include <optional>
 
 namespace sirius::core::relativity {
@@ -16,31 +16,6 @@ struct EllisSky {
     Vec4 direction{};
     bool opposite = false;
 };
-
-namespace ellis_detail {
-
-// Carlson's symmetric first integral R_F(x,y,1), 0 <= x,y <= 1.
-// Duplication leaves the integral invariant. At small relative spread,
-// integrate the Taylor expansion about the common mean through cubic order.
-// The omitted terms are O(spread^4); the cutoff puts them below 1e-16.
-inline double SymmetricFirst(double x, double y) {
-    double z = 1;
-    for (int i = 0; i < 24; ++i) {
-        const double mean = (x + y + z) / 3;
-        if (z - std::min(x, y) < 0.00008 * mean) {
-            const double a = (mean - x) / mean, b = (mean - y) / mean, c = (mean - z) / mean;
-            return (1 - (a * b + b * c + c * a) / 10 + a * b * c / 14) / std::sqrt(mean);
-        }
-        const double sx = std::sqrt(x), sy = std::sqrt(y);
-        const double lambda = sx * sy + (sx + sy) * std::sqrt(z);
-        x = (x + lambda) / 4;
-        y = (y + lambda) / 4;
-        z = (z + lambda) / 4;
-    }
-    return std::numeric_limits<double>::quiet_NaN();
-}
-
-}  // namespace ellis_detail
 
 // Exact separated null geodesic of the zero-tidal Ellis metric. With
 // areal radius R, impact parameter h and u=1/R, each monotone leg obeys
@@ -83,18 +58,18 @@ inline double SymmetricFirst(double x, double y) {
     }
 
     const double l = EllisProperRadialDistanceFromIsotropic(b0, rho) / radius;
-    const double start = sine * ellis_detail::SymmetricFirst(l * l, cosine * cosine);
+    const double start = sine * CarlsonRFUnit(l * l, cosine * cosine);
     const double exit_sine = h / far;
     if (!(exit_sine < 1)) return {};
-    const double end = exit_sine * ellis_detail::SymmetricFirst(1 - (b0 / far) * (b0 / far),
-                                                                1 - exit_sine * exit_sine);
+    const double end =
+        exit_sine * CarlsonRFUnit(1 - (b0 / far) * (b0 / far), 1 - exit_sine * exit_sine);
     double sweep = start - end;
     if (cosine < 0) {
         // A reflected ray reaches R=h. A transmitted ray reaches R=b0.
         // Both legs meet at the same upper integration limit.
         const double limit = std::max(h, b0);
         const double complement = (std::abs(h - b0) / limit) * ((h + b0) / limit);
-        const double half = (h / limit) * ellis_detail::SymmetricFirst(0, complement);
+        const double half = (h / limit) * CarlsonRFUnit(0, complement);
         sweep = 2 * half - start - end;
     }
     // In the second chart the inversion flips the radial component and

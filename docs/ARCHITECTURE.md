@@ -312,6 +312,19 @@ EXR sequence metadata records active angles in degrees at the frame
 centre and shutter poses. Omitted angles default to zero. The `sky_gain` and
 `opposite_sky_gain` fields default to one when absent.
 
+For disk-free Schwarzschild CPU true-colour texture shots without beams,
+`SchwarzschildFiniteSky` uses the actual pupil launch in the public ingoing
+Kerr-Schild chart. With b = L/(ME) and q = bM/r the squared azimuthal
+derivative of q is 1 − q² + 2q³/b. Outside r = 3M, inward rays below
+critical impact √27 are captured. Above it the smaller positive root
+is the periapsis in q. Integrate each leg to that root with Carlson’s
+symmetric integral, subtracting the launch leg for outward motion.
+Reconstruct the escape position and the ingoing Eulerian sky direction
+at the finite outer sphere for direct sampling and orbit replay.
+A launch at or inside 3M, an impact within 10⁻⁷ r/M of √27, outward
+subcritical motion or an unsupported state uses Cartesian tracing.
+This solver provides no time of flight, disk events or variations.
+
 In the isotropic Ellis chart the spatial metric is conformally Cartesian.
 Both sky directions rotate with the camera. At the opposite end the tracer
 has already applied the inversion's radial reflection, v − 2(n·v)n.
@@ -444,8 +457,9 @@ Map persistence uses the same normalized key as in-memory reuse.
 The v1 header encodes the requested key with exact hexadecimal floating
 point values. Each 40-byte little-endian record starts with a binary64
 scale. In axial maps positive values carry three binary64 direction
-components and shear. A distinct `spherical-v1` header tag selects the
-spherical record format. Its positive scale is h and its payload holds
+components and shear. The spherical record format uses `spherical-v2`
+for CPU Schwarzschild sky maps and `spherical-v1` for other spherical
+Kerr-Schild maps. Its positive scale is h and its payload holds
 two octahedral direction pairs for n and v, each coordinate a binary64
 value in [−1, 1]. The separate `ellis-v2` tag binds the throat radius
 and topology. A scale of one or two identifies the observer or opposite

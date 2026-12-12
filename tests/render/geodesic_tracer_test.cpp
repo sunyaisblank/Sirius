@@ -10,6 +10,7 @@
 #include "sirius/core/ellis_sky.h"
 #include "sirius/core/metrics/kerr_schild_family.h"
 #include "sirius/core/metrics/morris_thorne_family.h"
+#include "sirius/core/schwarzschild_sky.h"
 #include "sirius/render/trace_domain.h"
 
 #include <gtest/gtest.h>
@@ -924,6 +925,118 @@ TEST(EllisFiniteSky, CriticalAndInvalidLaunchesReturnToTheCartesianTracer) {
     EXPECT_FALSE(relativity::EllisFiniteSky(x, v, 1, 200));
     v(0) = std::numeric_limits<double>::quiet_NaN();
     EXPECT_FALSE(relativity::EllisFiniteSky(x, v, 1, 200));
+}
+
+TEST(SchwarzschildFiniteSky, MatchesCartesianTraceOfBoostedDisplacedCameraAcrossTheShadow) {
+    KerrSchildFamily metric(KerrSchildParams::Schwarzschild(1));
+    TracerConfig config;
+    config.enable_disk = false;
+    config.escape_radius = 60;
+    config.max_steps = 20000;
+    config.integrator.abs_tolerance = config.integrator.rel_tolerance = 1e-11f;
+    config.integrator.initial_step = 0.1f;
+    config.integrator.max_step = 2;
+    GeodesicTracer tracer(&metric, config);
+    CameraConfig observer;
+    observer.r = 30;
+    observer.theta = 1.23;
+    observer.phi = -.78;
+    observer.width = observer.height = 32;
+    observer.fov = 48;
+    observer.beta_x = .15;
+    observer.beta_y = -.06;
+    observer.beta_z = .03;
+    ThinLensCamera camera(observer);
+    int captured = 0, escaped = 0;
+    double maximum = 0;
+    for (int y : {2, 12, 16, 19, 28})
+        for (int x : {3, 11, 15, 20, 29}) {
+            const auto projection =
+                camera.ProjectFilmForObserver(x + .25, y + .75, .74f, .29f, FilmRoll(32));
+            ASSERT_TRUE(projection);
+            const auto& ray = projection->ray;
+            const auto launch = LaunchCameraRay(metric, 0, ray);
+            ASSERT_TRUE(launch);
+            const auto sky = relativity::SchwarzschildFiniteSky(launch->position, launch->tangent,
+                                                                1, config.escape_radius);
+            ASSERT_TRUE(sky);
+            const auto integrated = tracer.Trace(ray);
+            ASSERT_FALSE(integrated.numerical_failure);
+            if (sky->captured) {
+                ASSERT_EQ(integrated.outcome, TraceResult::Outcome::Horizon);
+                ++captured;
+                continue;
+            }
+            ASSERT_EQ(integrated.outcome, TraceResult::Outcome::Escaped);
+            ++escaped;
+            for (int i = 1; i <= 3; ++i)
+                EXPECT_NEAR(sky->position(i), integrated.final_position(i),
+                            config.escape_radius * 1e-6);
+            for (int axis = 1; axis <= 3; ++axis)
+                maximum = std::max(
+                    maximum, std::abs(sky->direction(axis) - integrated.final_direction(axis)));
+        }
+    EXPECT_GT(captured, 0);
+    EXPECT_GT(escaped, 0);
+    RecordProperty("max_cartesian_direction_error", std::format("{:.17g}", maximum));
+    EXPECT_LT(maximum, 1e-6);
+}
+
+TEST(SchwarzschildFiniteSky, MatchesPlanarOrbitAcrossMassAndTurningBranches) {
+    // Integrate Binet's equation q'' = -q + 3q²/b with fixed RK4 in
+    // azimuth. No turning root, elliptic integral or sky-frame helper.
+    for (double m : {.125, 1., 800.})
+        for (double w : {-.98, -.8854, -.88, -.3, 0., .3, .88}) {
+            Vec4 x{}, k{};
+            x(1) = 10 * m;
+            k(0) = (.2 * w - 1) / .8;
+            k(1) = w;
+            k(2) = std::sqrt((1 - w * w) / .8);
+            const auto sky = relativity::SchwarzschildFiniteSky(x, k, m, 17 * m);
+            ASSERT_TRUE(sky);
+            if (w == -.98) {
+                EXPECT_TRUE(sky->captured);
+                continue;
+            }
+            ASSERT_FALSE(sky->captured);
+            const double b = 10 * k(2), end = b / 17;
+            double q = k(2), v = -w, phi = 0;
+            const auto acceleration = [&](double u) { return -u + 3 * u * u / b; };
+            constexpr double dt = 1e-4;
+            while (q > end && phi < 20) {
+                const double a = acceleration(q), v2 = v + .5 * dt * a;
+                const double a2 = acceleration(q + .5 * dt * v), v3 = v + .5 * dt * a2;
+                const double a3 = acceleration(q + .5 * dt * v2), v4 = v + dt * a3;
+                const double a4 = acceleration(q + dt * v3);
+                q += dt * (v + 2 * v2 + 2 * v3 + v4) / 6;
+                v += dt * (a + 2 * a2 + 2 * a3 + a4) / 6;
+                phi += dt;
+            }
+            ASSERT_LT(phi, 20);
+            double step = (end - q) / v;
+            step -= .5 * acceleration(q) * step * step / v;
+            phi += step;
+            EXPECT_NEAR(sky->position(1) / (17 * m), std::cos(phi), 2e-9);
+            EXPECT_NEAR(sky->position(2) / (17 * m), std::sin(phi), 2e-9);
+        }
+}
+
+TEST(SchwarzschildFiniteSky, DeclinesCriticalAndInvalidLaunches) {
+    Vec4 x{}, k{};
+    x(1) = 10;
+    k(2) = std::sqrt(27.) / 10;
+    k(1) = -std::sqrt(1 - .8 * k(2) * k(2));
+    k(0) = (.2 * k(1) - 1) / .8;
+    EXPECT_FALSE(relativity::SchwarzschildFiniteSky(x, k, 1, 50));
+    k(2) = 0;
+    EXPECT_FALSE(relativity::SchwarzschildFiniteSky(x, k, 1, 50));
+    k(1) = -1;
+    k(0) = -1.5;
+    EXPECT_FALSE(relativity::SchwarzschildFiniteSky(x, k, 1, 10));
+    EXPECT_FALSE(relativity::SchwarzschildFiniteSky(x, k, 0, 50));
+    const auto sky = relativity::SchwarzschildFiniteSky(x, k, 1, 50);
+    ASSERT_TRUE(sky);
+    EXPECT_TRUE(sky->captured);
 }
 
 TEST(EllisFiniteSky, MatchesCartesianTraceOfBoostedDisplacedCameraOnBothSheets) {

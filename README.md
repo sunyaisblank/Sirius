@@ -459,6 +459,10 @@ from the equator covers all 96 frames and their shutter samples. A disk
 or nonzero spin fixes an axis and makes each new inclination a fresh
 trace. The JSON plan reports `spherical` or `axial` in `orbit_cache.symmetry`.
 Rebuild older disk-free zero-spin maps that predate this projection.
+Disk-free Schwarzschild CPU texture shots without beams now use a
+finite-boundary elliptic integral for eligible rays outside the photon
+sphere. Rebuild saved CPU Schwarzschild sky maps with the new `spherical-v2`
+tag. Other spherical Kerr-Schild metrics retain `spherical-v1`.
 
 A spherical map can also replay different camera rolls for a pinhole
 or fisheye lens when both transverse camera velocities are zero.
@@ -488,6 +492,21 @@ mkdir -p renders/de-sitter
 sirius render --cpu -m de-Sitter --lambda .0015 --no-disk -w 128 -h 128 -s 1 \
   --tile-size 16 --sequence scripts/scenes/schwarzschild-arc.json --orbit-cache-mib 1 \
   --orbit-map-out renders/de-sitter/sky.map -o 'renders/de-sitter/arc-{frame}.png'
+```
+
+The [four-second Schwarzschild dive](scripts/scenes/schwarzschild-dive.json)
+moves from 52 to 14 geometric units, changing field of view, roll,
+inclination, azimuth and lateral velocity through a 180° shutter.
+The changing distance requires a new solution for each pose. Run this
+shot without an orbit cache.
+
+```bash
+mkdir -p renders/schwarzschild-dive
+sirius render --cpu -m Schwarzschild --no-disk -w 640 -h 360 --tile-size 16 \
+  --sequence scripts/scenes/schwarzschild-dive.json \
+  -o 'renders/schwarzschild-dive/dive-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/schwarzschild-dive/dive-{frame}.png' \
+  --frames 0 96 --fps 24 -o renders/schwarzschild-dive/preview.png
 ```
 
 The [five-second wormhole orbit](scripts/scenes/ellis-orbit.json) sweeps

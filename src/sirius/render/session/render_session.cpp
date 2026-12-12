@@ -663,8 +663,9 @@ std::string OrbitCache::MapHeader(const Key& key) {
         out << "ellis-v2 " << std::hexfloat << key.throat_radius << ' '
             << (key.topology == WormholeTopology::TwoSheet ? "two " : "one ");
     else if (key.spherical)
-        out << "spherical-v1 ";
-    // Retain the existing uncharged Kerr and Schwarzschild header bytes.
+        out << (!key.device && key.metric == core::MetricId::Schwarzschild ? "spherical-v2 "
+                                                                           : "spherical-v1 ");
+    // Charge and cosmological terms only apply to their respective sectors.
     if (key.metric == core::MetricId::ReissnerNordstrom || key.metric == core::MetricId::KerrNewman)
         out << "charge " << std::hexfloat << key.charge << ' ';
     if (key.metric == core::MetricId::DeSitter ||
@@ -1065,13 +1066,15 @@ base::Expected<void> RenderSession::Initialise() {
         std::clog << ", theta=" << (camera_config.theta * 180.0 / math::kPi) << " deg" << std::endl;
     }
 
-    ellis_sky_ = config_.metric_id == MetricId::MorrisThorne &&
-                 config_.backend == RenderBackend::Cpu && !config_.enable_disk &&
-                 !config_.ray_bundles && config_.color_mode == core::color_modes::Mode::TrueColor;
+    separated_sky_ = (config_.metric_id == MetricId::MorrisThorne ||
+                      (config_.metric_id == MetricId::Schwarzschild && !config_.point_starfield)) &&
+                     config_.backend == RenderBackend::Cpu && !config_.enable_disk &&
+                     !config_.ray_bundles &&
+                     config_.color_mode == core::color_modes::Mode::TrueColor;
     if (UsesFlatTextureEscape(config_) ||
-        (ellis_sky_ && config_.lens_type != core::LensType::ThinLens)) {
+        (separated_sky_ && config_.lens_type != core::LensType::ThinLens)) {
         // In flat space even displaced pupil events share one tetrad.
-        // In Ellis only projections with a fixed launch event can share it.
+        // In curved space only projections with a fixed launch event can share it.
         const auto centre =
             camera_->ProjectFilmForObserver(0.5 * config_.width, 0.5 * config_.height);
         if (!metric_ || !centre || !centre->ray.active)

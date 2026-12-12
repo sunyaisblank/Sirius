@@ -606,7 +606,7 @@ class RenderSession {
     std::unique_ptr<core::ICamera> camera_;
     std::optional<core::relativity::ObserverFrame> fixed_launch_frame_;
     core::Vec4 fixed_launch_position_{};
-    bool ellis_sky_ = false;
+    bool separated_sky_ = false;
     std::optional<OrbitCache::Device> orbit_device_;
     std::optional<OrbitCache::Key> orbit_key_;
     OrbitCache* orbit_ = nullptr;

@@ -1525,6 +1525,9 @@ set_tests_properties(
     RayWorkQueue.IndependentRaysOverlapAndReturnInRequestOrder
     RayWorkQueue.RejectsUnboundedWorkBeforeCallingTracer
     RayWorkQueue.WorkerFailureDrainsBatchAndQueueRemainsUsable
+    SchwarzschildFiniteSky.DeclinesCriticalAndInvalidLaunches
+    SchwarzschildFiniteSky.MatchesCartesianTraceOfBoostedDisplacedCameraAcrossTheShadow
+    SchwarzschildFiniteSky.MatchesPlanarOrbitAcrossMassAndTurningBranches
     ShadowBoundary.KerrNearExtremalMatchesBardeenWithinOnePixelAt1080p
     ShadowBoundary.RetainedFp32ProductsKerrNearExtremalBardeenBoundaryAt1080p
     ShadowBoundary.RetainedFp64ProductsKerrNearExtremalBardeenBoundaryAt1080p

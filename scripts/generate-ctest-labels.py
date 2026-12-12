@@ -138,6 +138,7 @@ SUITE_LABELS = {
     "GeodesicTracerRedshift": OPERATIONAL,
     "MorrisThorneTracerTest": CORRECTNESS,
     "EllisFiniteSky": CORRECTNESS,
+    "SchwarzschildFiniteSky": CORRECTNESS,
     "PNGWriterTest": OPERATIONAL,
     "EXRRoundTripTests": OPERATIONAL,
     "FilmSimulationTest": CORRECTNESS,
