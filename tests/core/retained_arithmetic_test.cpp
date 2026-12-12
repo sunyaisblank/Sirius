@@ -184,6 +184,46 @@ TEST(RetainedArithmetic, CartesianGradientMatchesIndependentRationalValues) {
     }
 }
 
+TEST(RetainedArithmetic, BothChartsPublishTheSameRoundedAndRetainedGeometry) {
+    for (const auto params : {KerrSchildParams::Schwarzschild(1), KerrSchildParams::Kerr(1, -.97),
+                              KerrSchildParams::KerrNewman(1, .6, .4),
+                              KerrSchildParams::DeSitter(.001), KerrSchildParams{1, 0, 0, .001}}) {
+        KerrSchildFamily source(params);
+        OutgoingKerrSchild outgoing(source);
+        for (double z : {0., .75, -2.}) {
+            Vec4 position;
+            position(1) = 4.25;
+            position(2) = -1.5;
+            position(3) = z;
+            Vec4 reflected = position;
+            reflected(2) = -position(2);
+            RetainedMetricSample base, sample;
+            ASSERT_TRUE(source.EvaluateRetained(reflected, base));
+            ASSERT_TRUE(outgoing.EvaluateRetained(position, sample));
+            Metric4d metric, inverse;
+            Tensor<Dual<double>, 4, 4, 4> derivative;
+            outgoing.Evaluate(position, metric, derivative);
+            ASSERT_TRUE(outgoing.InverseMetric(position, inverse));
+            const auto check = [](Twofold expected, Twofold actual, Dual<double> published) {
+                EXPECT_EQ(expected.hi, actual.hi);
+                EXPECT_EQ(expected.lo, actual.lo);
+                EXPECT_EQ(expected.Rounded(), published.real);
+                EXPECT_EQ(0., published.dual);
+            };
+            constexpr double sign[] = {-1, 1, -1, 1};
+            for (int i = 0; i < 4; ++i)
+                for (int j = 0; j < 4; ++j) {
+                    const double pair = sign[i] * sign[j];
+                    check(base.metric(i, j) * pair, sample.metric(i, j), metric(i, j));
+                    check(base.inverse(i, j) * pair, sample.inverse(i, j), inverse(i, j));
+                    for (int k = 0; k < 4; ++k)
+                        check(base.derivative(k, i, j) * (pair * sign[k]),
+                              sample.derivative(k, i, j), derivative(k, i, j));
+                }
+        }
+    }
+}
+
 TEST(RetainedArithmetic, CompleteCriticalMetricMatchesIndependentPrecisionWitnesses) {
     KerrSchildFamily ingoing(KerrSchildParams::Kerr(1.0, 0.998));
     OutgoingKerrSchild metric(ingoing);

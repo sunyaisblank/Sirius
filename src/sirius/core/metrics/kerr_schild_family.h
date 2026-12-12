@@ -46,16 +46,22 @@ struct KerrSchildParams {
 
 namespace metric_detail {
 template <typename Scalar>
-Scalar KerrSchildFactor(const Scalar& radius, const Scalar& z, const KerrSchildParams& p) {
+Scalar KerrSchildFactorFromCosine(const Scalar& radius, const Scalar& cosine,
+                                  const KerrSchildParams& p) {
     Scalar result(0.0);
     const Scalar r2 = radius * radius;
     if (p.M != 0.0 || p.Q != 0.0) {
-        const Scalar cosine = z / radius;
         const Scalar sigma = r2 + Scalar(p.a) * Scalar(p.a) * cosine * cosine;
         result = (Scalar(2.0) * Scalar(p.M) * radius - Scalar(p.Q) * Scalar(p.Q)) / sigma;
     }
     if (p.a == 0.0 && p.Lambda != 0.0) result = result + Scalar(p.Lambda) * r2 / Scalar(3.0);
     return result;
+}
+
+template <typename Scalar>
+Scalar KerrSchildFactor(const Scalar& radius, const Scalar& z, const KerrSchildParams& p) {
+    const Scalar cosine = (p.M != 0.0 || p.Q != 0.0) ? z / radius : Scalar(0);
+    return KerrSchildFactorFromCosine(radius, cosine, p);
 }
 
 template <typename Scalar>
@@ -147,9 +153,8 @@ class KerrSchildFamily : public IMetric {
   private:
     // Extra arithmetic precision before materializing the public binary64
     // metric/gradient. Extreme ranges continue through the scale-safe path.
-    bool TryEvaluateRetained(const Vec4& position, Metric4d& metric,
-                             Tensor<Dual<double>, 4, 4, 4>& derivative, Metric4d* inverse = nullptr,
-                             RetainedMetricSample* retained = nullptr) const;
+    // Scratch may be partially populated on failure. Publish only after success.
+    bool TryEvaluateRetained(const Vec4& position, RetainedMetricSample& scratch) const;
     enum class FlatHorizonStatus { Absent, Available, Unrepresentable };
     struct FlatHorizonResult {
         FlatHorizonStatus status;
@@ -286,10 +291,8 @@ inline double KerrSchildFamily::ComputeH(double r, double z) const {
     return metric_detail::KerrSchildFactor(r, z, params_);
 }
 
-inline bool KerrSchildFamily::TryEvaluateRetained(const Vec4& position, Metric4d& metric,
-                                                  Tensor<Dual<double>, 4, 4, 4>& derivative,
-                                                  Metric4d* inverse,
-                                                  RetainedMetricSample* retained) const {
+inline bool KerrSchildFamily::TryEvaluateRetained(const Vec4& position,
+                                                  RetainedMetricSample& scratch) const {
     if (params_.M == 0.0 && params_.Q == 0.0 && params_.Lambda == 0.0) return false;
     const double scale = std::max(
         {std::abs(position(1)), std::abs(position(2)), std::abs(position(3)), std::abs(params_.a)});
@@ -303,54 +306,50 @@ inline bool KerrSchildFamily::TryEvaluateRetained(const Vec4& position, Metric4d
     const auto x = Jet::Variable(position(1), 0);
     const auto y = Jet::Variable(position(2), 1);
     const auto z = Jet::Variable(position(3), 2);
-    const Jet spin(params_.a);
-    const auto reduced = x * x + y * y + z * z - spin * spin;
-    const auto discriminant = sqrt(reduced * reduced + Jet(4) * spin * spin * z * z);
-    const auto radius = sqrt(reduced.value.Rounded() >= 0.0
-                                 ? (reduced + discriminant) / Jet(2)
-                                 : Jet(2) * spin * spin * z * z / (discriminant - reduced));
+    // Differentiate only the active coordinate of each square. Spin is
+    // constant, but its products still need both limbs before lifting.
+    const auto square = [](Twofold v, int axis) {
+        Jet result(v * v);
+        result.gradient[axis] = v + v;
+        return result;
+    };
+    const Twofold spin(params_.a);
+    const auto reduced =
+        square(x.value, 0) + square(y.value, 1) + square(z.value, 2) - Jet(spin * spin);
+    const auto discriminant = sqrt(reduced * reduced + Jet(Twofold(4) * spin * spin) * z * z);
+    const auto radius = sqrt(reduced.value.Rounded() >= 0.0 ? (reduced + discriminant) / Jet(2)
+                                                            : Jet(Twofold(2) * spin * spin) * z *
+                                                                  z / (discriminant - reduced));
     if (!std::isfinite(radius.value.Rounded()) || !(radius.value.Rounded() > 0.0)) return false;
-    const auto factor = metric_detail::KerrSchildFactor(radius, z, params_);
     const auto ell = metric_detail::KerrSchildNullCovector(x, y, z, radius, params_.a);
-    Metric4d values, inverse_values;
-    RetainedMetricSample precise;
-    Tensor<Dual<double>, 4, 4, 4> gradients;
+    const auto factor = metric_detail::KerrSchildFactorFromCosine(radius, ell[3], params_);
+    // The temporal covector component is identically one with zero gradient.
+    // Preserve the product order for both spatial triangles independently.
     for (int mu = 0; mu < 4; ++mu) {
-        const auto row = factor * ell[mu];
+        const auto row = mu == 0 ? factor : factor * ell[mu];
         for (int nu = 0; nu < 4; ++nu) {
-            const auto correction = row * ell[nu];
+            const auto correction = nu == 0 ? row : row * ell[nu];
             const Twofold flat(mu == nu ? (mu == 0 ? -1.0 : 1.0) : 0.0);
-            const double value = (flat + correction.value).Rounded();
-            const double inverse_value =
-                (flat - correction.value * ((mu == 0 ? -1.0 : 1.0) * (nu == 0 ? -1.0 : 1.0)))
-                    .Rounded();
-            if (!std::isfinite(value) || !std::isfinite(inverse_value)) return false;
-            values(mu, nu) = value;
-            inverse_values(mu, nu) = inverse_value;
-            precise.metric(mu, nu) = flat + correction.value;
-            precise.inverse(mu, nu) =
-                flat - correction.value * ((mu == 0 ? -1.0 : 1.0) * (nu == 0 ? -1.0 : 1.0));
+            const auto value = flat + correction.value;
+            const auto inverse = (mu == 0) != (nu == 0) ? value : flat - correction.value;
+            if (!std::isfinite(value.Rounded()) || !std::isfinite(inverse.Rounded())) return false;
+            scratch.metric(mu, nu) = value;
+            scratch.inverse(mu, nu) = inverse;
             for (int axis = 0; axis < 3; ++axis) {
-                const double gradient = correction.gradient[axis].Rounded();
-                if (!std::isfinite(gradient)) return false;
-                gradients(axis + 1, mu, nu) = gradient;
-                precise.derivative(axis + 1, mu, nu) = correction.gradient[axis];
+                if (!std::isfinite(correction.gradient[axis].Rounded())) return false;
+                scratch.derivative(axis + 1, mu, nu) = correction.gradient[axis];
             }
         }
     }
-    metric = values;
-    derivative = gradients;
-    if (inverse) *inverse = inverse_values;
-    if (retained) *retained = precise;
     return true;
 }
 
 inline bool KerrSchildFamily::EvaluateRetained(const Vec4& position,
                                                RetainedMetricSample& sample) const {
-    if (!IsValidEvent(position)) return false;
-    Metric4d metric;
-    Tensor<Dual<double>, 4, 4, 4> derivative;
-    return TryEvaluateRetained(position, metric, derivative, nullptr, &sample);
+    RetainedMetricSample scratch;
+    if (!IsValidEvent(position) || !TryEvaluateRetained(position, scratch)) return false;
+    sample = scratch;
+    return true;
 }
 
 inline void KerrSchildFamily::Evaluate(const Tensor<double, 4>& pos, Metric4d& g,
@@ -367,7 +366,16 @@ inline void KerrSchildFamily::Evaluate(const Tensor<double, 4>& pos, Metric4d& g
         return;
     }
 
-    if (TryEvaluateRetained(pos, g, dg)) return;
+    RetainedMetricSample sample;
+    if (TryEvaluateRetained(pos, sample)) {
+        for (int mu = 0; mu < 4; ++mu)
+            for (int nu = 0; nu < 4; ++nu) {
+                g(mu, nu) = sample.metric(mu, nu).Rounded();
+                for (int axis = 0; axis < 4; ++axis)
+                    dg(axis, mu, nu) = sample.derivative(axis, mu, nu).Rounded();
+            }
+        return;
+    }
 
     [[maybe_unused]] double t = pos(0);  // Time coordinate (unused in a static metric).
     double x = pos(1);
@@ -533,8 +541,8 @@ inline bool KerrSchildFamily::EvaluateHessian(const Vec4& position, MetricHessia
     const auto x = SecondOrder3::Variable(position(1), 0);
     const auto y = SecondOrder3::Variable(position(2), 1);
     const auto z = SecondOrder3::Variable(position(3), 2);
-    const auto factor = metric_detail::KerrSchildFactor(radius, z, params_);
     const auto l = metric_detail::KerrSchildNullCovector(x, y, z, radius, params_.a);
+    const auto factor = metric_detail::KerrSchildFactorFromCosine(radius, l[3], params_);
     for (int mu = 0; mu < 4; ++mu) {
         const auto row = factor * l[mu];
         for (int nu = 0; nu < 4; ++nu) {
@@ -565,9 +573,12 @@ inline bool KerrSchildFamily::InverseMetric(const Tensor<double, 4>& pos, Metric
         return false;
     }
 
-    Metric4d retained_metric;
-    Tensor<Dual<double>, 4, 4, 4> retained_derivative;
-    if (TryEvaluateRetained(pos, retained_metric, retained_derivative, &g_inv)) return true;
+    RetainedMetricSample sample;
+    if (TryEvaluateRetained(pos, sample)) {
+        for (int mu = 0; mu < 4; ++mu)
+            for (int nu = 0; nu < 4; ++nu) g_inv(mu, nu) = sample.inverse(mu, nu).Rounded();
+        return true;
+    }
 
     double x = pos(1), y = pos(2), z = pos(3);
 

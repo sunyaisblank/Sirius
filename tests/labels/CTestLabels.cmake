@@ -1027,6 +1027,7 @@ set_tests_properties(
     RetainedArithmetic.ProductsCrossGuardedScaleWithoutDroppingLimbs
     RetainedArithmetic.FourVariationLanesKeepScalarLimbsAndExceptionalProducts
     RetainedArithmetic.CartesianGradientMatchesIndependentRationalValues
+    RetainedArithmetic.BothChartsPublishTheSameRoundedAndRetainedGeometry
     RetainedArithmetic.CompleteCriticalMetricMatchesIndependentPrecisionWitnesses
     PROPERTIES LABELS "Mandatory;Correctness"
 )

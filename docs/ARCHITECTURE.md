@@ -376,6 +376,15 @@ Hessians. The metric evaluation counter records these 43 calls. Metrics
 requiring a finite-difference Hessian count the actual stencil samples.
 Independent public segment queries obtain their own geometry.
 
+The CPU Kerr-Schild evaluator forms one retained sample for the metric,
+inverse and first derivatives. The Hamiltonian path consumes it directly.
+Public binary64 queries publish only the fields requested after validating
+the whole sample. The scalar factor and null covector share the same
+Cartesian ratio `z/r`. The temporal covector component is constant, so
+its products reuse the other operand. Each spatial triangle keeps its
+own multiplication order to preserve the low limbs. The outgoing chart
+reflects the retained limbs by sign changes.
+
 The CPU reference uses twofold working Hamiltonian arithmetic. A leading
 product in the guarded normal range proves both leading limbs finite and
 nonzero. Its residual comes from an explicit fused multiply-add. Extreme

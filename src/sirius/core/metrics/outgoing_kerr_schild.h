@@ -52,18 +52,22 @@ class OutgoingKerrSchild final : public IMetric {
     }
 
     bool EvaluateRetained(const Vec4& position, RetainedMetricSample& sample) const override {
-        RetainedMetricSample result;
-        if (!source_.EvaluateRetained(Reflect(position), result)) return false;
+        if (!source_.EvaluateRetained(Reflect(position), sample)) return false;
+        // Reflection is an exact sign change on each retained limb. Leave
+        // canonical zeros untouched, including the stationary time derivative.
+        const auto negate = [](Twofold& v) {
+            if (v.hi != 0) v = -v;
+        };
         for (int mu = 0; mu < 4; ++mu)
             for (int nu = 0; nu < 4; ++nu) {
-                const double sign = kReflection[mu] * kReflection[nu];
-                result.metric(mu, nu) = result.metric(mu, nu) * sign;
-                result.inverse(mu, nu) = result.inverse(mu, nu) * sign;
-                for (int axis = 0; axis < 4; ++axis)
-                    result.derivative(axis, mu, nu) =
-                        result.derivative(axis, mu, nu) * (sign * kReflection[axis]);
+                const bool flip = kReflection[mu] != kReflection[nu];
+                if (flip) {
+                    negate(sample.metric(mu, nu));
+                    negate(sample.inverse(mu, nu));
+                }
+                for (int axis = 1; axis < 4; ++axis)
+                    if (flip != (kReflection[axis] < 0)) negate(sample.derivative(axis, mu, nu));
             }
-        sample = result;
         return true;
     }
 
