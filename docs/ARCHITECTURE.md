@@ -312,6 +312,37 @@ EXR sequence metadata records active angles in degrees at the frame
 centre and shutter poses. Omitted angles default to zero. The `sky_gain` and
 `opposite_sky_gain` fields default to one when absent.
 
+For uncharged Kerr CPU TrueColor texture shots without beams, polarisation
+or volume, `KerrFiniteImage` follows the central null ray in Mino time χ.
+Both the shared central frame and every displaced pupil launch use the
+dimensional spin a = M times the configured spin ratio when converting
+the camera origin into Cartesian Kerr-Schild coordinates.
+
+Scale lengths by M and the launch tangent by its positive Killing frequency,
+so signed energy E = −1. With u = 1/r, w = −du/dχ, angular momentum L and
+Carter combination K, define D = 1 − 2u + a²u² and P = −1 − a(a+L)u².
+Advance the second-order radial equation from w² = P² − K u² D.
+The oblate angular unit vector n evolves in a frame rotating about Z at
+rate a(1 + F), where F = (P + w)/D. For B = K − 2aL − a² its acceleration
+in that frame is −(B + 2a²n_z²)n + a²n_z e_z. This keeps polar motion
+regular without dividing by sin θ. The ingoing clock for disk events
+advances at −1/u² − a²n_z² + 2F/u.
+
+Degree-18 local Taylor expansions supply dense positions and derivatives.
+Check the last two terms and the radial, angular and normalisation
+constraints before accepting a step. Bound the angular step to isolate
+successive equatorial crossings. Search for the first opaque hit and
+localise escape on the finite Cartesian sphere. An inward vacuum capture
+requires a positive radial polynomial through the outer horizon, checked
+at the endpoints and all interior extrema. With a disk this decision also
+requires the ray to be inside the inner edge. Restore the rotation and
+affine frequency before sampling the shared Eulerian sky or disk transfer.
+
+The image path returns no beam, affine length or horizon state. An
+unsupported launch, unresolved step, coplanar disk ray, ambiguous edge or
+exhausted step budget restarts the original Cartesian trace. Full trajectory
+requests and the independent separated reference keep their own integrators.
+
 For Schwarzschild CPU true-colour texture shots without beams or volume,
 `SchwarzschildFiniteSky` uses the actual pupil launch in the public ingoing
 Kerr-Schild chart. With b = L/(ME) and q = bM/r the squared azimuthal
@@ -480,8 +511,9 @@ The v1 header encodes the requested key with exact hexadecimal floating
 point values. Each 40-byte little-endian record starts with a binary64
 scale. In axial maps positive values carry three binary64 direction
 components and shear. The spherical record format uses `spherical-v2`
-for CPU Schwarzschild sky maps and `spherical-v1` for other spherical
-Kerr-Schild maps. Its positive scale is h and its payload holds
+for CPU Schwarzschild sky maps. The `kerr-image-v1` tag binds CPU
+Kerr maps, including zero spin. Other spherical Kerr-Schild maps use
+`spherical-v1`. Its positive scale is h and its payload holds
 two octahedral direction pairs for n and v, each coordinate a binary64
 value in [−1, 1]. The separate `ellis-v2` tag binds the throat radius
 and topology. A scale of one or two identifies the observer or opposite

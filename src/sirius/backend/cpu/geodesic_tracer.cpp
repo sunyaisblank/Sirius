@@ -2305,22 +2305,28 @@ GeodesicTracer::DiskFrequencySample GeodesicTracer::ComputeDiskFrequencySample(
     return DiskFrequencySample{*transfer, static_cast<float>(emission_cosine)};
 }
 
-std::optional<TraceResult::DiskCrossing> GeodesicTracer::SampleSchwarzschildDisk(
-    const Vec4& position, const Vec4& tangent) {
+std::optional<TraceResult::DiskCrossing> GeodesicTracer::SampleKerrDisk(const Vec4& position,
+                                                                        const Vec4& tangent) {
     const auto* family = dynamic_cast<const KerrSchildFamily*>(metric_);
     if (!family || !config_.enable_disk || config_.enable_volumetric ||
         config_.enable_polarisation || config_.enable_ray_bundles || !FiniteVector(position) ||
         !FiniteVector(tangent) || position(3) != 0 || tangent(0) >= 0)
         return {};
     const auto& params = family->GetParams();
-    const double radius = std::hypot(position(1), position(2));
-    if (!(params.M > 0 && params.a == 0 && params.Q == 0 && params.Lambda == 0 &&
-          radius >= config_.disk_inner && radius <= config_.disk_outer && radius > 3 * params.M))
+    const double rho = std::hypot(position(1), position(2));
+    const double radius =
+        params.a == 0 ? rho : std::sqrt((rho - std::abs(params.a)) * (rho + std::abs(params.a)));
+    if (!(params.M > 0 && params.Q == 0 && params.Lambda == 0 && radius >= config_.disk_inner &&
+          radius <= config_.disk_outer &&
+          radius > params.M + std::sqrt(params.M * params.M - params.a * params.a)))
         return {};
-    // Check the ingoing Kerr-Schild null constraint before using the
-    // tracer's frequency transfer, which requires a physical photon.
-    const double radial = (position(1) * tangent(1) + position(2) * tangent(2)) / radius;
-    const double k = tangent(0) + radial;
+    // Require a timelike circular emitter before evaluating its frequency.
+    const double m = params.M / radius;
+    if (!(1 - 3 * m + 2 * (params.a / radius) * std::sqrt(m) > 1e-7)) return {};
+    // The equatorial ingoing Kerr-Schild null covector is oblate.
+    const double nx = (radius * position(1) + params.a * position(2)) / (rho * rho);
+    const double ny = (radius * position(2) - params.a * position(1)) / (rho * rho);
+    const double k = tangent(0) + nx * tangent(1) + ny * tangent(2);
     const double spatial =
         tangent(1) * tangent(1) + tangent(2) * tangent(2) + tangent(3) * tangent(3);
     const double temporal = tangent(0) * tangent(0);

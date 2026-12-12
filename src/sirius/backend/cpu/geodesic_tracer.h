@@ -404,10 +404,17 @@ class GeodesicTracer {
     // result.outcome describes the termination condition.
     TraceResult Trace(const sirius::core::CameraRay& camera_ray);
 
-    // Shade a first opaque Schwarzschild event supplied in ingoing
+    // Shade a first opaque uncharged Kerr event supplied in ingoing
     // coordinates, with past tangent normalised to unit camera frequency.
+    std::optional<TraceResult::DiskCrossing> SampleKerrDisk(const sirius::core::Vec4& position,
+                                                            const sirius::core::Vec4& tangent);
+
     std::optional<TraceResult::DiskCrossing> SampleSchwarzschildDisk(
-        const sirius::core::Vec4& position, const sirius::core::Vec4& tangent);
+        const sirius::core::Vec4& position, const sirius::core::Vec4& tangent) {
+        const auto* family = dynamic_cast<const sirius::core::KerrSchildFamily*>(metric_);
+        if (!family || family->GetParams().a != 0) return {};
+        return SampleKerrDisk(position, tangent);
+    }
 
     // An empty result certifies capture with no intervening source radiance.
     // Other rays

@@ -8,6 +8,7 @@
 
 #include "sirius/core/camera.h"
 #include "sirius/core/ellis_sky.h"
+#include "sirius/core/kerr_image.h"
 #include "sirius/core/metrics/kerr_schild_family.h"
 #include "sirius/core/metrics/morris_thorne_family.h"
 #include "sirius/core/schwarzschild_disk.h"
@@ -15,6 +16,8 @@
 #include "sirius/render/trace_domain.h"
 
 #include <gtest/gtest.h>
+
+#include "support/separated_geodesic_reference.h"
 
 #include <algorithm>
 #include <array>
@@ -927,6 +930,95 @@ TEST(EllisFiniteSky, CriticalAndInvalidLaunchesReturnToTheCartesianTracer) {
     EXPECT_FALSE(relativity::EllisFiniteSky(x, v, 1, 200));
     v(0) = std::numeric_limits<double>::quiet_NaN();
     EXPECT_FALSE(relativity::EllisFiniteSky(x, v, 1, 200));
+}
+
+TEST(KerrFiniteImage, RotatingLaunchesMatchIndependentSeparatedTransport) {
+    namespace ref = sirius::test::separated_reference;
+    using Kind = relativity::KerrImageEvent::Kind;
+    int disk = 0, escape = 0, capture = 0, turn = 0;
+    double worst_time = 0, worst_sky = 0;
+    for (const auto& [mass, spin] :
+         std::array{std::pair{1., .9}, std::pair{2., -.7}, std::pair{.5, .998}}) {
+        KerrSchildFamily metric(KerrSchildParams::Kerr(mass, mass * spin));
+        CameraConfig observer;
+        observer.r = 30 * mass;
+        observer.theta = 1.16;
+        observer.phi = -.78;
+        observer.width = observer.height = 32;
+        observer.fov = 52;
+        observer.beta_x = .07;
+        observer.beta_y = -.04;
+        observer.beta_z = .03;
+        ThinLensCamera camera(observer);
+        for (int y : {3, 11, 16, 20, 28})
+            for (int x : {2, 10, 15, 21, 29}) {
+                SCOPED_TRACE(std::format("a={} x={} y={}", spin, x, y));
+                auto projection =
+                    camera.ProjectFilmForObserver(x + .25, y + .75, .74f, .29f, FilmRoll(18));
+                ASSERT_TRUE(projection);
+                auto launch = LaunchCameraRay(metric, mass * spin, projection->ray);
+                ASSERT_TRUE(launch);
+                for (bool with_disk : {false, true}) {
+                    const double inner = with_disk ? mass * (spin < 0     ? 9.
+                                                             : spin > .99 ? 1.3
+                                                                          : 2.4)
+                                                   : 0;
+                    const double outer = with_disk ? 20 * mass : 0;
+                    auto result = relativity::KerrFiniteImage(launch->position, launch->tangent,
+                                                              mass, spin, 80 * mass, inner, outer);
+                    ASSERT_TRUE(result);
+                    auto oracle =
+                        ref::Trace(*launch, mass, mass * spin, 80 * mass, .00025L, inner, outer);
+                    if (oracle.fate == ref::Fate::Capture) {
+                        EXPECT_EQ(result->kind, Kind::Capture);
+                        ++capture;
+                        continue;
+                    }
+                    if (oracle.radial_turns) ++turn;
+                    if (oracle.fate == ref::Fate::Disk) {
+                        ASSERT_EQ(result->kind, Kind::Disk);
+                        worst_time = std::max(
+                            worst_time, std::abs(result->position(0) - double(oracle.x[0])) / mass);
+                        ++disk;
+                    } else {
+                        ASSERT_EQ(result->kind, Kind::Sky);
+                        auto sky = GeodesicTracer::ProjectTerminalSky(metric, result->position,
+                                                                      result->tangent);
+                        ASSERT_TRUE(sky);
+                        for (int i = 0; i < 3; ++i)
+                            worst_sky = std::max(
+                                worst_sky,
+                                std::abs((*sky)(i + 1) - double(oracle.finite_direction[i])));
+                        ++escape;
+                    }
+                    for (int i = 1; i <= 3; ++i) {
+                        EXPECT_NEAR(result->position(i) / mass, oracle.x[i] / mass, 2e-6);
+                        EXPECT_NEAR(result->tangent(i), oracle.k[i], 2e-7);
+                    }
+                    EXPECT_NEAR(result->tangent(0), oracle.k[0], 2e-7);
+                }
+            }
+    }
+    EXPECT_GT(disk, 0);
+    EXPECT_GT(escape, 0);
+    EXPECT_GT(capture, 0);
+    EXPECT_GT(turn, 0);
+    RecordProperty("max_time_error_M", std::format("{:.17g}", worst_time));
+    RecordProperty("max_sky_direction_error", std::format("{:.17g}", worst_sky));
+    EXPECT_LT(worst_time, 2e-7);
+    EXPECT_LT(worst_sky, 2e-8);
+}
+
+TEST(KerrFiniteImage, DeclinesInvalidOrCoplanarDiskInputs) {
+    Vec4 x{}, k{};
+    x(1) = 30;
+    k(0) = -1;
+    k(1) = 1;
+    EXPECT_FALSE(relativity::KerrFiniteImage(x, k, 1, .7, 200));
+    EXPECT_FALSE(relativity::KerrFiniteImage(x, k, 1, 0, 200, 6, 20));
+    EXPECT_TRUE(relativity::KerrFiniteImage(x, k, 1, 0, 200));
+    EXPECT_FALSE(relativity::KerrFiniteImage(x, k, 1, 0, 10));
+    EXPECT_FALSE(relativity::KerrFiniteImage(x, k, 0, 0, 200));
 }
 
 TEST(SchwarzschildFirstDisk, FollowsHolesAndTurnsWithRetardedIngoingTime) {

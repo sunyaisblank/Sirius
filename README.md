@@ -462,7 +462,7 @@ Rebuild older disk-free zero-spin maps that predate this projection.
 Disk-free Schwarzschild CPU texture shots without beams now use a
 finite-boundary elliptic integral for eligible rays outside the photon
 sphere. Rebuild saved CPU Schwarzschild sky maps with the new `spherical-v2`
-tag. Other spherical Kerr-Schild metrics retain `spherical-v1`.
+tag. Zero-spin CPU Kerr uses `kerr-image-v1`. Other spherical Kerr-Schild metrics retain `spherical-v1`.
 
 A spherical map can also replay different camera rolls for a pinhole
 or fisheye lens when both transverse camera velocities are zero.
@@ -658,6 +658,29 @@ Rebuild previously saved CPU Schwarzschild thin-disk maps. The new
 `schwarzschild-disk-v1` solver combines finite sky transport with
 ordered disk intersections for TrueColor texture shots without beams.
 It retains Cartesian tracing for degenerate launches and ambiguous edges.
+
+The [Kerr transit](scripts/scenes/kerr-transit.json) cuts from an inclined
+orbit to a tilted close-up and back. A shearing hot spot brightens and
+fades across the cuts. The middle shot changes observer distance,
+inclination, field of view, roll and lateral velocity. With 72 MiB for
+orbit maps, the final shot reuses the opening geometry. All 96 frames
+use four spatial samples and four shutter samples.
+
+```bash
+mkdir -p renders/kerr-transit
+sirius render --cpu -m Kerr -a 0.94 --disk-temperature 4600 --exposure 0.55 \
+  --bloom 0.12 -w 640 -h 360 -s 4 --tile-size 16 --orbit-cache-mib 72 \
+  --sequence scripts/scenes/kerr-transit.json \
+  -o 'renders/kerr-transit/transit-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/kerr-transit/transit-{frame}.png' \
+  --frames 0 96 --fps 24 -o renders/kerr-transit/preview.png
+```
+
+Rebuild older CPU Kerr orbit maps. The new `kerr-image-v1` path solves
+the separated Kerr equations for TrueColor texture shots with a thin disk
+or sky alone. It preserves the finite sky boundary and uses the ingoing
+emission time for moving sources. Beams, point catalogues, polarisation
+and volumes keep their existing transport paths.
 
 The [Kerr hot spot](scripts/scenes/kerr-hotspot.json) follows one orbit in
 four seconds at 24 fps. The camera is fixed. The image changes because

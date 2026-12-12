@@ -139,6 +139,7 @@ SUITE_LABELS = {
     "MorrisThorneTracerTest": CORRECTNESS,
     "EllisFiniteSky": CORRECTNESS,
     "SchwarzschildFiniteSky": CORRECTNESS,
+    "KerrFiniteImage": CORRECTNESS,
     "SchwarzschildFirstDisk": CORRECTNESS,
     "PNGWriterTest": OPERATIONAL,
     "EXRRoundTripTests": OPERATIONAL,

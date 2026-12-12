@@ -1,0 +1,53 @@
+{
+  "fps": 24,
+  "shutter": {"angle": 180, "samples": 4},
+  "diskSpot": {
+    "radiusM": 6.5,
+    "radialSigmaM": 1.35,
+    "angularSigmaDegrees": 19,
+    "initialAzimuthDegrees": 125,
+    "temperatureRatio": 2.45,
+    "timePerFrameM": 1.65,
+    "rotation": "keplerian",
+    "envelopeM": [[-60, 0, "smooth"], [5, 1, "smooth"], [78, 0.7, "smooth"], [126, 0]]
+  },
+  "shots": [
+    {
+      "name": "rise",
+      "frames": 36,
+      "tracks": {
+        "azimuth": [[0, -35, ["bezier", -34, -17]], [35, -8]],
+        "distance": [[0, 44]],
+        "inclination": [[0, 78]],
+        "cameraRoll": [[0, 7]],
+        "fov": [[0, 48]],
+        "skyGain": [[0, 0.22]]
+      }
+    },
+    {
+      "name": "pass",
+      "frames": 32,
+      "tracks": {
+        "azimuth": [[0, -8], [31, 12]],
+        "distance": [[0, 26]],
+        "inclination": [[0, 64]],
+        "cameraRoll": [[0, -19]],
+        "cameraBetaRight": [[0, 0.045]],
+        "fov": [[0, 41]],
+        "skyGain": [[0, 0.22]]
+      }
+    },
+    {
+      "name": "wake",
+      "frames": 28,
+      "tracks": {
+        "azimuth": [[0, 12, ["bezier", 20, 36]], [27, 36]],
+        "distance": [[0, 44]],
+        "inclination": [[0, 78]],
+        "cameraRoll": [[0, 7]],
+        "fov": [[0, 48]],
+        "skyGain": [[0, 0.22]]
+      }
+    }
+  ]
+}

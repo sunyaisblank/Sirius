@@ -1,0 +1,283 @@
+#pragma once
+
+#include "sirius/core/metrics/kerr_schild_family.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <optional>
+
+namespace sirius::core::relativity {
+
+// Image-only vacuum Kerr transport. A sky event carries the spatial endpoint
+// and tangent. A disk event additionally carries ingoing emission time.
+struct KerrImageEvent {
+    enum class Kind { Capture, Disk, Sky };
+    Kind kind = Kind::Capture;
+    Vec4 position{}, tangent{};
+};
+
+namespace kerr_image_detail {
+using Vector = std::array<double, 3>;
+inline double Dot(Vector a, Vector b) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; }
+
+// M = 1, signed Killing energy E = -1. u = 1/r, w = -du/dchi.
+// The angular unit vector n and its derivative v live in a frame
+// rotated by twist about Z, removing the radial part of frame dragging.
+// This representation is regular across polar and radial turns.
+struct State {
+    double u, w;
+    Vector n, v;
+    double twist = 0, time = 0;
+};
+struct Constants {
+    double a, L, K, B, c2, c4;
+    double Radial(double u) const { return 1 + u * u * (c2 + u * (2 * K + c4 * u)); }
+    double Delta(double u) const { return 1 + u * (a * a * u - 2); }
+    double P(double u) const { return -1 - a * (a + L) * u * u; }
+    bool Consistent(const State& s) const {
+        return std::abs(Dot(s.n, s.n) - 1) < 2e-10 &&
+               std::abs(Dot(s.n, s.v)) < 2e-10 * (1 + std::abs(L)) &&
+               std::abs(Dot(s.v, s.v) - B - a * a * s.n[2] * s.n[2]) < 2e-10 * (1 + std::abs(B)) &&
+               std::abs(s.n[0] * s.v[1] - s.n[1] * s.v[0] - L) < 2e-10 * (1 + std::abs(L)) &&
+               std::abs(s.w * s.w - Radial(s.u)) < 2e-10;
+    }
+    // Once inside the disk cavity an inward ray can only be declared
+    // dark if the radial quartic stays positive all the way to r+.
+    bool Plunges(double u, double horizon) const {
+        if (!(Radial(u) > 1e-8 && Radial(horizon) > 1e-8)) return false;
+        // H'(u)/(2u) = c2 + 3 K u + 2 c4 u².
+        const double d = 9 * K * K - 8 * c4 * c2;
+        if (d < 0) return true;
+        const double q = -.5 * (3 * K + std::sqrt(d));
+        if (!(q < 0)) return false;
+        const auto ok = [&](double x) { return x < u || x > horizon || Radial(x) > 1e-8; };
+        return ok(c2 / q) && (c4 == 0 || ok(q / (2 * c4)));
+    }
+};
+
+constexpr int order = 18;
+using Series = std::array<double, order + 1>;
+inline double Product(const Series& a, const Series& b, int k) {
+    double sum = 0;
+    for (int i = 0; i <= k; ++i) sum += a[i] * b[k - i];
+    return sum;
+}
+inline double Value(const Series& a, double x) {
+    double sum = a[order];
+    for (int k = order - 1; k >= 0; --k) sum = sum * x + a[k];
+    return sum;
+}
+inline double Derivative(const Series& a, double x) {
+    double sum = order * a[order];
+    for (int k = order - 1; k >= 1; --k) sum = sum * x + k * a[k];
+    return sum;
+}
+
+// Dense Taylor coefficients on the proposed step, including its powers
+// of h. The radial and angular accelerations are polynomial in u and n.
+struct Segment {
+    Series u{}, x{}, y{}, z{}, twist{}, time{};
+    double h;
+    bool Prepare(const State& s, const Constants& c, double step, bool clock) {
+        h = step;
+        u[0] = s.u;
+        u[1] = -s.w * h;
+        x[0] = s.n[0];
+        y[0] = s.n[1];
+        z[0] = s.n[2];
+        x[1] = s.v[0] * h;
+        y[1] = s.v[1] * h;
+        z[1] = s.v[2] * h;
+        Series square{}, force{}, delta{}, ratio{}, clock_rate{};
+        const double aa = c.a * c.a;
+        for (int i = 0; i < order; ++i) {
+            square[i] = Product(u, u, i);
+            force[i] = -2 * aa * Product(z, z, i) - (i == 0 ? c.B : 0.);
+            if (i < order - 1) {
+                const double f = h * h / ((i + 1) * (i + 2));
+                u[i + 2] =
+                    f * (c.c2 * u[i] + 3 * c.K * square[i] + 2 * c.c4 * Product(square, u, i));
+                x[i + 2] = f * Product(force, x, i);
+                y[i + 2] = f * Product(force, y, i);
+                z[i + 2] = f * (Product(force, z, i) + aa * z[i]);
+            }
+        }
+        // F=(P+w)/Delta in ingoing KS coordinates. twist'=a(F+1),
+        // t'=-1/u²-a² n_z²+2F/u. Use series division for both.
+        twist[0] = s.twist;
+        time[0] = s.time;
+        for (int i = 0; i < order; ++i) {
+            delta[i] = (i == 0 ? 1. : 0.) - 2 * u[i] + aa * square[i];
+            double p = -(i == 0 ? 1. : 0.) - c.a * (c.a + c.L) * square[i] - (i + 1) * u[i + 1] / h;
+            for (int j = 1; j <= i; ++j) p -= delta[j] * ratio[i - j];
+            ratio[i] = p / delta[0];
+            twist[i + 1] = h * c.a * (ratio[i] + (i == 0 ? 1. : 0.)) / (i + 1);
+            time[i + 1] = 0;
+            if (clock) {
+                double t = 2 * Product(u, ratio, i) - (i == 0 ? 1. : 0.);
+                for (int j = 1; j <= i; ++j) t -= square[j] * clock_rate[i - j];
+                clock_rate[i] = t / square[0];
+                time[i + 1] = h * (clock_rate[i] - aa * Product(z, z, i)) / (i + 1);
+            }
+        }
+        const auto tail = [](const Series& p) {
+            return std::abs(p[order]) + std::abs(p[order - 1]);
+        };
+        return tail(x) + tail(y) + tail(z) + tail(u) + tail(twist) < 2e-14 &&
+               tail(time) < 1e-12 * (1 + std::abs(time[1]));
+    }
+
+    State At(double f) const {
+        return {Value(u, f),
+                -Derivative(u, f) / h,
+                {Value(x, f), Value(y, f), Value(z, f)},
+                {Derivative(x, f) / h, Derivative(y, f) / h, Derivative(z, f) / h},
+                Value(twist, f),
+                Value(time, f)};
+    }
+    // The caller brackets a single crossing on this step.
+    template <class Function>
+    static double Root(Function fn) {
+        double lo = 0, hi = 1;
+        const bool sign = fn(0) < 0;
+        for (int i = 0; i < 52; ++i) {
+            const double mid = (lo + hi) * .5;
+            if ((fn(mid) < 0) == sign)
+                lo = mid;
+            else
+                hi = mid;
+        }
+        return .5 * (lo + hi);
+    }
+};
+
+inline std::optional<KerrImageEvent> Endpoint(const State& s, const Constants& c, double mass,
+                                              double frequency, double start_time,
+                                              KerrImageEvent::Kind kind) {
+    const double u = s.u, a = c.a;
+    if (!(u > 0 && c.Delta(u) > 0 && c.Consistent(s))) return {};
+    const double F = (c.P(u) + s.w) / c.Delta(u);
+    const double twist_rate = a * (F + 1);
+    const double cs = std::cos(s.twist), sn = std::sin(s.twist);
+    const auto rotate = [&](Vector v) {
+        return Vector{cs * v[0] - sn * v[1], sn * v[0] + cs * v[1], v[2]};
+    };
+    const auto n = rotate(s.n);
+    auto v = rotate(s.v);
+    v[0] -= twist_rate * n[1];
+    v[1] += twist_rate * n[0];
+    const double sigma = 1 + a * a * u * u * n[2] * n[2];
+    KerrImageEvent event;
+    event.kind = kind;
+    event.position(0) = kind == KerrImageEvent::Kind::Disk ? start_time + mass * s.time : 0;
+    event.tangent(0) = frequency * (-1 + 2 * u * F / sigma);
+    for (int i = 0; i < 3; ++i) {
+        const double jn = i == 0 ? -n[1] : i == 1 ? n[0] : 0;
+        const double jv = i == 0 ? -v[1] : i == 1 ? v[0] : 0;
+        event.position(i + 1) = mass * (n[i] / u + a * jn);
+        event.tangent(i + 1) = frequency * (s.w * n[i] + u * v[i] + a * u * u * jv) / sigma;
+    }
+    if (kind == KerrImageEvent::Kind::Disk) event.position(3) = 0;
+    if (!(event.tangent(0) < 0 && std::isfinite(event.position(0)))) return {};
+    return event;
+}
+}  // namespace kerr_image_detail
+
+// Only uncharged Kerr, a past null launch with positive camera frequency,
+// and a finite, distant Cartesian sky. An empty result requests full tracing.
+[[nodiscard]] inline std::optional<KerrImageEvent> KerrFiniteImage(const Vec4& position,
+                                                                   const Vec4& tangent, double mass,
+                                                                   double spin, double boundary,
+                                                                   double inner = 0,
+                                                                   double outer = 0) {
+    using namespace kerr_image_detail;
+    using Kind = KerrImageEvent::Kind;
+    if (!(mass > 0 && std::abs(spin) <= .998 && tangent(0) < 0 && std::isfinite(position(0)) &&
+          boundary >= 40 * mass && std::isfinite(boundary)))
+        return {};
+    const bool disk = inner > 0;
+    const double a = spin, aa = a * a, far = boundary / mass;
+    const double horizon = 1 / (1 + std::sqrt(1 - aa));
+    if (!((inner == 0 && outer == 0) ||
+          (inner > mass / horizon && outer > inner && outer < boundary * .75)))
+        return {};
+    Vector x{}, k{};
+    for (int i = 0; i < 3; ++i) {
+        x[i] = position(i + 1) / mass;
+        k[i] = tangent(i + 1);
+    }
+    const double d = Dot(x, x) - aa;
+    const double r = std::sqrt(.5 * (d + std::hypot(d, 2 * a * x[2])));
+    if (!(r > 2.1 && r < .95 * far)) return {};
+    const double den = r * r + aa;
+    const Vector n{(r * x[0] + a * x[1]) / den, (r * x[1] - a * x[0]) / den, x[2] / r};
+    const double sigma = r * r + aa * n[2] * n[2];
+    const double ell = tangent(0) + Dot(n, k);
+    const double shift = 2 * r * ell / sigma;
+    const double frequency = -tangent(0) + shift;
+    if (!(frequency > 0 && std::abs(Dot(k, k) - tangent(0) * tangent(0) + shift * ell) <
+                               1e-11 * tangent(0) * tangent(0)))
+        return {};
+    Vector p;
+    for (int i = 0; i < 3; ++i) p[i] = (k[i] + shift * n[i]) / frequency;
+    Vector v{r * p[0] + a * p[1], r * p[1] - a * p[0], r * p[2]};
+    const double radial = Dot(v, n);
+    for (int i = 0; i < 3; ++i) v[i] -= radial * n[i];
+    const double w = (r * Dot(x, k) + aa * n[2] * k[2]) / (r * r * frequency);
+    const double L = n[0] * v[1] - n[1] * v[0];
+    const double B = Dot(v, v) - aa * n[2] * n[2];
+    const double K = B + 2 * a * L + aa;
+    const Constants c{a, L, K, B, aa - B, aa * ((a + L) * (a + L) - K)};
+    State s{1 / r, w, n, v};
+    if (!(K >= 0 && c.Consistent(s))) return {};
+    const double rate = std::max(3., std::sqrt(std::abs(B) + 2 * aa));
+    if (disk && std::hypot(n[2], v[2] / rate) < 1e-10) return {};
+    if (disk && std::abs(position(3)) < 1e-13 && r * mass >= inner && r * mass <= outer) return {};
+    Segment segment;
+    const auto sky = [&](double f) {
+        const double z = Value(segment.z, f);
+        return Value(segment.u, f) * std::sqrt(far * far - aa * (1 - z * z)) - 1;
+    };
+    for (int step = 0; step < 256; ++step) {
+        if (s.w < 0 && (!disk || s.u > mass / inner) && c.P(horizon) < 0 && c.P(s.u) < 0 &&
+            c.Plunges(s.u, horizon))
+            return KerrImageEvent{};
+        // z'' = (a²-B-2a²z²)z bounds successive zeros at least pi/rate
+        // apart. Keep each step well below that spacing.
+        double h = .45 / rate;
+        const bool clock = disk && !(s.w > 0 && s.u < mass / outer && s.u < .04);
+        if (clock) h = std::min(h, .14 * s.u);
+        if (s.w < 0) h = std::min(h, .45 * (horizon - s.u));
+        if (!(h > 0)) return {};
+        State next{};
+        for (int attempt = 0;; ++attempt, h *= .5) {
+            if (attempt == 10) return {};
+            if (!segment.Prepare(s, c, h, clock)) continue;
+            next = segment.At(1);
+            if (next.u < horizon && c.Consistent(next)) break;
+        }
+        if (disk && s.n[2] != 0 && (next.n[2] == 0 || (s.n[2] < 0) != (next.n[2] < 0))) {
+            const double f = Segment::Root([&](double t) { return Value(segment.z, t); });
+            const auto crossing = segment.At(f);
+            if (crossing.u > 0) {
+                const double radius = mass / crossing.u;
+                if (std::min(std::abs(radius - inner), std::abs(radius - outer)) < 1e-8 * mass)
+                    return {};
+                if (radius >= inner && radius <= outer) {
+                    if (!clock || !(crossing.time <= 0)) return {};
+                    return Endpoint(crossing, c, mass, frequency, position(0), Kind::Disk);
+                }
+            }
+        }
+        if (sky(1) <= 0) {
+            const auto hit = segment.At(Segment::Root(sky));
+            if (!(hit.w > 0)) return {};
+            return Endpoint(hit, c, mass, frequency, position(0), Kind::Sky);
+        }
+        s = next;
+    }
+    return {};
+}
+
+}  // namespace sirius::core::relativity

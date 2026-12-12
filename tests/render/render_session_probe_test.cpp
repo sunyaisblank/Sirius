@@ -221,7 +221,10 @@ std::vector<DiskCompositionWitness> DiskCompositionWitnesses(const SessionConfig
     camera_config.beta_x = config.camera_beta_forward;
     camera_config.beta_y = config.camera_beta_up;
     camera_config.beta_z = config.camera_beta_right;
-    sirius::core::PinholeCamera camera(camera_config);
+    camera_config.focal_length = config.camera_focal_length;
+    camera_config.aperture = config.camera_aperture;
+    camera_config.focus_distance = config.camera_focus_distance;
+    const auto camera = sirius::core::CreateCamera(config.lens_type, camera_config);
     sirius::core::KerrSchildFamily metric(sirius::core::KerrSchildParams::Kerr(
         config.black_hole_mass, config.black_hole_spin * config.black_hole_mass));
     std::vector<DiskCompositionWitness> witnesses;
@@ -229,7 +232,7 @@ std::vector<DiskCompositionWitness> DiskCompositionWitnesses(const SessionConfig
         // Public camera projections and LaunchCameraRay are measured boundary
         // inputs. Their independent analytic qualification is P1; all complete
         // trajectories and all emitter/spectral physics below are independent.
-        const auto film = camera.ProjectFilmForObserver(x + .5, 2.5, .2f, 1.f / 7);
+        const auto film = camera->ProjectFilmForObserver(x + .5, 2.5, .2f, 1.f / 7);
         if (!film) throw std::runtime_error("disk witness camera projection declined");
         const auto launch = sirius::core::LaunchCameraRay(
             metric, config.black_hole_spin * config.black_hole_mass, film->ray);
@@ -338,6 +341,21 @@ TEST(RenderSessionProbe, CpuThinDiskPublishedLinearChannelsMatchIndependentFirst
         ASSERT_NO_FATAL_FAILURE(CheckDiskComposition(config, linear, witnesses, "cpu"));
         EXPECT_EQ(session.GetTileScheduler().GetCompletedCount(), 1);
     }
+}
+
+TEST(RenderSessionProbe, CpuThinDiskDisplacedKerrPupilMatchesIndependentLinearRadiance) {
+    auto config = DiskCompositionConfig(.7);
+    config.lens_type = sirius::core::LensType::ThinLens;
+    config.camera_focus_distance = 45;
+    const auto witnesses = DiskCompositionWitnesses(config);
+    RenderSession session;
+    ASSERT_TRUE(session.Configure(config));
+    std::vector<float> linear;
+    session.SetCompletedTileCallback([&](int, int, int, int, std::span<const float> pixels) {
+        linear.assign(pixels.begin(), pixels.end());
+    });
+    ASSERT_EQ(session.Execute(), SessionState::Complete);
+    CheckDiskComposition(config, linear, witnesses, "thin_lens");
 }
 
 TEST(RenderSessionProbe, VulkanThinDiskPublishedLinearChannelsMatchIndependentFirstEventPhysics) {

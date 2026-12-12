@@ -1476,6 +1476,8 @@ set_tests_properties(
     FilmSimulationTest.Vignette_CenterUnchanged
     FilmSimulationTest.Vignette_DarkensCorners
     KernelBeam.BeamFlagWiresDeviationWithoutMovingDefault
+    KerrFiniteImage.DeclinesInvalidOrCoplanarDiskInputs
+    KerrFiniteImage.RotatingLaunchesMatchIndependentSeparatedTransport
     MorrisThorneTracerTest.CentralRayTerminatesAtExplicitThroatBoundary
     MorrisThorneTracerTest.DeflectionFallsQuadraticallyWithImpactParameter
     MorrisThorneTracerTest.EdgeRayEscapes
@@ -1649,6 +1651,7 @@ set_tests_properties(
     RenderSessionProbe.CpuKerrRenderProducesValidPpmThroughTheOwnedWriter
     RenderSessionProbe.CpuMorrisThorneRenderCompletes
     RenderSessionProbe.CpuPolarisationModeConsumesTransportedDiskStokes
+    RenderSessionProbe.CpuThinDiskDisplacedKerrPupilMatchesIndependentLinearRadiance
     RenderSessionProbe.CpuThinDiskPublishedLinearChannelsMatchIndependentFirstEventPhysics
     RenderSessionProbe.DiskSpotRetardedRadianceMatchesIndependentEventsAndCachedShutter
     RenderSessionProbe.DiskSpotVulkanRetainsEmissionTimeOnMapHits

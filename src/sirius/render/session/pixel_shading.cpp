@@ -5,6 +5,7 @@
 #include "sirius/core/camera_launch.h"
 #include "sirius/core/constants.h"
 #include "sirius/core/ellis_sky.h"
+#include "sirius/core/kerr_image.h"
 #include "sirius/core/metrics/kerr_schild_family.h"
 #include "sirius/core/schwarzschild_disk.h"
 #include "sirius/core/schwarzschild_sky.h"
@@ -625,7 +626,9 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                         } else {
                             // A finite aperture displaces the observer. Retain the
                             // same metric-aware launch as the Cartesian tracer.
-                            const auto launch = core::LaunchCameraRay(*metric_, 0.0, camera_ray);
+                            const auto launch = core::LaunchCameraRay(
+                                *metric_, config_.black_hole_spin * config_.black_hole_mass,
+                                camera_ray);
                             if (launch) {
                                 position = launch->position;
                                 tangent = launch->tangent;
@@ -635,7 +638,39 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                             fail_sample("invalid camera launch");
                             return;
                         }
-                        if (separated_sky_ && config_.metric_id == core::MetricId::Schwarzschild) {
+                        if (separated_sky_ && config_.metric_id == core::MetricId::Kerr) {
+                            const auto& settings = tracer->GetConfig();
+                            const auto event = core::relativity::KerrFiniteImage(
+                                position, *tangent, config_.black_hole_mass,
+                                config_.black_hole_spin, settings.escape_radius,
+                                settings.enable_disk ? settings.disk_inner : 0,
+                                settings.enable_disk ? settings.disk_outer : 0);
+                            using Kind = core::relativity::KerrImageEvent::Kind;
+                            if (event && event->kind == Kind::Capture) {
+                                trace_result.outcome = TraceResult::Outcome::Horizon;
+                            } else if (event && event->kind == Kind::Disk) {
+                                const auto hit =
+                                    tracer->SampleKerrDisk(event->position, event->tangent);
+                                if (hit) {
+                                    trace_result.outcome = TraceResult::Outcome::DiskHit;
+                                    trace_result.final_position = event->position;
+                                    trace_result.num_disk_crossings = 1;
+                                    trace_result.disk_crossings[0] = *hit;
+                                } else
+                                    trace_result = tracer->Trace(camera_ray);
+                            } else if (event) {
+                                const auto direction = GeodesicTracer::ProjectTerminalSky(
+                                    *metric_, event->position, event->tangent);
+                                if (direction) {
+                                    trace_result.outcome = TraceResult::Outcome::Escaped;
+                                    trace_result.final_position = event->position;
+                                    trace_result.final_direction = *direction;
+                                } else
+                                    trace_result = tracer->Trace(camera_ray);
+                            } else
+                                trace_result = tracer->Trace(camera_ray);
+                        } else if (separated_sky_ &&
+                                   config_.metric_id == core::MetricId::Schwarzschild) {
                             const auto sky = core::relativity::SchwarzschildFiniteSky(
                                 position, *tangent, config_.black_hole_mass,
                                 tracer->GetConfig().escape_radius);
@@ -647,8 +682,8 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                                     position, *tangent, config_.black_hole_mass,
                                     settings.disk_inner, settings.disk_outer, *sky);
                                 if (disk && disk->hit)
-                                    crossing = tracer->SampleSchwarzschildDisk(disk->position,
-                                                                               disk->tangent);
+                                    crossing =
+                                        tracer->SampleKerrDisk(disk->position, disk->tangent);
                             }
                             if (!sky ||
                                 (config_.enable_disk && (!disk || (disk->hit && !crossing)))) {
