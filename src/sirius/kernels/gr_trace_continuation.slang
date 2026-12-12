@@ -18,6 +18,7 @@ public static const uint kTraceInvalidInput = 7;
 public static const uint kTraceIdentityMismatch = 8;
 public static const uint kTraceArithmetic = 9;
 public static const uint kTraceOppositeEscape = 10;
+public static const uint kTraceFilmMask = 11;
 
 // Storage strides: 272 bytes fp32/fp32-comp; 480 bytes fp64.
 public struct TraceContinuation {
@@ -46,5 +47,5 @@ public bool TraceStateFinite(TraceContinuation record) {
 }
 public bool TraceReasonFinalizable(uint reason) {
     return reason == kTraceCapture || reason == kTraceDisk ||
-        reason == kTraceEscape || reason == kTraceOppositeEscape;
+        reason == kTraceEscape || reason == kTraceOppositeEscape || reason == kTraceFilmMask;
 }

@@ -511,7 +511,7 @@ void ComputeMain(uint3 tid: SV_DispatchThreadID) {
     float3 cameraBeta = P3(47);
     int temperatureModel = int(params[50]);  // 0 Page/Novikov-Thorne, 1 Shakura-Sunyaev.
     bool dopplerBeaming = params[51] > 0.5f;
-    int lensModel = int(params[52]);  // 0 pinhole, 1 deterministic thin lens.
+    int lensModel = int(params[52]);  // 0 pinhole, 1 thin lens, 2 host-projected equidistant film.
     float focalLength = params[53];
     float aperture = params[54];
     float focusDistance = params[55];
@@ -602,11 +602,22 @@ void ComputeMain(uint3 tid: SV_DispatchThreadID) {
         // scene): u spans [-aspect, aspect], v spans [-1, 1] top-to-bottom.
         float imageX = (2.0f * (float(ix) + sampleU) / float(imageWidth) - 1.0f) * aspect;
         float imageY = 1.0f - 2.0f * (float(iy) + sampleV) / float(imageHeight);
-        float tanHalfFov = tan(fov * 0.5f);
+        float tanHalfFov = lensModel == 2 ? 0.0f : tan(fov * 0.5f);
         float3 screenDirection;
         float pupilRight = 0.0f;
         float pupilUp = 0.0f;
-        if (lensModel == 1) {
+        if (lensModel == 2) {
+            // The host projected this exact subpixel through the CPU camera.
+            // The source slot is scratch only until initialization commits.
+            float4 film = continuation[slot].source;
+            if (film.w == 0.0f) {
+                record.identity = identity;
+                record.control = uint4(kTraceTerminal, kTraceFilmMask, 0, 0);
+                continuation[slot] = record;
+                return;
+            }
+            screenDirection = film.xyz;
+        } else if (lensModel == 1) {
             float pupilSampleU = params[66];
             float pupilSampleV = params[67];
             ThinLensProjectionSample pupil = ProjectThinLensSample(
@@ -1217,6 +1228,7 @@ void ComputeMain(uint3 tid: SV_DispatchThreadID) {
     escaped = reason == kTraceEscape || reason == kTraceOppositeEscape;
     oppositeSheet = reason == kTraceOppositeEscape;
     captured = reason == kTraceCapture;
+    bool masked = reason == kTraceFilmMask;
 
     float3 terminalDirection = float3(0.0f, 0.0f, 1.0f);
     float beamOrientation = 0.0f;
@@ -1226,7 +1238,7 @@ void ComputeMain(uint3 tid: SV_DispatchThreadID) {
     // A captured endpoint has no physical stationary Eulerian observer frame.
     // Escaped rays require the sky direction; other non-captured endpoints need
     // terminal geometry only when beam diagnostics were requested.
-    if (escaped || (beamsEnabled && !captured)) {
+    if (escaped || (beamsEnabled && !captured && !masked)) {
         if (pastHorizonChart) {
             KerrPastHorizonMap terminalMap;
             if (!BuildKerrPastHorizonMap(state.x, Real(M), Real(a), terminalMap)) {
@@ -1334,7 +1346,7 @@ void ComputeMain(uint3 tid: SV_DispatchThreadID) {
     // alpha channel carries it when ray bundles are on (a parity handle against
     // the CPU bundle); otherwise alpha stays 1, so the default render is unchanged.
     float alpha = 1.0f;
-    if (beamsEnabled && !captured) {
+    if (beamsEnabled && !captured && !masked) {
         alpha = beamExpansion;
     }
 

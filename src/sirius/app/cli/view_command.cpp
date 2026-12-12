@@ -236,6 +236,7 @@ std::string ViewCommand::Usage() const {
        << "  --spin <a>          Black hole spin a/M (default: 0)\n"
        << "  --distance <r>      Observer coordinate radius (5M-1000M; default: 50)\n"
        << "  --inclination <deg> Observer inclination (default: 90)\n"
+       << "  --lens <name>       Pinhole, ThinLens or Fisheye (up to 360 degrees)\n"
        << "  --fov <deg>         Field of view (default: 60)\n"
        << "  --no-disk           Disable accretion disk\n"
        << "  --jets              Decline: covariant jet transfer is not represented\n"
@@ -262,6 +263,9 @@ bool ViewCommand::ParseArgs(const std::vector<std::string>& args, const GlobalOp
                 config.observer.distance = ParseDouble(RequireValue(args, i, arg));
             } else if (arg == "--inclination") {
                 config.observer.inclination = ParseDouble(RequireValue(args, i, arg));
+            } else if (arg == "--lens") {
+                config.observer.lens_model = RequireValue(args, i, arg);
+                ApplyCompatibleLensDefaults(config.observer);
             } else if (arg == "--fov") {
                 config.observer.fov = ParseDouble(RequireValue(args, i, arg));
             } else if (arg == "--no-disk") {

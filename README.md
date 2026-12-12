@@ -1124,8 +1124,32 @@ Each shot requires a unique nonempty `name`, positive `frames` and
 `tracks`. Keys count from zero within each shot. The sum of the durations
 determines the timeline length. Each shot starts from the original still
 settings, so a track in one shot cannot alter the next. An optional
-`lensModel` selects `Pinhole`, `ThinLens` or CPU-only `Fisheye`. Switching
+`lensModel` selects `Pinhole`, `ThinLens` or `Fisheye`. Switching
 away from ThinLens resets its optical settings before applying tracks.
+
+An equidistant fisheye maps the vertical field of view linearly to
+angle. Use `--lens Fisheye --fov 360` for a full sphere on a square
+film. The forward direction is at the centre, the horizon of the
+camera hemisphere lies halfway to the rim and the antipode is on
+the rim. Wider films leave unused columns and narrower films crop
+the circle. Samples beyond the antipode contribute zero linear RGB
+and retain their averaging weight. Display lift, bloom or film effects
+can still affect these pixels. Pinhole and ThinLens retain the 170°
+limit. The interactive viewer accepts the same lens and FOV flags.
+
+The [Kerr sphere](scripts/scenes/kerr-sphere.json) turns around a
+spinning black hole under a changing disk temperature. The camera
+uses a fixed roll, four spatial samples and three shutter phases.
+The CPU and retained Vulkan paths use continuous camera projection.
+For direct Vulkan traces the host supplies each projected direction
+and mask to the device before integration.
+
+```bash
+mkdir -p renders/sphere
+sirius render --cpu -m Kerr -a 0.9 --sequence scripts/scenes/kerr-sphere.json \
+  -w 384 -h 384 -s 4 --tile-size 16 --orbit-cache-mib 48 --bloom 0.09 \
+  -o 'renders/sphere/frame-{frame}.png'
+```
 
 Each shot inherits the timeline shutter unless it supplies its own or sets
 `"shutter": null` for instantaneous samples. Cuts sit halfway between frame

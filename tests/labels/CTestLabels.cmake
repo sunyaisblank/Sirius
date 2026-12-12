@@ -1372,6 +1372,7 @@ set_tests_properties(
     ViewCommandOperational.StrictParsingAndSessionProjection
     ViewCommandOperational.RelativisticJetsDeclineBeforeViewerInitialisation
     ViewCommandOperational.RefinementLadderPreservesRequestedDimensions
+    ViewCommandOperational.EquidistantViewerCanZoomToTheAntipode
     ViewCommandOperational.InputStateHandlesPressRepeatReleaseMouseAndScroll
     PROPERTIES LABELS "Mandatory;Operational"
 )
@@ -1566,6 +1567,7 @@ set_tests_properties(
     DispatchGovernor.DisabledAdaptationPreservesCapsAndIgnoresOrdinaryFeedback
     DispatchGovernor.EveryContinuationTimingEnforcesThePhysicalSafetyBoundary
     DispatchGovernor.ExpensivePrecisionAndBundleWorkloadsUseTheStrictPhysicalFootprint
+    DispatchGovernor.FilmMaskRequiresInactiveCameraAndZeroAttempts
     DispatchGovernor.FirstBandUsesTheMinimumFullWidthRowBeforeMeasurement
     DispatchGovernor.GrowthPerStepIsBoundedByTheCap
     DispatchGovernor.InvalidTimingAndIrreducibleOvershootDecline
@@ -1674,6 +1676,7 @@ set_tests_properties(
     RenderSessionProbe.FilmAffectsDisplayOutputButNeverLinearExr
     RenderSessionProbe.FlatTextureMatchesIntegratedMovingThinLens
     RenderSessionProbe.FlatTextureRefusesFailedDeviceLaunchWithoutPublishing
+    RenderSessionProbe.FullFisheyeMatchesIntegratedRaysAndMasksOnlyBeyondAntipode
     RenderSessionProbe.LaterGoodCameraSampleCannotEraseCpuNumericalFailure
     RenderSessionProbe.NumericalRayFailureKeepsCpuTilesPrivateAndPreventsOutput
     RenderSessionProbe.OnePointRegionFeedsConcurrentDeviceProbesAndCancelsPrivately
@@ -1733,6 +1736,7 @@ set_tests_properties(
     VulkanRenderSession.CpuVulkanPointCatalogueAgreeOnFlatScene
     VulkanRenderSession.DirectEllisRollAndSheetGainsFollowEachEscape
     VulkanRenderSession.DirectSequenceRefreshesSameSizePointCatalogue
+    VulkanRenderSession.DirectWarpFullFisheyeMatchesRotatedFlatSky
     VulkanRenderSession.DirectWarpMovingThinLensMatchesRotatedFlatSky
     VulkanRenderSession.DispatchSubdivisionPreservesExactCameraAndCatalogueOutput
     VulkanRenderSession.FlatTextureUsesDeviceLaunchAndMatchesIntegratedMovingThinLens
@@ -1744,6 +1748,7 @@ set_tests_properties(
     VulkanRenderSession.OrbitCacheSeparatesDeviceTransportFromCpuAndReusesEscapes
     VulkanRenderSession.OrbitCacheSphericalTiltReplaysWithoutDeviceDispatch
     VulkanRenderSession.ProceduralVolumetricTurbulenceReachesLiveKernel
+    VulkanRenderSession.RetainedFullFisheyeMatchesRotatedFlatSky
     VulkanRenderSession.RetainedMovingThinLensKerrDetectorMatchesCpuLinearRadiance
     VulkanRenderSession.RetainedRolledThinLensKerrDetectorMatchesCpuLinearRadiance
     VulkanRenderSession.ThinAndVolumetricDopplerSuppressionAffectLiveEmission

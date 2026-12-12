@@ -1,0 +1,21 @@
+{
+  "fps": 24,
+  "shutter": {"angle": 180, "samples": 3},
+  "shots": [
+    {
+      "name": "sphere",
+      "frames": 72,
+      "lensModel": "Fisheye",
+      "tracks": {
+        "fov": [[0, 360]],
+        "distance": [[0, 9]],
+        "inclination": [[0, 72]],
+        "cameraRoll": [[0, -18]],
+        "azimuth": [[0, -84, "smooth"], [71, 84]],
+        "skyGain": [[0, 0.72]],
+        "diskTemperature": [[0, 5100, "smooth"], [35, 6200, "smooth"], [71, 5100]],
+        "exposure": [[0, 0.7]]
+      }
+    }
+  ]
+}

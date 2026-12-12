@@ -433,7 +433,8 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
         config.observer_inclination <= 0.1 * math::kPi / 180.0 ||
         config.observer_inclination >= 179.9 * math::kPi / 180.0 ||
         !finite(config.observer_azimuth) || std::abs(config.observer_azimuth) > 2.0 * math::kPi ||
-        !finite(config.camera_fov) || config.camera_fov < 1.0f || config.camera_fov > 170.0f) {
+        !finite(config.camera_fov) || config.camera_fov < 1.0f ||
+        config.camera_fov > core::MaximumRenderFov(config.lens_type)) {
         return "observer distance, angles, or field of view is outside the represented domain";
     }
     const double bundle_angular_size =
@@ -1169,7 +1170,8 @@ base::Expected<void> RenderSession::Initialise() {
                                         centre->ray);
         if (!launch || !(launch->tangent(0) < 0))
             return base::Fail(base::ErrorDomain::kPhysics, "prepare shared camera frame",
-                              "invalid central camera launch");
+                              UsesFlatTextureEscape(config_) ? "invalid flat-space camera launch"
+                                                             : "invalid central camera launch");
         fixed_launch_frame_ = launch->observer;
         fixed_launch_position_ = launch->position;
     }

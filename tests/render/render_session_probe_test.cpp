@@ -1918,6 +1918,49 @@ TEST(RenderSessionProbe, FlatTextureRefusesFailedDeviceLaunchWithoutPublishing) 
     EXPECT_NE(session.GetErrorMessage().find("invalid flat-space camera launch"), std::string::npos);
 }
 
+TEST(RenderSessionProbe, FullFisheyeMatchesIntegratedRaysAndMasksOnlyBeyondAntipode) {
+    const ScopedTemporaryDirectory directory("sirius-fisheye");
+    SessionConfig config;
+    config.metric_id = sirius::core::MetricId::Minkowski;
+    config.black_hole_mass = config.black_hole_spin = 0;
+    config.enable_disk = false;
+    config.width = config.height = 65;
+    config.samples_per_pixel = 1;
+    config.camera_fov = 360;
+    config.camera_beta_forward = .15;
+    config.camera_roll_degrees = 37;
+    config.lens_type = sirius::core::LensType::Fisheye;
+    config.output_path = (directory.path() / "sphere.exr").string();
+    RenderSession analytic;
+    ASSERT_TRUE(analytic.Configure(config));
+    ASSERT_EQ(analytic.Execute(), SessionState::Complete) << analytic.GetErrorMessage();
+    const auto pixels = analytic.GetDisplayBuffer().SnapshotFloatData();
+    config.ray_bundles = true;
+    config.output_path = (directory.path() / "integrated.exr").string();
+    RenderSession integrated;
+    ASSERT_TRUE(integrated.Configure(config));
+    ASSERT_EQ(integrated.Execute(), SessionState::Complete) << integrated.GetErrorMessage();
+    const auto reference = integrated.GetDisplayBuffer().SnapshotFloatData();
+    ASSERT_EQ(pixels.size(), 65u * 65 * 4);
+    ASSERT_EQ(reference.size(), pixels.size());
+    double rear = 0;
+    for (int y = 0; y < 65; ++y) {
+        for (int x = 0; x < 65; ++x) {
+            const auto radius = std::hypot(x - 32, y - 32);
+            for (int c = 0; c < 3; ++c) {
+                const auto i = (65 * y + x) * 4 + c;
+                EXPECT_NEAR(pixels[i], reference[i], 1e-6) << i;
+                if (radius > 32.5) {
+                    EXPECT_EQ(pixels[i], 0) << i;
+                } else if (radius > 16.25) {
+                    rear += pixels[i];
+                }
+            }
+        }
+    }
+    EXPECT_GT(rear, 0);
+}
+
 TEST(RenderSessionProbe, FlatTextureMatchesIntegratedMovingThinLens) {
     const ScopedTemporaryDirectory directory("sirius-flat-texture");
     SessionConfig config;

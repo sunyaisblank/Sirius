@@ -577,9 +577,12 @@ std::vector<std::string> ConfigLoader::Validate(const SiriusConfig& config) {
         (config.observer.azimuth < -360.0 || config.observer.azimuth > 360.0)) {
         errors.push_back("observer.azimuth must be between -360 and 360 degrees");
     }
+    const auto lens_type = core::ParseLensType(config.observer.lens_model);
+    const auto limit = core::MaximumRenderFov(lens_type.value_or(core::LensType::Pinhole));
     if (finite(config.observer.fov, "observer.fov") &&
-        (config.observer.fov < 1 || config.observer.fov > 170)) {
-        errors.push_back("observer.fov must be between 1 and 170 degrees");
+        (config.observer.fov < 1 || config.observer.fov > limit)) {
+        errors.push_back("observer.fov must be between 1 and " +
+                         std::to_string(static_cast<int>(limit)) + " degrees");
     }
     const bool beta_forward_finite =
         finite(config.observer.camera_beta_forward, "observer.camera_beta_forward");
@@ -594,7 +597,6 @@ std::vector<std::string> ConfigLoader::Validate(const SiriusConfig& config) {
         (!std::isfinite(beta_squared) || beta_squared >= 1.0)) {
         errors.push_back("observer camera beta magnitude must be less than 1");
     }
-    const auto lens_type = core::ParseLensType(config.observer.lens_model);
     if (!lens_type.has_value()) {
         errors.push_back("observer.lens_model must be one of: Pinhole, ThinLens, Fisheye");
     }

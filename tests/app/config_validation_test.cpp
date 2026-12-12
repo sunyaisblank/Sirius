@@ -229,7 +229,13 @@ TEST(ConfigValidation, CameraWorldlineAndLensAreValidated) {
     config.observer.lens_model = "Fisheye";
     EXPECT_FALSE(ConfigLoader::Validate(config).empty());
     config.observer.aperture = core::kDefaultCameraAperture;
+    config.observer.fov = 360;
     EXPECT_TRUE(ConfigLoader::Validate(config).empty());
+    config.observer.fov = 360.01;
+    EXPECT_FALSE(ConfigLoader::Validate(config).empty());
+    config.observer.lens_model = "Pinhole";
+    config.observer.fov = 171;
+    EXPECT_FALSE(ConfigLoader::Validate(config).empty());
 
     config = SiriusConfig::Defaults();
     config.metric.name = "Schwarzschild";

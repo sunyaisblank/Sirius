@@ -28,6 +28,12 @@ enum class LensType {
     Fisheye    // Equidistant fisheye projection
 };
 
+// Production FOV policy. Perspective lenses retain the existing margin
+// before the tangent singularity. An equidistant lens reaches the antipode.
+[[nodiscard]] constexpr float MaximumRenderFov(LensType lens) {
+    return lens == LensType::Fisheye ? 360.0f : 170.0f;
+}
+
 inline constexpr float kDefaultCameraFocalLength = 50.0f;
 inline constexpr float kDefaultCameraAperture = 2.8f;
 inline constexpr float kDefaultCameraFocusDistance = 50.0f;
@@ -589,7 +595,7 @@ class FisheyeCamera : public ICamera {
         // Equidistant projection: theta = r * (FOV/2)
         float theta_ray = r_img * config_.fov * static_cast<float>(std::numbers::pi) / 360.0f;
 
-        // Clamp to hemisphere
+        // Beyond the antipode the film is masked.
         if (theta_ray > static_cast<float>(std::numbers::pi)) {
             ray.active = false;
             return ray;

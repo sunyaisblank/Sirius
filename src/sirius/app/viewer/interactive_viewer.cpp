@@ -84,7 +84,8 @@ bool InteractiveViewer::Initialise(const ViewerConfig& config) {
         !std::isfinite(config.observer_inclination) || config.observer_inclination < 0.1 ||
         config.observer_inclination > core::constants::math::kPi - 0.1 ||
         !std::isfinite(config.observer_azimuth) || !std::isfinite(config.observer_fov) ||
-        config.observer_fov < 1.0f || config.observer_fov > 170.0f) {
+        config.observer_fov < 1.0f ||
+        config.observer_fov > core::MaximumRenderFov(config.session_template.lens_type)) {
         return false;
     }
     const CameraState initial_camera{
@@ -315,7 +316,9 @@ void InteractiveViewer::ProcessScroll(double yoffset) {
     if (!std::isfinite(yoffset)) return;
     {
         std::lock_guard<std::mutex> lock(state_mutex_);
-        camera_.fov = std::clamp(camera_.fov - static_cast<float>(yoffset) * 2.0f, 10.0f, 120.0f);
+        const auto lens = config_.session_template.lens_type;
+        const float upper = lens == core::LensType::Fisheye ? core::MaximumRenderFov(lens) : 120.0f;
+        camera_.fov = std::clamp(camera_.fov - static_cast<float>(yoffset) * 2.0f, 10.0f, upper);
     }
     RequestRestart(kCameraInputSettleTime);
 }

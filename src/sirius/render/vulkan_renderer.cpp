@@ -21,6 +21,7 @@
 #include "sirius/backend/retained_trace_executor.h"
 #endif
 #include "sirius/base/resource_locator.h"
+#include "sirius/core/camera.h"
 #include "sirius/core/constants.h"
 #include "sirius/core/coordinates.h"
 #include "sirius/core/disk/novikov_thorne_disk.h"
@@ -341,7 +342,9 @@ void FillSceneParams(std::vector<float>& params, const SessionConfig& config,
     params[49] = static_cast<float>(config.camera_beta_right);
     params[50] = config.temperature_model == DiskTemperatureModel::ShakuraSunyaev ? 1.0f : 0.0f;
     params[51] = config.doppler_beaming ? 1.0f : 0.0f;
-    params[52] = config.lens_type == core::LensType::ThinLens ? 1.0f : 0.0f;
+    params[52] = config.lens_type == core::LensType::Fisheye    ? 2.0f
+                 : config.lens_type == core::LensType::ThinLens ? 1.0f
+                                                                : 0.0f;
     params[53] = config.camera_focal_length;
     params[54] = config.camera_aperture;
     params[55] = config.camera_focus_distance;
@@ -363,7 +366,7 @@ void FillSceneParams(std::vector<float>& params, const SessionConfig& config,
     // launch and escape arithmetic untouched, including signed zeros.
     unsigned flags = 0;
     const core::FilmRoll roll(config.camera_roll_degrees);
-    if (roll != core::FilmRoll{}) {
+    if (config.lens_type != core::LensType::Fisheye && roll != core::FilmRoll{}) {
         flags |= 1u;
         double right = 1, up = 0;
         roll.Apply(right, up);
@@ -1051,10 +1054,8 @@ Expected<void> ValidateVulkanRenderConfig(const SessionConfig& config) {
     switch (config.lens_type) {
         case core::LensType::Pinhole:
         case core::LensType::ThinLens:
-            break;
         case core::LensType::Fisheye:
-            return Fail(ErrorDomain::kConfiguration, "validate Vulkan render configuration",
-                        "fisheye lens is not represented by the Vulkan render kernel");
+            break;
         default:
             return Fail(ErrorDomain::kConfiguration, "validate Vulkan render configuration",
                         "invalid lens model");
@@ -1357,6 +1358,49 @@ Expected<VulkanRenderStats> detail::RenderVulkanRows(
               << state_capacity << " rays\n";
     std::vector<std::byte> previous_states(static_cast<std::size_t>(continuation_bytes));
     std::vector<std::byte> current_states(static_cast<std::size_t>(continuation_bytes));
+    // Direct dispatch uses the same continuous fisheye and mask as retained
+    // and CPU launches. Reuse the initial continuation source field so no
+    // extra binding or full-frame direction buffer is needed.
+    std::optional<core::FisheyeCamera> fisheye;
+    if (config.lens_type == core::LensType::Fisheye) {
+        core::CameraConfig camera;
+        camera.width = config.width;
+        camera.height = config.height;
+        camera.fov = config.camera_fov;
+        fisheye.emplace(camera);
+    }
+    const core::FilmRoll film_roll(config.camera_roll_degrees);
+    const auto film_offset = *rung == PrecisionRung::Fp64
+                                 ? offsetof(DoubleTraceContinuation, source)
+                                 : offsetof(FloatTraceContinuation, source);
+    const auto prepare_film = [&](const DispatchRegion& region,
+                                  const CameraSample& sample) -> Expected<void> {
+        for (int y = 0; y < region.height; ++y) {
+            for (int x = 0; x < region.width; ++x) {
+                const auto projection = fisheye->ProjectFilmForObserver(
+                    static_cast<double>(region.x + x) + sample.image_u,
+                    static_cast<double>(region.y + y) + sample.image_v, sample.pupil_u,
+                    sample.pupil_v, film_roll);
+                if (!projection)
+                    return Fail(ErrorDomain::kPhysics, "project Vulkan fisheye",
+                                "invalid film sample");
+                const auto& ray = projection->ray;
+                const auto& n = ray.direction;
+                // CPU spherical components are outward, south, east.
+                std::array<float, 4> packet{};
+                if (ray.active)
+                    packet = {static_cast<float>(-n(1)), static_cast<float>(-n(2)),
+                              static_cast<float>(n(3)), 1.0f};
+                const auto offset = static_cast<std::size_t>(y * region.width + x) * record_stride;
+                std::memcpy(previous_states.data() + offset + film_offset, packet.data(),
+                            sizeof(packet));
+            }
+        }
+        return device.WriteBuffer(
+            continuation_buf,
+            std::span<const std::byte>(previous_states.data(),
+                                       static_cast<std::size_t>(region.Pixels()) * record_stride));
+    };
     std::uint32_t epoch = 0;
     TraceAction next_action = TraceAction::Initialise;
     std::vector<float> params(kParamCount, 0.0f);
@@ -1456,6 +1500,10 @@ Expected<VulkanRenderStats> detail::RenderVulkanRows(
                                                 "continuation epoch exhausted");
                                 }
                                 ++epoch;
+                                if (fisheye) {
+                                    if (auto prepared = prepare_film(region, sample); !prepared)
+                                        return std::unexpected(prepared.error());
+                                }
                                 next_action = TraceAction::Initialise;
                             }
                             const TraceAction action = next_action;
@@ -1526,10 +1574,17 @@ Expected<VulkanRenderStats> detail::RenderVulkanRows(
                                             std::memcpy(&previous, previous_states.data() + offset,
                                                         sizeof(previous));
                                         }
+                                        float active = 1.0f;
+                                        if (fisheye && action == TraceAction::Initialise)
+                                            std::memcpy(&active,
+                                                        previous_states.data() + offset +
+                                                            film_offset + 3 * sizeof(float),
+                                                        sizeof(float));
                                         return ValidateTraceContinuation(
                                             current,
                                             action == TraceAction::Initialise ? nullptr : &previous,
-                                            action, identity, kRenderTraceMaximumAttempts);
+                                            action, identity, kRenderTraceMaximumAttempts,
+                                            active == 0.0f);
                                     };
                                     const auto valid = *rung == PrecisionRung::Fp64
                                                            ? validate.template operator()<double>()

@@ -905,6 +905,26 @@ TEST(DispatchGovernor, ContinuationReadbackRejectsStaleOrUncommittedState) {
     check.operator()<double>();
 }
 
+TEST(DispatchGovernor, FilmMaskRequiresInactiveCameraAndZeroAttempts) {
+    using namespace sirius::render;
+    const std::array<std::uint32_t, 4> id{1, 2, 3, 4};
+    FloatTraceContinuation state{};
+    state.identity = id;
+    state.control = {2, static_cast<std::uint32_t>(TraceTermination::FilmMask), 0, 0};
+    EXPECT_FALSE(ValidateTraceContinuation<float>(state, nullptr, TraceAction::Initialise, id, 20));
+    EXPECT_TRUE(
+        ValidateTraceContinuation<float>(state, nullptr, TraceAction::Initialise, id, 20, true));
+    EXPECT_TRUE(ValidateTraceContinuation(state, &state, TraceAction::Advance, id, 20));
+    auto final = state;
+    final.control[0] = 3;
+    EXPECT_TRUE(ValidateTraceContinuation(final, &state, TraceAction::Finalize, id, 20));
+    state.control[2] = 1;
+    EXPECT_FALSE(ValidateTraceContinuation(state, &state, TraceAction::Advance, id, 20));
+    state.control = {2, 1, 0, 0};
+    EXPECT_FALSE(
+        ValidateTraceContinuation<float>(state, nullptr, TraceAction::Initialise, id, 20, true));
+}
+
 TEST(DispatchGovernor, OnlyPhysicalTerminalReadbackCanFinalizeWithoutChangingTrajectory) {
     using namespace sirius::render;
     const std::array<std::uint32_t, 4> identity{17, 29, 0, 1};

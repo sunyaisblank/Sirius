@@ -357,6 +357,19 @@ TEST(ViewCommandOperational, RefinementLadderPreservesRequestedDimensions) {
     ASSERT_NO_FATAL_FAILURE(check(config));
 }
 
+TEST(ViewCommandOperational, EquidistantViewerCanZoomToTheAntipode) {
+    ViewerConfig config;
+    config.observer_fov = 360;
+    InteractiveViewer viewer;
+    EXPECT_FALSE(viewer.Initialise(config));
+    config.session_template.lens_type = core::LensType::Fisheye;
+    ASSERT_TRUE(viewer.Initialise(config));
+    viewer.ProcessScroll(2);
+    EXPECT_FLOAT_EQ(viewer.GetCameraState().fov, 356);
+    viewer.ProcessScroll(-3);
+    EXPECT_FLOAT_EQ(viewer.GetCameraState().fov, 360);
+}
+
 TEST(ViewCommandOperational, InputStateHandlesPressRepeatReleaseMouseAndScroll) {
     ViewerConfig config;
     config.move_speed = 2.0f;

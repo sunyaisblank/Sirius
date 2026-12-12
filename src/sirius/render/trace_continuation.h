@@ -27,6 +27,7 @@ enum class TraceTermination : std::uint32_t {
     IdentityMismatch = 8,
     Arithmetic = 9,
     OppositeEscape = 10,
+    FilmMask = 11,
 };
 
 template <typename Real>
@@ -73,7 +74,7 @@ template <typename Real>
 [[nodiscard]] base::Expected<bool> ValidateTraceContinuation(
     const TraceContinuationRecord<Real>& current, const TraceContinuationRecord<Real>* previous,
     TraceAction action, const std::array<std::uint32_t, 4>& identity,
-    std::uint32_t maximum_attempts) {
+    std::uint32_t maximum_attempts, bool masked_sample = false) {
     const auto invalid = [](const std::string& why) -> base::Expected<bool> {
         return base::Fail(base::ErrorDomain::kKernel, "validate trace continuation", why);
     };
@@ -99,8 +100,18 @@ template <typename Real>
     if (phase != running && phase != terminal && phase != finalized) {
         return invalid("invalid phase");
     }
+    // A film mask never authorises a physical termination or a trace step.
+    // The host checks it against the actual camera sample at initialisation.
+    const bool masked = reason == static_cast<std::uint32_t>(TraceTermination::FilmMask);
+    const bool expected_mask =
+        action == TraceAction::Initialise
+            ? masked_sample
+            : previous &&
+                  previous->control[1] == static_cast<std::uint32_t>(TraceTermination::FilmMask);
+    if (masked != expected_mask || (masked && (attempts || phase == running)))
+        return invalid("film mask disagrees with camera or advanced a ray");
     if ((phase == running && reason != 0) ||
-        (phase != running && !IsPhysicalTraceTermination(reason))) {
+        (phase != running && !masked && !IsPhysicalTraceTermination(reason))) {
         return invalid("trace termination " + std::to_string(reason) + " cannot publish radiance");
     }
     if (action == TraceAction::Initialise) {

@@ -338,7 +338,11 @@ TEST(VulkanRenderSession, CapabilityBoundaryRejectsUnrepresentedSceneSemantics) 
     EXPECT_FALSE(sirius::render::ValidateVulkanRenderConfig(config).has_value());
     config.temperature_model = sirius::render::DiskTemperatureModel::NovikovThorne;
     config.lens_type = sirius::core::LensType::Fisheye;
+    config.camera_fov = 360;
+    EXPECT_TRUE(sirius::render::ValidateVulkanRenderConfig(config).has_value());
+    config.camera_fov = 361;
     EXPECT_FALSE(sirius::render::ValidateVulkanRenderConfig(config).has_value());
+    config.camera_fov = 60;
     config.lens_type = static_cast<sirius::core::LensType>(255);
     EXPECT_FALSE(sirius::render::ValidateVulkanRenderConfig(config).has_value());
     config.lens_type = sirius::core::LensType::Pinhole;
@@ -1485,7 +1489,7 @@ TEST(VulkanRenderSession, DirectEllisRollAndSheetGainsFollowEachEscape) {
     EXPECT_EQ(scan.GetDisplayBuffer().SnapshotFloatData(), expected);
 }
 
-TEST(VulkanRenderSession, DirectWarpMovingThinLensMatchesRotatedFlatSky) {
+static void CheckMovingFlatSky(sirius::core::LensType lens, bool retained) {
     using namespace sirius::render;
     const auto devices = EnumerateVulkanDevices();
     ASSERT_TRUE(devices) << devices.error().Description();
@@ -1493,24 +1497,25 @@ TEST(VulkanRenderSession, DirectWarpMovingThinLensMatchesRotatedFlatSky) {
     ScopedEnvironmentVariable precision("SIRIUS_PRECISION", "fp32");
     SessionConfig scene;
     scene.backend = RenderBackend::Vulkan;
-    scene.metric_id = sirius::core::MetricId::Alcubierre;
-    scene.warp_velocity = 0;
+    scene.metric_id =
+        retained ? sirius::core::MetricId::Minkowski : sirius::core::MetricId::Alcubierre;
+    if (!retained) scene.warp_velocity = 0;
     scene.black_hole_mass = 0;
     scene.enable_disk = false;
     scene.width = 10;
     scene.height = 8;
-    scene.samples_per_pixel = 1;
-    scene.lens_type = sirius::core::LensType::ThinLens;
+    scene.samples_per_pixel = lens == sirius::core::LensType::Fisheye ? 3 : 1;
+    scene.lens_type = lens;
     scene.camera_roll_degrees = -397;
     scene.sky = {421, -23, 15, 1.75};
     scene.camera_beta_up = .21;
     scene.camera_beta_right = -.17;
-    scene.camera_fov = 42;
+    scene.camera_fov = lens == sirius::core::LensType::Fisheye ? 360 : 42;
     DisplayBuffer display;
     display.Initialise(scene.width, scene.height);
     const auto frame = RenderVulkanToDisplay(scene, display);
     ASSERT_TRUE(frame) << frame.error().Description();
-    EXPECT_FALSE(frame->retained_intervals);
+    EXPECT_EQ(frame->retained_intervals, retained);
     const auto actual = display.SnapshotFloatData();
     // At zero bubble speed the exact flat-space launch supplies an independent reference.
     scene.metric_id = sirius::core::MetricId::Minkowski;
@@ -1523,6 +1528,16 @@ TEST(VulkanRenderSession, DirectWarpMovingThinLensMatchesRotatedFlatSky) {
     ASSERT_EQ(cpu.Execute(), SessionState::Complete) << cpu.GetErrorMessage();
     const auto reference = cpu.GetDisplayBuffer().SnapshotFloatData();
     ASSERT_EQ(actual.size(), reference.size());
+    if (lens == sirius::core::LensType::Fisheye) {
+        // At every subpixel the corner lies outside the equidistant image.
+        for (int c = 0; c < 3; ++c) {
+            EXPECT_EQ(actual[c], 0);
+            EXPECT_EQ(reference[c], 0);
+        }
+        if (retained) {
+            EXPECT_EQ(actual, reference);
+        }
+    }
     double error = 0, signal = 0;
     for (std::size_t i = 0; i < actual.size(); ++i)
         if (i % 4 != 3) {
@@ -1530,8 +1545,21 @@ TEST(VulkanRenderSession, DirectWarpMovingThinLensMatchesRotatedFlatSky) {
             signal += reference[i];
         }
     ASSERT_GT(signal, 0);
-    RecordProperty("relative_linear_radiance_error", std::format("{:.17g}", error / signal));
+    ::testing::Test::RecordProperty("relative_linear_radiance_error",
+                                    std::format("{:.17g}", error / signal));
     EXPECT_LT(error / signal, .02);
+}
+
+TEST(VulkanRenderSession, DirectWarpMovingThinLensMatchesRotatedFlatSky) {
+    ASSERT_NO_FATAL_FAILURE(CheckMovingFlatSky(sirius::core::LensType::ThinLens, false));
+}
+
+TEST(VulkanRenderSession, DirectWarpFullFisheyeMatchesRotatedFlatSky) {
+    ASSERT_NO_FATAL_FAILURE(CheckMovingFlatSky(sirius::core::LensType::Fisheye, false));
+}
+
+TEST(VulkanRenderSession, RetainedFullFisheyeMatchesRotatedFlatSky) {
+    ASSERT_NO_FATAL_FAILURE(CheckMovingFlatSky(sirius::core::LensType::Fisheye, true));
 }
 
 TEST(VulkanRenderSession, OrbitCacheSphericalTiltReplaysWithoutDeviceDispatch) {
