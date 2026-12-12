@@ -294,6 +294,28 @@ After they stop, you can change worker count and chunk size. Omit
 `--worker` when verifying the entire job. Standard output reports the
 number of frames rendered and the number verified from existing files.
 
+**Allocating work by camera poses.** For a shot with changing shutter
+samples, give every worker the same `--worker-weights` list before the
+`--` separator. Supply one positive integer per worker in index order.
+For example, use `--worker 0 2 --worker-weights 1 5` on the first machine
+and `--worker 1 2 --worker-weights 1 5` on a machine that processes five
+times as many poses per second. Use `1 1` for equal throughput.
+
+Each worker receives a contiguous range. The launcher places each cut
+at the whole frame boundary nearest the cumulative target pose count.
+The `primary` result gives the assigned `first`, exclusive `end` and
+`poses`. Short jobs can leave some workers empty. The chunk size still
+limits frames per invocation. After workers stop, changing weights or
+returning to alternating chunks preserves verified frames.
+
+Pose counts estimate work best when all workers reuse the same orbit
+map. Geometry changes, disk shading and image encoding can change the
+cost per pose. Combine weights with `--balance` to recover idle capacity.
+To inspect the counts, add `--pose-runs` to a native
+`sirius --json render ... --plan-sequence` command. Each `pose_runs`
+pair gives the number of successive frames and poses per frame after
+coalescing adjacent identical poses, starting at the selected first frame.
+
 **Balancing unequal workers.** Add `--balance` to every rendering worker
 to let a faster machine take over unstarted chunks. Each worker starts
 with its usual assignment. When it finishes, it searches backwards for

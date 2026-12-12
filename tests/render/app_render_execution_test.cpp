@@ -603,9 +603,21 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     EXPECT_EQ(ramp.at("shutter_frames"), 3);
     EXPECT_EQ(ramp.at("batched_shutter_frames"), 3);
     EXPECT_EQ(ramp.at("orbit_cache").at("hits_if_enabled"), 11);
+    EXPECT_FALSE(ramp.contains("pose_runs"));
+    const auto runs = plan({"--pose-runs"});
+    EXPECT_EQ(runs.at("pose_runs"), nlohmann::json::parse("[[1,1],[1,2],[2,4],[1,1]]"));
+    EXPECT_EQ(plan({"--pose-runs", "--frames", "2", "4"}).at("pose_runs"),
+              nlohmann::json::parse("[[2,4]]"));
+    EXPECT_FALSE(plan({"--pose-runs", "--pose-runs"}).at("success").get<bool>());
     const auto sharp = plan({"--frames", "4", "5"});
     EXPECT_EQ(sharp.at("camera_poses"), 1);
     EXPECT_EQ(sharp.at("shutter_frames"), 0);
+    EXPECT_FALSE(sharp.contains("pose_runs"));
+    std::ofstream(program) << R"({"fps":24,"frames":4,"shutter":{"angle":180,"samples":16},
+        "tracks":{"azimuth":[[0,0,"hold"],[2,45]]}})";
+    const auto held = plan({"--pose-runs"});
+    EXPECT_EQ(held.at("pose_runs"), nlohmann::json::parse("[[2,1],[1,2],[1,1]]"));
+    EXPECT_EQ(held.at("camera_poses"), 5);
 
     std::ofstream(program) << R"({"fps":24,"frames":3,"shutter":{"angle":180,"samples":4},
         "tracks":{"fov":[[0,40],[2,65]]}})";

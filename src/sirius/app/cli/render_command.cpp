@@ -74,6 +74,7 @@ Render a black hole visualization using geodesic ray tracing.
 Sequence Options:
   --sequence <file>         Camera tracks or shots in JSON. Use {frame} in the output filename.
   --plan-sequence           Check the selected range and estimate orbit reuse without rendering
+  --pose-runs               Include [frame count, poses per frame] runs in a JSON sequence plan
   --orbit-map-in <file>     Verify and load a saved backend-specific map for the selected range
   --orbit-map-out <file>    Save the first completed map without overwriting
   --orbit-cache-mib <MiB>   Reuse Kerr-Schild or CPU Ellis rays across compatible rotations
@@ -191,11 +192,16 @@ int RenderCommand::Execute(const std::vector<std::string>& args, const GlobalOpt
     load_map_ = false;
     orbit_budget_ = 0;
     plan_sequence_ = false;
+    pose_runs_ = false;
     frame_range_.reset();
     shot_name_.reset();
     gpu_backend_requested_ = IsGpuBackendName(config.backend.preferred);
     if (auto parsed = ParseArgs(args, config); !parsed)
         return cli::CommandFailure(globals.json_output, "arguments", parsed.error());
+
+    if (pose_runs_ && (!plan_sequence_ || !globals.json_output))
+        return cli::CommandFailure(globals.json_output, "arguments",
+                                   "--pose-runs requires --json and --plan-sequence");
 
     // Backend selection. An explicit request (--gpu / --backend vulkan, or a
     // lower-layer SIRIUS_BACKEND=vulkan) is resolved here, before validation,
@@ -270,6 +276,9 @@ std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std:
             } else if (arg == "--sequence" && i + 1 < args.size()) {
                 if (sequence_path_) return std::unexpected("duplicate --sequence");
                 sequence_path_ = args[++i];
+            } else if (arg == "--pose-runs") {
+                if (pose_runs_) return std::unexpected("duplicate --pose-runs");
+                pose_runs_ = true;
             } else if (arg == "--plan-sequence") {
                 if (plan_sequence_) return std::unexpected("duplicate --plan-sequence");
                 plan_sequence_ = true;
@@ -671,6 +680,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     std::optional<render::SessionCamera> last_map;
     bool spherical = false;
     int shutter_frames = 0, batched_frames = 0;
+    std::vector<std::pair<int, int>> pose_runs;
     std::optional<std::filesystem::path> destination;
     if (map_path_ && !load_map_) {
         std::error_code ec;
@@ -723,6 +733,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
 #endif
         if (info.shutter.samples > 1 && shot.color_mode != "TrueColor")
             return fail("camera shutter requires TrueColor radiance");
+        const auto before = poses;
         std::optional<render::SessionCamera> previous;
         std::optional<render::SessionCamera> shutter_reference;
         if (plan_sequence_ && info.shutter.samples > 1) {
@@ -756,6 +767,14 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             if (shutter_reference != reference) shutter_reference.reset();
             if (last_map != reference) ++builds;
             last_map = reference;
+        }
+        if (pose_runs_) {
+            // Count only the distinct adjacent poses that RenderExposure will visit.
+            const int cost = static_cast<int>(poses - before);
+            if (pose_runs.empty() || pose_runs.back().second != cost)
+                pose_runs.emplace_back(1, cost);
+            else
+                ++pose_runs.back().first;
         }
         if (shutter_reference) ++batched_frames;
         std::error_code ec;
@@ -805,17 +824,18 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             cache["hits_if_enabled"] = poses - builds;
         }
         if (globals.json_output) {
-            const nlohmann::json plan = {{"success", true},
-                                         {"state", "Planned"},
-                                         {"first", first},
-                                         {"end", end},
-                                         {"frames", end - first},
-                                         {"fps", sequence->Fps()},
-                                         {"camera_poses", poses},
-                                         {"orbit_cache", cache},
-                                         {"shutter_frames", shutter_frames},
-                                         {"batched_shutter_frames", batched_frames},
-                                         {"shutter_accumulator_bytes", accumulator_bytes}};
+            nlohmann::json plan = {{"success", true},
+                                   {"state", "Planned"},
+                                   {"first", first},
+                                   {"end", end},
+                                   {"frames", end - first},
+                                   {"fps", sequence->Fps()},
+                                   {"camera_poses", poses},
+                                   {"orbit_cache", cache},
+                                   {"shutter_frames", shutter_frames},
+                                   {"batched_shutter_frames", batched_frames},
+                                   {"shutter_accumulator_bytes", accumulator_bytes}};
+            if (pose_runs_) plan["pose_runs"] = pose_runs;
             std::cout << plan.dump(2) << '\n';
         } else {
             std::cout << "Planned frames [" << first << ", " << end << ") at " << sequence->Fps()

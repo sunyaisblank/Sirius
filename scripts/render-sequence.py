@@ -71,6 +71,53 @@ def ranges(first, end, size, worker):
         yield start, min(start + size, end)
 
 
+def pose_boundaries(plan, weights):
+    """Return (absolute frame, cumulative poses) cuts nearest each capacity target."""
+    runs = plan.get("pose_runs")
+    total = plan.get("camera_poses")
+    if (not isinstance(runs, list) or not runs or type(total) is not int
+            or any(not isinstance(run, list) or len(run) != 2
+                   or any(type(n) is not int or n <= 0 for n in run) for run in runs)
+            or sum(n for n, _ in runs) != plan["end"] - plan["first"]
+            or sum(n * cost for n, cost in runs) != total):
+        raise ValueError("invalid pose runs in sequence plan")
+
+    frame, poses, capacity = plan["first"], 0, 0
+    cuts = [(frame, poses)]
+    scale = sum(weights)
+    stream = iter(runs)
+    length, cost = next(stream)
+    for weight in weights[:-1]:
+        capacity += weight
+        target = total * capacity
+        # Accumulate complete runs, then round only the offset in this run.
+        # Integer comparisons give every host the same cuts, including ties.
+        while (poses + length * cost) * scale < target:
+            poses += length * cost
+            frame += length
+            length, cost = next(stream)
+        offset, remainder = divmod(target - poses * scale, cost * scale)
+        if 2 * remainder >= cost * scale:
+            offset += 1
+        cuts.append((frame + offset, poses + offset * cost))
+    cuts.append((plan["end"], total))
+    return cuts
+
+
+def peer_ranges(first, end, size, worker, cuts):
+    index, count = worker
+    if cuts is None:
+        for low in reversed(range(first, end, size)):
+            if ((low - first) // size) % count != index:
+                yield low, min(low + size, end)
+    else:
+        for peer in reversed(range(count)):
+            if peer != index:
+                stop = cuts[peer + 1][0]
+                for low in reversed(range(cuts[peer][0], stop, size)):
+                    yield low, min(low + size, stop)
+
+
 def lock_frames(stream, low, high, wait):
     """Reserve one byte per frame, including when chunk boundaries overlap."""
     if os.name == "nt":
@@ -101,10 +148,12 @@ def lock_frames(stream, low, high, wait):
             return False
 
 
-def schedule(root, first, end, args, process):
+def schedule(root, first, end, args, process, cuts=None):
     """Try independent work before waiting on any busy range."""
     size = args.chunk_size
-    primary = ranges(first, end, size, args.worker)
+    index, _ = args.worker
+    primary = (ranges(first, end, size, args.worker) if cuts is None else
+               ranges(cuts[index][0], cuts[index + 1][0], size, (0, 1)))
     if not args.balance:
         for low, high in primary:
             process(low, high)
@@ -113,7 +162,6 @@ def schedule(root, first, end, args, process):
     lock = root / "checksums" / "schedule.lock"
     if lock.is_symlink():
         raise ValueError("unexpected link at schedule.lock")
-    index, count = args.worker
     busy = []
     assisted = 0
 
@@ -138,9 +186,8 @@ def schedule(root, first, end, args, process):
     for low, high in primary:
         attempt(low, high, False)
     # Work backwards to stay ahead of peers traversing their own ranges.
-    for low in reversed(range(first, end, size)):
-        if ((low - first) // size) % count != index:
-            attempt(low, min(low + size, end), True)
+    for low, high in peer_ranges(first, end, size, args.worker, cuts):
+        attempt(low, high, True)
     for low, high, other in busy:
         attempt(low, high, other, wait=True)
     return assisted
@@ -176,10 +223,13 @@ def run(args):
         raise ValueError("balance is for rendering, omit it when verifying")
     if args.chunk_size < 1 or not 0 <= index < count:
         raise ValueError("require positive chunk size and 0 <= worker index < worker count")
+    weights = args.worker_weights
+    if weights is not None and (len(weights) != count or any(w <= 0 for w in weights)):
+        raise ValueError("worker weights require one positive integer per worker")
     flags = args.options
     if flags and flags[0] == "--":
         flags = flags[1:]
-    reserved = {"--frames", "--shot", "--plan-sequence", "--sequence", "--output", "-o",
+    reserved = {"--frames", "--shot", "--plan-sequence", "--pose-runs", "--sequence", "--output", "-o",
                 "--config", "--orbit-map-out", "--orbit-map-in", "--cpu", "--gpu", "--backend"}
     if reserved.intersection(flags):
         raise ValueError("specify sequence, backend, map, range and output through the launcher")
@@ -222,12 +272,15 @@ def run(args):
         before = snapshot()
         hashes = {name: digest(path) for name, path in inputs.items()}
         selection = ["--frames", *map(str, args.frames)] if args.frames else []
+        if weights:
+            selection.append("--pose-runs")
         plan = invoke([*command, "--plan-sequence", *selection], env)
         if (plan.get("state") != "Planned" or not isinstance(plan.get("first"), int)
                 or not isinstance(plan.get("end"), int) or not 0 <= plan["first"] < plan["end"]
                 or "fps" not in plan or (args.frames and list(args.frames) != [plan["first"], plan["end"]])):
             raise ValueError("missing sequence plan")
         first, end = plan["first"], plan["end"]
+        cuts = pose_boundaries(plan, weights) if weights else None
         spec = {"version": 1, "inputs": hashes, "backend": args.backend, "options": flags,
                 "format": args.format, "first": first, "end": end, "fps": plan["fps"]}
         job = hashlib.sha256(encode(spec)).hexdigest()
@@ -276,11 +329,15 @@ def run(args):
                     rendered += 1
             return rendered - initial
 
-        assisted = schedule(root, first, end, args, process)
+        assisted = schedule(root, first, end, args, process, cuts)
         if snapshot() != before:
             raise ValueError("inputs changed during the job")
         result = {"job": job, "assigned": assigned, "rendered": rendered,
                   "verified": assigned - rendered, "worker": index, "workers": count}
+        if cuts:
+            start, before_poses = cuts[index]
+            stop, after_poses = cuts[index + 1]
+            result["primary"] = {"first": start, "end": stop, "poses": after_poses - before_poses}
         if args.balance:
             result["assisted"] = assisted
         return result
@@ -301,6 +358,8 @@ def main():
     parser.add_argument("--orbit-map-in", type=Path)
     parser.add_argument("--chunk-size", type=int, default=24, help="frames per invocation (default 24)")
     parser.add_argument("--worker", type=int, nargs=2, default=(0, 1), metavar=("INDEX", "COUNT"))
+    parser.add_argument("--worker-weights", type=int, nargs="+", metavar="WEIGHT",
+                        help="partition planned poses by relative worker speeds, one integer per worker")
     parser.add_argument("--balance", action="store_true",
                         help="claim missing peer chunks using shared byte-range locks")
     parser.add_argument("--verify-only", action="store_true", help="check all assigned frame hashes without rendering")

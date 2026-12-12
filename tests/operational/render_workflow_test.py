@@ -64,7 +64,7 @@ class RenderWorkflowTest(unittest.TestCase):
         program.write_text("{}")
         output = self.root / "render"
         args = argparse.Namespace(binary=binary, output=output, sequence=program, backend="cpu",
-                                  chunk_size=3, worker=(1, 2), balance=False, frames=(5, 13), options=["--", "-w", "128"],
+                                  chunk_size=3, worker=(1, 2), worker_weights=None, balance=False, frames=(5, 13), options=["--", "-w", "128"],
                                   format="exr", settings=None, orbit_map_in=None, verify_only=False)
         return job, args
 
@@ -120,6 +120,70 @@ class RenderWorkflowTest(unittest.TestCase):
                 job.run(args)
             self.assertEqual(len(calls), 4)
             self.assertFalse(list(output.glob(".sirius-*")))
+
+    def test_pose_partitions_match_exhaustive_nearest_cuts(self):
+        job, _ = self.sequence_fixture()
+        runs = [[3, 1], [5, 24], [2, 16], [1, 4096], [4, 1]]
+        prefix = [0]
+        for length, cost in runs:
+            for _ in range(length):
+                prefix.append(prefix[-1] + cost)
+        plan = dict(first=53, end=53 + len(prefix) - 1, pose_runs=runs, camera_poses=prefix[-1])
+        for weights in ([1, 1], [1, 4, 2], [1] * 41, [2**60, 1, 2**60]):
+            cuts = job.pose_boundaries(plan, weights)
+            for i, cut in enumerate(cuts):
+                target = sum(weights[:i]) * prefix[-1]
+                best = min(range(len(prefix)), key=lambda j: (abs(prefix[j] * sum(weights) - target), -j))
+                self.assertEqual(cut, (53 + best, prefix[best]))
+        huge = dict(first=0, end=100000000, pose_runs=[[100000000, 4096]], camera_poses=409600000000)
+        self.assertEqual(job.pose_boundaries(huge, [1, 3])[1], (25000000, 102400000000))
+        tie = dict(first=5, end=8, pose_runs=[[3, 1]], camera_poses=3)
+        self.assertEqual(job.pose_boundaries(tie, [1, 1])[1], (7, 2))
+
+    def test_pose_workers_resume_with_different_weights_and_assist(self):
+        job, args = self.sequence_fixture()
+        calls, render = self.sequence_renderer()
+
+        def renderer(command, env):
+            result = render(command, env)
+            if "--plan-sequence" in command:
+                if "--pose-runs" in command:
+                    result.update(pose_runs=[[4, 1], [4, 4]], camera_poses=20)
+            else:
+                self.assertNotIn("--pose-runs", command)
+            return result
+
+        args.worker_weights = [1, 4]
+        with patch.object(job, "invoke", renderer):
+            first = job.run(args)
+            self.assertEqual(first["primary"], {"first": 9, "end": 13, "poses": 16})
+            self.assertEqual(calls, [(9, 12), (12, 13)])
+            args.worker_weights = [4, 1]
+            args.balance = True
+            second = job.run(args)
+            self.assertEqual(second["primary"], {"first": 12, "end": 13, "poses": 4})
+            self.assertEqual(second["assisted"], 4)
+            self.assertEqual(calls[2:], [(8, 9), (5, 8)])
+            args.worker, args.worker_weights = (0, 1), None
+            args.balance, args.verify_only = False, True
+            final = job.run(args)
+            self.assertEqual(final["verified"], 8)
+            self.assertEqual(final["job"], first["job"])
+
+    def test_invalid_capacity_or_pose_plan_never_publishes(self):
+        job, args = self.sequence_fixture()
+        for weights in ([1], [1, 0], [1, -1]):
+            args.worker_weights = weights
+            with self.assertRaisesRegex(ValueError, "worker weights"):
+                job.run(args)
+        args.worker_weights = [1, 1]
+        for runs in (None, [], [[8]], [[8, 2]], [[7, 1]], [[8, True]], [[9, 1], [-1, 1]]):
+            plan = dict(state="Planned", first=5, end=13, fps=24, camera_poses=8, pose_runs=runs)
+            with patch.object(job, "invoke", return_value=plan) as invoke:
+                with self.assertRaisesRegex(ValueError, "pose runs"):
+                    job.run(args)
+                self.assertEqual(invoke.call_count, 1)
+                self.assertFalse((args.output / "job.json").exists())
 
     def test_balance_finishes_absent_workers_and_respects_published_frames(self):
         job, args = self.sequence_fixture()
