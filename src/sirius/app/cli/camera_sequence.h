@@ -15,7 +15,10 @@ class CameraSequence {
     static std::expected<CameraSequence, std::string> Read(std::istream& input);
     int Frames() const { return frames_; }
     double Fps() const { return fps_; }
-    SiriusConfig Sample(const SiriusConfig& base, int frame) const;
+    int ShutterSamples() const { return samples_; }
+    double ShutterAngle() const { return angle_; }
+    double SampleTime(int frame, int sample) const;
+    SiriusConfig Sample(const SiriusConfig& base, double frame) const;
 
   private:
     enum class Curve { Linear, Smooth, Hold };
@@ -27,11 +30,13 @@ class CameraSequence {
     struct Track {
         void (*apply)(SiriusConfig&, double);
         std::vector<Key> keys;
-        double Evaluate(int frame) const;
+        double Evaluate(double frame) const;
     };
     std::vector<Track> tracks_;
     int frames_ = 0;
     double fps_ = 0;
+    int samples_ = 1;
+    double angle_ = 0;
 };
 
 }  // namespace sirius::app

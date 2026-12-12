@@ -1416,6 +1416,68 @@ TEST(RenderSessionProbe, FlatTextureMatchesIntegratedMovingThinLens) {
     EXPECT_GT(total, 0);
 }
 
+TEST(RenderSessionProbe, CameraShutterResolvesLinearStillsBeforeDisplayAndCancelsCleanly) {
+    const ScopedTemporaryDirectory directory("sirius-shutter");
+    SessionConfig config;
+    config.width = 4;
+    config.height = 3;
+    config.samples_per_pixel = 1;
+    config.thread_count = 3;
+    config.metric_id = sirius::core::MetricId::Kerr;
+    config.black_hole_spin = 0.8;
+    config.observer_inclination = 1.2;
+    config.observer_distance = 20;
+    auto left = config;
+    auto right = config;
+    left.camera_fov = 40;
+    right.camera_fov = 80;
+    left.output_path = (directory.path() / "left.exr").string();
+    right.output_path = (directory.path() / "right.exr").string();
+    RenderSession first;
+    RenderSession second;
+    ASSERT_TRUE(first.Configure(left));
+    ASSERT_TRUE(second.Configure(right));
+    ASSERT_EQ(first.Execute(), SessionState::Complete);
+    ASSERT_EQ(second.Execute(), SessionState::Complete);
+    auto mean = first.GetDisplayBuffer().SnapshotFloatData();
+    const auto other = second.GetDisplayBuffer().SnapshotFloatData();
+    ASSERT_NE(mean, other);
+    ASSERT_EQ(mean.size(), other.size());
+    for (std::size_t i = 0; i < mean.size(); ++i)
+        mean[i] = static_cast<float>((static_cast<double>(mean[i]) + other[i]) / 2);
+
+    config.frame_timing = {1, 24, 180, {left, left, right, right}};
+    config.output_path = (directory.path() / "mean.exr").string();
+    RenderSession linear;
+    ASSERT_TRUE(linear.Configure(config));
+    ASSERT_EQ(linear.Execute(), SessionState::Complete);
+    EXPECT_EQ(linear.GetDisplayBuffer().SnapshotFloatData(), mean);
+
+    config.output_path = (directory.path() / "display.png").string();
+    ApplySessionDisplayPipeline(mean, config.width, config.height, config);
+    RenderSession display;
+    ASSERT_TRUE(display.Configure(config));
+    ASSERT_EQ(display.Execute(), SessionState::Complete);
+    EXPECT_EQ(display.GetDisplayBuffer().SnapshotFloatData(), mean);
+
+    config.output_path = (directory.path() / "cancel.exr").string();
+    RenderSession cancelled;
+    ASSERT_TRUE(cancelled.Configure(config));
+    cancelled.SetProgressCallback([&](float, int done, int total, double) {
+        EXPECT_EQ(total, 4);
+        EXPECT_EQ(done, 1);
+        EXPECT_TRUE(cancelled.Cancel());
+    });
+    EXPECT_EQ(cancelled.Execute(), SessionState::Cancelled);
+    EXPECT_FALSE(std::filesystem::exists(config.output_path));
+    config.color_mode = SessionConfig::ColorMode::TemperatureMap;
+    EXPECT_TRUE(SessionConfigIssue(config).has_value());
+    config.color_mode = SessionConfig::ColorMode::TrueColor;
+    config.frame_timing->camera_samples[1].camera_beta_forward = 1;
+    RenderSession invalid;
+    EXPECT_FALSE(invalid.Configure(config));
+}
+
 TEST(RenderSessionProbe, SharedCpuRowsPublishWholeClippedTilesOnce) {
     const ScopedTemporaryDirectory directory("sirius-shared-rows");
     SessionConfig config;

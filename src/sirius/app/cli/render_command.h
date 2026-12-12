@@ -14,6 +14,8 @@ class StarfieldTexture;
 
 namespace sirius::app {
 
+class CameraSequence;
+
 // Renders an image via the CPU geodesic tracer.
 class RenderCommand : public Command {
   public:
@@ -37,7 +39,7 @@ class RenderCommand : public Command {
         int index;
         int first;
         int end;
-        double fps;
+        const CameraSequence& program;
         std::shared_ptr<render::StarfieldTexture> texture;
     };
     int ExecuteSequence(const SiriusConfig& config, const GlobalOptions& globals);

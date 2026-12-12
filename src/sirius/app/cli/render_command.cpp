@@ -596,6 +596,15 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         const auto shot = sample(index);
         const auto errors = ConfigLoader::Validate(shot);
         if (!errors.empty()) return fail("frame " + std::to_string(index) + ": " + errors.front());
+        if (sequence->ShutterSamples() > 1) {
+            for (int i = 0; i < sequence->ShutterSamples(); ++i) {
+                const auto pose = sequence->Sample(shot, sequence->SampleTime(index, i));
+                const auto issues = ConfigLoader::Validate(pose);
+                if (!issues.empty())
+                    return fail("frame " + std::to_string(index) + " shutter sample " +
+                                std::to_string(i) + ": " + issues.front());
+            }
+        }
         std::error_code ec;
         const auto status = std::filesystem::symlink_status(shot.render.output_path, ec);
         if (status.type() != std::filesystem::file_type::not_found)
@@ -608,7 +617,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         const auto shot = sample(index);
         if (!globals.json_output) PrintConfig(shot, globals.verbose);
         const int result = ExecuteSession(shot, globals, gpu_backend_requested_,
-                                          Frame{index, first, end, sequence->Fps(), texture});
+                                          Frame{index, first, end, *sequence, texture});
         if (result != 0) return result;
     }
     return 0;
@@ -623,7 +632,23 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
     }
     auto session_config = std::move(*adapted);
     session_config.verbose_diagnostics = globals.verbose;
-    if (frame) session_config.frame_timing = {frame->index, frame->fps};
+    if (frame) {
+        const auto& program = frame->program;
+        auto& timing = session_config.frame_timing.emplace();
+        timing.index = frame->index;
+        timing.fps = program.Fps();
+        timing.shutter_angle = program.ShutterAngle();
+        if (program.ShutterSamples() > 1) {
+            for (int i = 0; i < program.ShutterSamples(); ++i) {
+                const auto pose = program.Sample(config, program.SampleTime(frame->index, i));
+                auto camera = MakeSessionCamera(pose);
+                if (!camera)
+                    return cli::CommandFailure(globals.json_output, "session_configuration",
+                                               camera.error().Description());
+                timing.camera_samples.push_back(*camera);
+            }
+        }
+    }
     if (use_vulkan) {
         session_config.backend = render::RenderBackend::Vulkan;
     }
@@ -671,9 +696,12 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
         nlohmann::json j;
         if (frame) {
             j["sequence"] = {{"first", frame->first}, {"end", frame->end},
-                             {"frame", frame->index}, {"fps", frame->fps},
+                             {"frame", frame->index}, {"fps", frame->program.Fps()},
                              {"completed", frame->index - frame->first +
                                                (result == render::SessionState::Complete ? 1 : 0)}};
+            if (frame->program.ShutterSamples() > 1)
+                j["sequence"]["shutter"] = {{"angle", frame->program.ShutterAngle()},
+                                            {"samples", frame->program.ShutterSamples()}};
         }
         j["success"] = (result == render::SessionState::Complete);
         j["output"] = config.render.output_path;

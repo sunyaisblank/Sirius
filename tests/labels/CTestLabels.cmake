@@ -149,6 +149,7 @@ set_tests_properties(
 set_tests_properties(
     CameraSequence.IndependentAbsoluteTracksKeepEndpointsAndCutExactly
     CameraSequence.IndependentVelocityTracksCanInvalidateIntermediateFrame
+    CameraSequence.ShutterMidpointsUseFractionalAbsoluteTime
     CameraSequence.RejectsAmbiguousOrUnrepresentedPrograms
     PROPERTIES LABELS "Mandatory;Correctness"
 )
@@ -1597,6 +1598,7 @@ set_tests_properties(
     RenderEvidence.DeviceIdentityEscapesJsonWithoutChangingItsValue
     RenderEvidence.RetainedWireRecordsFeedAttestationControls
     RenderSessionProbe.BackendAutoPublishesCpuWithNoIcd
+    RenderSessionProbe.CameraShutterResolvesLinearStillsBeforeDisplayAndCancelsCleanly
     RenderSessionProbe.CancellationInterruptsAnActivePrivateRayBeforePublication
     RenderSessionProbe.CompletionCallbackCanReenterLifecycleWithoutDeadlock
     RenderSessionProbe.CpuKerrRenderProducesValidPngAndExr

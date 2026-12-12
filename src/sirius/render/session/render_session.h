@@ -100,8 +100,29 @@ enum class DiskTemperatureModel : std::uint8_t {
     ShakuraSunyaev,
 };
 
+struct SessionCamera {
+    bool operator==(const SessionCamera&) const = default;
+
+    double observer_distance = 50.0;       // Coordinate radius r, not the ratio r/M.
+    double observer_inclination = 1.5708;  // 90 degrees.
+    double observer_azimuth = 0.0;
+    float camera_fov = 60.0f;
+
+    // Camera four-velocity (P5): spatial beta in the local ray-component frame
+    // (forward, up, right) = direction indices (1, 2, 3). Zero is a static
+    // camera; the pinned render never sets these.
+    double camera_beta_forward = 0.0;
+    double camera_beta_up = 0.0;
+    double camera_beta_right = 0.0;
+    core::LensType lens_type = core::LensType::Pinhole;
+    float camera_focal_length = core::kDefaultCameraFocalLength;
+    float camera_aperture = core::kDefaultCameraAperture;
+    float camera_focus_distance =
+        core::kDefaultCameraFocusDistance;  // Geometric coordinate length from the camera.
+};
+
 // Configuration consumed by the render session.
-struct SessionConfig {
+struct SessionConfig : SessionCamera {
     int width = 1920;
     int height = 1080;
     int tile_size = 64;
@@ -120,6 +141,8 @@ struct SessionConfig {
     struct FrameTiming {
         int index;
         double fps;
+        double shutter_angle = 0;
+        std::vector<SessionCamera> camera_samples{};
     };
     std::optional<FrameTiming> frame_timing;
 
@@ -129,22 +152,6 @@ struct SessionConfig {
     double black_hole_spin = 0.0;
     double black_hole_charge = 0.0;        // Q/M (Reissner-Nordstrom, Kerr-Newman).
     double cosmological_constant = 0.0;    // Lambda (de Sitter family, spin = 0 only).
-    double observer_distance = 50.0;       // Coordinate radius r, not the ratio r/M.
-    double observer_inclination = 1.5708;  // 90 degrees.
-    double observer_azimuth = 0.0;
-    float camera_fov = 60.0f;
-
-    // Camera four-velocity (P5): spatial beta in the local ray-component frame
-    // (forward, up, right) = direction indices (1, 2, 3). Zero is a static
-    // camera; the pinned render never sets these.
-    double camera_beta_forward = 0.0;
-    double camera_beta_up = 0.0;
-    double camera_beta_right = 0.0;
-    core::LensType lens_type = core::LensType::Pinhole;
-    float camera_focal_length = core::kDefaultCameraFocalLength;
-    float camera_aperture = core::kDefaultCameraAperture;
-    float camera_focus_distance =
-        core::kDefaultCameraFocusDistance;  // Geometric coordinate length from the camera.
 
     // Disk temperature model.
     DiskTemperatureModel temperature_model = DiskTemperatureModel::NovikovThorne;
@@ -324,6 +331,9 @@ class RenderSession {
 
     [[nodiscard]] base::Expected<void> Initialise();
     void ScheduleNextTile();
+    void RenderExposure();
+    bool linear_only_ = false;
+    std::atomic<std::shared_ptr<RenderSession>> active_sample_;
     void RenderTile(Tile* tile);
     void PublishCompletedTile(int x, int y, int width, int height, std::span<const float> rgba);
     void PublishCompletedTile(const Tile& tile);

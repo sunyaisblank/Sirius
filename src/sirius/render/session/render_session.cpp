@@ -115,8 +115,10 @@ base::Expected<void> RenderSession::Configure(const SessionConfig& config) {
         return base::Fail(base::ErrorDomain::kConfiguration, "configure render session", *issue);
     }
     if (external_step_executor_ &&
-        (config.backend != RenderBackend::Vulkan || device_workers_ < 1 || device_workers_ > 256 ||
-         device_tile_edge_ < 1 || device_tile_edge_ > 4096))
+        (config.backend != RenderBackend::Vulkan ||
+         (config.frame_timing && !config.frame_timing->camera_samples.empty()) ||
+         device_workers_ < 1 || device_workers_ > 256 || device_tile_edge_ < 1 ||
+         device_tile_edge_ > 4096))
         return base::Fail(base::ErrorDomain::kConfiguration, "configure device workers",
                           "invalid execution backend or worker bounds");
     config_ = config;
@@ -171,6 +173,7 @@ bool RenderSession::Cancel() {
     }
     progress_.GetCancellationToken().Cancel();
     stop_workers_ = true;
+    if (auto sample = active_sample_.load()) (void)sample->Cancel();
     return true;
 }
 
@@ -241,6 +244,26 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
                                 !std::isfinite(config.frame_timing->fps) ||
                                 config.frame_timing->fps <= 0.0))
         return "sequence timing requires a nonnegative frame and finite positive fps";
+    if (config.frame_timing) {
+        const auto& timing = *config.frame_timing;
+        const auto count = timing.camera_samples.size();
+        if (count == 0) {
+            if (timing.shutter_angle != 0) return "shutter angle requires camera samples";
+        } else {
+            if (config.color_mode != core::color_modes::Mode::TrueColor)
+                return "camera shutter requires TrueColor radiance";
+            if (count < 2 || count > 4096 ||
+                !(timing.shutter_angle > 0 && timing.shutter_angle <= 360))
+                return "invalid camera shutter angle or sample count";
+            auto sample = config;
+            sample.frame_timing.reset();
+            for (const auto& camera : timing.camera_samples) {
+                if (camera.lens_type != config.lens_type) return "shutter cannot switch lens type";
+                static_cast<SessionCamera&>(sample) = camera;
+                if (auto issue = SessionConfigIssue(sample)) return "shutter sample: " + *issue;
+            }
+        }
+    }
     if (config.write_output) {
         if (config.output_path.empty() || config.output_path.find('\0') != std::string::npos) {
             return "output path must not be empty or contain a null byte";
@@ -537,6 +560,13 @@ base::Expected<void> RenderSession::Initialise() {
         std::clog << "  Tile size:  " << config_.tile_size << std::endl;
     }
 
+    if (config_.frame_timing && !config_.frame_timing->camera_samples.empty()) {
+        if (!starfield_) starfield_ = std::make_shared<StarfieldTexture>();
+        progress_.Start();
+        progress_.SetTotals(static_cast<int>(config_.frame_timing->camera_samples.size()), 1);
+        fsm_.Process(SessionEvent::Ready);
+        return {};
+    }
     display_.Initialise(config_.width, config_.height);
     // CPU totals are set after the physical sampling path is known. Vulkan
     // supplies its device-governed total through its progress callback.
@@ -841,9 +871,86 @@ base::Expected<void> RenderSession::Initialise() {
 // =============================================================================
 // Tile scheduling.
 // =============================================================================
+// Resolve only complete linear samples. The outer session owns the sole display
+// transform and output, and retains no per-sample images between iterations.
+void RenderSession::RenderExposure() {
+    const auto& cameras = config_.frame_timing->camera_samples;
+    auto shot = config_;
+    shot.frame_timing.reset();
+    shot.write_output = false;
+    shot.output_path = SessionConfig{}.output_path;
+    const auto pixels = static_cast<std::size_t>(shot.width) * shot.height;
+    std::vector<double> sum(3 * pixels);
+    for (std::size_t start = 0; start < cameras.size();) {
+        if (IsStopping()) break;
+        const auto& camera = cameras[start];
+        // The scene and spatial sample pattern are fixed. A hold or clamped
+        // endpoint can occupy many identical consecutive shutter intervals.
+        auto end = start + 1;
+        while (end < cameras.size() && cameras[end] == camera) ++end;
+        const auto weight = static_cast<double>(end - start);
+        static_cast<SessionCamera&>(shot) = camera;
+        auto sample = std::make_shared<RenderSession>(starfield_);
+        sample->linear_only_ = true;
+        if (auto result = sample->Configure(shot); !result) {
+            RecordFailure(result.error());
+            fsm_.Process(SessionEvent::Error);
+            return;
+        }
+        if (!sample->Start()) {
+            error_message_ = "could not start camera shutter sample";
+            fsm_.Process(SessionEvent::Error);
+            return;
+        }
+        active_sample_.store(sample);
+        if (IsStopping()) (void)sample->Cancel();
+        sample->WaitForCompletion();
+        active_sample_.store(nullptr);
+        if (IsStopping()) break;
+        if (sample->GetState() != SessionState::Complete) {
+            if (sample->GetFailure())
+                RecordFailure(*sample->GetFailure());
+            else
+                error_message_ = sample->GetErrorMessage();
+            fsm_.Process(SessionEvent::Error);
+            return;
+        }
+        if (!sample->GetDisplayBuffer().ReadFloatData([&](std::span<const float> data) {
+                if (data.size() != 4 * pixels) return false;
+                for (std::size_t i = 0; i < pixels; ++i)
+                    for (std::size_t c = 0; c < 3; ++c) sum[3 * i + c] += weight * data[4 * i + c];
+                return true;
+            })) {
+            error_message_ = "incomplete camera shutter sample";
+            fsm_.Process(SessionEvent::Error);
+            return;
+        }
+        for (; start < end && !IsStopping(); ++start) progress_.CompleteTile();
+    }
+    if (!IsStopping()) {
+        display_.Initialise(shot.width, shot.height);
+        display_.MutateFloatData([&](std::vector<float>& data) {
+            for (std::size_t i = 0; i < pixels; ++i) {
+                for (std::size_t c = 0; c < 3; ++c)
+                    data[4 * i + c] =
+                        static_cast<float>(sum[3 * i + c] / static_cast<double>(cameras.size()));
+                data[4 * i + 3] = 1.0f;
+            }
+        });
+    }
+    // The completion transition can immediately enter the display pipeline.
+    std::vector<double>().swap(sum);
+    fsm_.Process(IsStopping() ? SessionEvent::Cancel : SessionEvent::AllTilesComplete);
+}
+
 void RenderSession::ScheduleNextTile() {
     if (progress_.GetCancellationToken().IsCancelled()) {
         fsm_.Process(SessionEvent::Cancel);
+        return;
+    }
+
+    if (config_.frame_timing && !config_.frame_timing->camera_samples.empty()) {
+        RenderExposure();
         return;
     }
 
@@ -1052,7 +1159,7 @@ base::Expected<void> RenderSession::WriteOutput() {
             base::ErrorDomain::kPhysics, "write render output",
             "linear radiance contains a non-finite sample at channel " + std::to_string(*bad));
     }
-    if (external_step_executor_) {
+    if (external_step_executor_ || linear_only_) {
         fsm_.Process(SessionEvent::OutputWritten);
         return {};
     }

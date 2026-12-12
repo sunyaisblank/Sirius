@@ -58,9 +58,9 @@ std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& in
                 throw std::invalid_argument("duplicate sequence field " + item.dump());
             return true;
         });
-        if (!root.is_object() || root.size() != 3 || !root.contains("frames") ||
-            !root.contains("fps") || !root.contains("tracks"))
-            return std::unexpected("expected exactly frames, fps and tracks");
+        if (!root.is_object() || root.size() != (root.contains("shutter") ? 4u : 3u) ||
+            !root.contains("frames") || !root.contains("fps") || !root.contains("tracks"))
+            return std::unexpected("expected frames, fps, tracks and optional shutter");
 
         CameraSequence sequence;
         sequence.frames_ = Index(root.at("frames"));
@@ -68,6 +68,17 @@ std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& in
         if (!root.at("fps").is_number() || !(root.at("fps").get<double>() > 0))
             return std::unexpected("fps must be positive");
         sequence.fps_ = root.at("fps").get<double>();
+        if (root.contains("shutter")) {
+            const auto& shutter = root.at("shutter");
+            if (!shutter.is_object() || shutter.size() != 2 || !shutter.contains("samples") ||
+                !shutter.contains("angle") || !shutter.at("angle").is_number())
+                return std::unexpected("shutter requires angle and samples");
+            sequence.samples_ = Index(shutter.at("samples"));
+            sequence.angle_ = shutter.at("angle").get<double>();
+            if (sequence.samples_ < 2 || sequence.samples_ > 4096 ||
+                !(sequence.angle_ > 0 && sequence.angle_ <= 360))
+                return std::unexpected("expected 2..4096 shutter samples and angle in (0, 360]");
+        }
         const auto& tracks = root.at("tracks");
         if (!tracks.is_object() || tracks.empty()) return std::unexpected("expected camera tracks");
         for (const auto& [name, keys] : tracks.items()) {
@@ -104,9 +115,13 @@ std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& in
     }
 }
 
-double CameraSequence::Track::Evaluate(int frame) const {
+double CameraSequence::SampleTime(int frame, int sample) const {
+    return frame + ((sample + 0.5) / samples_ - 0.5) * (angle_ / 360.0);
+}
+
+double CameraSequence::Track::Evaluate(double frame) const {
     auto right = std::upper_bound(keys.begin(), keys.end(), frame,
-                                  [](int index, const Key& key) { return index < key.frame; });
+                                  [](double index, const Key& key) { return index < key.frame; });
     if (right == keys.begin()) return keys.front().value;
     const auto& left = *std::prev(right);
     if (right == keys.end() || left.outgoing == Curve::Hold) return left.value;
@@ -115,7 +130,7 @@ double CameraSequence::Track::Evaluate(int frame) const {
     return std::lerp(left.value, right->value, t);
 }
 
-SiriusConfig CameraSequence::Sample(const SiriusConfig& base, int frame) const {
+SiriusConfig CameraSequence::Sample(const SiriusConfig& base, double frame) const {
     SiriusConfig config = base;
     for (const auto& track : tracks_) track.apply(config, track.Evaluate(frame));
     return config;

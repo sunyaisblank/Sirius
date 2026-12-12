@@ -92,7 +92,7 @@ std::string SequenceFrameJson(const SessionConfig& config) {
     const auto count = config.point_starfield ? config.point_starfield_config.star_count : 0;
     // Keep the qualified scene record unchanged. Add animation metadata only
     // to the EXR interchange attribute, using the actual projected camera.
-    const nlohmann::json frame = {
+    nlohmann::json frame = {
         {"frame", config.frame_timing->index},
         {"fps", config.frame_timing->fps},
         {"distance", config.observer_distance},
@@ -100,6 +100,25 @@ std::string SequenceFrameJson(const SessionConfig& config) {
         {"azimuth_radians", config.observer_azimuth},
         {"display_exposure", config.exposure},
         {"scene", nlohmann::json::parse(SessionSceneEvidenceJson(config, count))}};
+    const auto& timing = *config.frame_timing;
+    if (!timing.camera_samples.empty()) {
+        auto& shutter = frame["shutter"];
+        shutter = {{"angle", timing.shutter_angle},
+                   {"samples", timing.camera_samples.size()},
+                   {"filter", "centered_box_midpoints"}};
+        for (const auto& pose : timing.camera_samples) {
+            shutter["poses"].push_back({{"distance", pose.observer_distance},
+                                        {"inclination_radians", pose.observer_inclination},
+                                        {"azimuth_radians", pose.observer_azimuth},
+                                        {"fov", pose.camera_fov},
+                                        {"beta_forward", pose.camera_beta_forward},
+                                        {"beta_up", pose.camera_beta_up},
+                                        {"beta_right", pose.camera_beta_right},
+                                        {"aperture", pose.camera_aperture},
+                                        {"focus_distance", pose.camera_focus_distance},
+                                        {"focal_length", pose.camera_focal_length}});
+        }
+    }
     return frame.dump();
 }
 

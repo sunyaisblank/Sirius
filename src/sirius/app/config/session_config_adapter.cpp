@@ -60,6 +60,28 @@ base::Expected<render::FilmConfig> ProjectFilmFinishConfig(const FilmFinishConfi
     return film;
 }
 
+base::Expected<render::SessionCamera> MakeSessionCamera(const SiriusConfig& config) {
+    render::SessionCamera session;
+    session.observer_distance = config.observer.distance;
+    session.observer_inclination = config.inclination_radians();
+    session.observer_azimuth = config.observer.azimuth * core::constants::math::kPi / 180.0;
+    session.camera_fov = static_cast<float>(config.observer.fov);
+    session.camera_beta_forward = config.observer.camera_beta_forward;
+    session.camera_beta_up = config.observer.camera_beta_up;
+    session.camera_beta_right = config.observer.camera_beta_right;
+    const auto lens_type = core::ParseLensType(config.observer.lens_model);
+    if (!lens_type) {
+        return base::Fail(base::ErrorDomain::kConfiguration, "create render session",
+                          "unknown lens model '" + config.observer.lens_model + "'");
+    }
+    session.lens_type = *lens_type;
+    session.camera_focal_length = config.observer.focal_length;
+    session.camera_aperture = config.observer.aperture;
+    session.camera_focus_distance = config.observer.focus_distance;
+
+    return session;
+}
+
 base::Expected<render::SessionConfig> MakeSessionConfig(const SiriusConfig& config) {
     if (const auto errors = ConfigLoader::Validate(config); !errors.empty()) {
         return base::Fail(base::ErrorDomain::kConfiguration, "create render session",
@@ -104,22 +126,9 @@ base::Expected<render::SessionConfig> MakeSessionConfig(const SiriusConfig& conf
     session.bubble_radius = config.metric.bubble_radius;
     session.bubble_sigma = config.metric.bubble_sigma;
 
-    session.observer_distance = config.observer.distance;
-    session.observer_inclination = config.inclination_radians();
-    session.observer_azimuth = config.observer.azimuth * core::constants::math::kPi / 180.0;
-    session.camera_fov = static_cast<float>(config.observer.fov);
-    session.camera_beta_forward = config.observer.camera_beta_forward;
-    session.camera_beta_up = config.observer.camera_beta_up;
-    session.camera_beta_right = config.observer.camera_beta_right;
-    const auto lens_type = core::ParseLensType(config.observer.lens_model);
-    if (!lens_type) {
-        return base::Fail(base::ErrorDomain::kConfiguration, "create render session",
-                          "unknown lens model '" + config.observer.lens_model + "'");
-    }
-    session.lens_type = *lens_type;
-    session.camera_focal_length = config.observer.focal_length;
-    session.camera_aperture = config.observer.aperture;
-    session.camera_focus_distance = config.observer.focus_distance;
+    auto camera = MakeSessionCamera(config);
+    if (!camera) return std::unexpected(camera.error());
+    static_cast<render::SessionCamera&>(session) = *camera;
 
     const auto tonemapper = core::ParseTonemapType(config.postprocess.tonemapper);
     if (!tonemapper) {

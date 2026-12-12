@@ -231,8 +231,27 @@ configuration errors and existing destinations before starting. A runtime
 failure stops the range. Inspect the last file before resuming in a fresh
 range. The CPU texture path keeps one decoded sky per sequence. Each
 frame uses its own render session and existing workload controls.
-These are instantaneous images. Temporal integration of disk emission
-remains unavailable.
+
+#### Camera motion blur
+
+Frames are instantaneous by default. To integrate camera motion, add
+`"shutter": {"angle": 180, "samples": 4}` alongside `tracks`, as in the
+[two-second camera move](scripts/scenes/shutter.json). The angle in degrees
+must be positive and at most 360. At 24 fps, 180 degrees spans 1/48 second
+of playback time. Sirius samples the midpoints of 2 to 4096 equal intervals
+centered as a group on the absolute frame index. A shutter spanning a
+`hold` jump sees both poses. Use separate programs for a clean cut.
+
+Each pose renders the stationary scene at the requested spatial samples
+per pixel. Four distinct shutter poses at 4 spp cost 16 primary samples
+per pixel. Consecutive identical poses share a render and keep their
+combined weight in the exposure.
+Sirius processes one pose at a time and averages linear RGB in double
+precision before the frame's display exposure, bloom and grading. The
+accumulator uses 24 bytes per pixel (about 190 MiB at 3840 × 2160) in
+addition to the current render. EXR records the shutter and sampled poses
+in `siriusSequenceFrame`. Use TrueColor for this mode. Playback time does
+not evolve the disk or change the geodesic integration time.
 
 ## Testing
 

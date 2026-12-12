@@ -537,6 +537,11 @@ TEST(RenderCommandParse, SequencePreflightsAndReproducesAbsoluteStillFrames) {
     std::ofstream(program) << R"({"fps":24,"frames":3,"tracks":{"fov":[[0,40],[2,180]]}})";
     EXPECT_NE(run(range), 0);
     EXPECT_FALSE(std::filesystem::exists(middle));
+    std::ofstream(program) << R"({"fps":24,"frames":3,"shutter":{"angle":180,"samples":2},
+        "tracks":{"cameraBetaForward":[[0,0.9,"hold"],[2,0]],
+                  "cameraBetaRight":[[1,0],[2,0.8]]}})";
+    EXPECT_NE(run(range), 0);
+    EXPECT_FALSE(std::filesystem::exists(middle));
     std::ofstream(program) << R"({"fps":24,"frames":3,"tracks":{
         "fov":[[0,40],[2,80]],"azimuth":[[0,-10],[2,40]]}})";
     ASSERT_EQ(run(range), 0);
@@ -553,6 +558,8 @@ TEST(RenderCommandParse, SequencePreflightsAndReproducesAbsoluteStillFrames) {
     EXPECT_EQ(bytes(middle), bytes(still));
     EXPECT_NE(bytes(last), bytes(middle));
 
+    std::ofstream(program) << R"({"fps":24,"frames":3,"shutter":{"angle":180,"samples":2},
+        "tracks":{"fov":[[0,40],[2,80]],"azimuth":[[0,-10],[2,40]]}})";
     const auto exr = (dir.path() / "hdr-00000001.exr").string();
     ASSERT_EQ(run({"--sequence", program.string(), "--frames", "1", "2", "--output",
                    (dir.path() / "hdr-{frame}.exr").string()}), 0);
@@ -572,6 +579,11 @@ TEST(RenderCommandParse, SequencePreflightsAndReproducesAbsoluteStillFrames) {
     const auto frame = nlohmann::json::parse(metadata);
     EXPECT_EQ(frame.at("frame"), 1);
     EXPECT_EQ(frame.at("fps"), 24);
+    const auto& shutter = frame.at("shutter");
+    EXPECT_EQ(shutter.at("angle"), 180);
+    EXPECT_EQ(shutter.at("samples"), 2);
+    EXPECT_EQ(shutter.at("poses").at(0).at("fov"), 57.5);
+    EXPECT_EQ(shutter.at("poses").at(1).at("fov"), 62.5);
     EXPECT_NEAR(frame.at("azimuth_radians").get<double>(), 0.2617993877991494, 1e-14);
     EXPECT_EQ(frame.at("scene").at("field_of_view"), 60);
 }

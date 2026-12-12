@@ -11,6 +11,8 @@ namespace sirius::app {
 [[nodiscard]] base::Expected<render::FilmConfig> ProjectFilmFinishConfig(
     const FilmFinishConfig& config);
 
+[[nodiscard]] base::Expected<render::SessionCamera> MakeSessionCamera(const SiriusConfig& config);
+
 // Cross the operator/renderer boundary exactly once. Strings and compatibility
 // spellings end here; the render layer receives closed enums and typed values.
 [[nodiscard]] base::Expected<render::SessionConfig> MakeSessionConfig(const SiriusConfig& config);
