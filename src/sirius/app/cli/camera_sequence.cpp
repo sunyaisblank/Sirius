@@ -49,6 +49,61 @@ int Index(const Json& value) {
     return value.get<int>();
 }
 
+core::OrbitingSpot ParseSpot(const Json& value) {
+    using Spot = core::OrbitingSpot;
+    if (!value.is_object() || value.size() != 6u + value.contains("rotation") +
+                                                  value.contains("epochM") +
+                                                  value.contains("envelopeM"))
+        throw std::invalid_argument("unexpected or missing diskSpot fields");
+    const auto number = [&](const char* name) {
+        if (!value.contains(name) || !value.at(name).is_number())
+            throw std::invalid_argument(std::string("expected numeric diskSpot.") + name);
+        return value.at(name).get<double>();
+    };
+    constexpr double radians = std::numbers::pi / 180;
+    Spot spot{number("radiusM"),
+              number("radialSigmaM"),
+              number("angularSigmaDegrees") * radians,
+              number("initialAzimuthDegrees") * radians,
+              number("temperatureRatio"),
+              number("timePerFrameM")};
+    if (value.contains("epochM")) spot.epoch_m = number("epochM");
+    if (value.contains("rotation")) {
+        const auto& rotation = value.at("rotation");
+        if (rotation == "keplerian")
+            spot.rotation = Spot::Rotation::Keplerian;
+        else if (rotation != "rigid")
+            throw std::invalid_argument("diskSpot.rotation must be rigid or keplerian");
+    }
+    if (value.contains("envelopeM")) {
+        const auto& keys = value.at("envelopeM");
+        if (!keys.is_array() || keys.empty())
+            throw std::invalid_argument("diskSpot.envelopeM requires emission-time keys");
+        for (const auto& key : keys) {
+            if (!key.is_array() || (key.size() != 2 && key.size() != 3) || !key[0].is_number() ||
+                !key[1].is_number())
+                throw std::invalid_argument("expected [timeM, strength, optional curve]");
+            Spot::Key parsed{key[0].get<double>(), key[1].get<double>()};
+            if (key.size() == 3) {
+                if (key[2] == "smooth")
+                    parsed.outgoing = Spot::Curve::Smooth;
+                else if (key[2] == "hold")
+                    parsed.outgoing = Spot::Curve::Hold;
+                else if (key[2] != "linear")
+                    throw std::invalid_argument(
+                        "expected linear, smooth or hold in diskSpot.envelopeM");
+            }
+            if (!(parsed.strength >= 0 && parsed.strength <= 1) ||
+                (!spot.envelope.empty() && parsed.time_m <= spot.envelope.back().time_m))
+                throw std::invalid_argument(
+                    "diskSpot.envelopeM requires increasing times and strengths in [0,1]");
+            spot.envelope.push_back(parsed);
+        }
+    }
+    if (!spot.ValidShape()) throw std::invalid_argument("invalid diskSpot");
+    return spot;
+}
+
 CameraSequence::Shutter ParseShutter(const Json& value) {
     if (!value.is_object() || value.size() != 2 || !value.contains("samples") ||
         !value.contains("angle") || !value.at("angle").is_number())
@@ -87,23 +142,7 @@ std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& in
                 "tracks");
 
         CameraSequence sequence;
-        if (root.contains("diskSpot")) {
-            const auto& spot = root.at("diskSpot");
-            if (!spot.is_object() || spot.size() != 6)
-                throw std::invalid_argument("diskSpot requires exactly six numeric fields");
-            for (const auto& value : spot)
-                if (!value.is_number())
-                    throw std::invalid_argument("expected numeric diskSpot field");
-            constexpr double radians = std::numbers::pi / 180;
-            sequence.spot_ =
-                core::OrbitingSpot{spot.at("radiusM").get<double>(),
-                                   spot.at("radialSigmaM").get<double>(),
-                                   spot.at("angularSigmaDegrees").get<double>() * radians,
-                                   spot.at("initialAzimuthDegrees").get<double>() * radians,
-                                   spot.at("temperatureRatio").get<double>(),
-                                   spot.at("timePerFrameM").get<double>()};
-            if (!sequence.spot_->ValidShape()) throw std::invalid_argument("invalid diskSpot");
-        }
+        if (root.contains("diskSpot")) sequence.spot_ = ParseSpot(root.at("diskSpot"));
         sequence.fps_ = root.at("fps").get<double>();
         const auto shutter =
             root.contains("shutter") ? ParseShutter(root.at("shutter")) : Shutter{};

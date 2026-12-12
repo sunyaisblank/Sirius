@@ -94,6 +94,17 @@ std::string SessionSceneEvidenceJson(const SessionConfig& config, std::size_t po
                               {"angular_sigma_radians", spot->angular_sigma},
                               {"initial_azimuth_radians", spot->initial_azimuth},
                               {"temperature_ratio", spot->temperature_ratio}};
+        using Spot = core::OrbitingSpot;
+        auto& profile = scene["disk_spot"];
+        if (spot->rotation == Spot::Rotation::Keplerian)
+            profile["model"] = "keplerian_gaussian_temperature_v1";
+        if (spot->epoch_m != 0) profile["epoch_m"] = spot->epoch_m;
+        for (const auto& key : spot->envelope) {
+            const auto curve = key.outgoing == Spot::Curve::Smooth ? "smooth"
+                               : key.outgoing == Spot::Curve::Hold ? "hold"
+                                                                   : "linear";
+            profile["envelope_m"].push_back({key.time_m, key.strength, curve});
+        }
         return scene.dump();
     }
     return evidence.str();

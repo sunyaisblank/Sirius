@@ -30,9 +30,9 @@ TEST(CameraSequence, DiskSpotClockSpansCutsAndShutterSubframes) {
     const auto omega = spot.Frequency(0);
     ASSERT_TRUE(omega);
     EXPECT_DOUBLE_EQ(*omega, 1 / std::sqrt(512.0));
-    EXPECT_DOUBLE_EQ(spot.TemperatureFactor(*omega, 10, -10, 8, 2.5 * std::numbers::pi), 2);
-    EXPECT_NEAR(spot.TemperatureFactor(*omega, 10, -10, 9, spot.initial_azimuth), 1 + std::exp(-.5),
-                1e-14);
+    EXPECT_DOUBLE_EQ(spot.TemperatureFactor(*omega, 0, 10, -10, 8, 2.5 * std::numbers::pi), 2);
+    EXPECT_NEAR(spot.TemperatureFactor(*omega, 0, 10, -10, 9, spot.initial_azimuth),
+                1 + std::exp(-.5), 1e-14);
     for (const auto key :
          {"radiusM", "radialSigmaM", "angularSigmaDegrees", "temperatureRatio", "timePerFrameM"}) {
         auto json = nlohmann::json::parse(program);
@@ -40,6 +40,48 @@ TEST(CameraSequence, DiskSpotClockSpansCutsAndShutterSubframes) {
         std::istringstream bad(json.dump());
         EXPECT_FALSE(CameraSequence::Read(bad)) << key;
     }
+}
+
+TEST(CameraSequence, DiskSpotAdvectsAtLocalRateAndSamplesEmissionTimeKeys) {
+    const auto program = nlohmann::json::parse(R"({"fps":24,"frames":3,"tracks":{"azimuth":[[0,0]]},
+      "diskSpot":{"radiusM":8,"radialSigmaM":2,"angularSigmaDegrees":30,"rotation":"keplerian",
+      "epochM":-5,"envelopeM":[[-10,0,"smooth"],[-6,1,"hold"],[0,0.5,"linear"],[4,0]],
+      "initialAzimuthDegrees":0,"temperatureRatio":2,"timePerFrameM":1}})");
+    auto parse = [](const auto& json) {
+        std::istringstream input(json.dump());
+        return CameraSequence::Read(input);
+    };
+    const auto sequence = parse(program);
+    ASSERT_TRUE(sequence) << sequence.error();
+    const auto& spot = *sequence->DiskSpot();
+    EXPECT_EQ(spot.Strength(-12), 0);
+    EXPECT_EQ(spot.Strength(-9), .15625);
+    EXPECT_EQ(spot.Strength(-.001), 1);
+    EXPECT_EQ(spot.Strength(0), .5);
+    EXPECT_EQ(spot.Strength(2), .25);
+    EXPECT_EQ(spot.Strength(7), 0);
+    for (double spin : {-.5, 0., .9}) {
+        const auto omega = spot.Frequency(spin);
+        ASSERT_TRUE(omega);
+        // Both annuli align at the epoch. They diverge four M later.
+        for (double r : {9., 10.}) {
+            const double peak = 1 + std::exp(-.125 * (r - 8) * (r - 8));
+            EXPECT_DOUBLE_EQ(spot.TemperatureFactor(*omega, spin, 10, -15, r, 0), peak);
+            const double angle = 4 / (r * std::sqrt(r) + spin);
+            EXPECT_DOUBLE_EQ(spot.TemperatureFactor(*omega, spin, 10, -11, r, angle), peak);
+            EXPECT_LT(spot.TemperatureFactor(*omega, spin, 10, -11, r, 4 * *omega), peak);
+            EXPECT_EQ(spot.TemperatureFactor(*omega, spin, 10, -6, r, angle), 1);
+        }
+    }
+    for (const auto bad : {"[]", "[[1,0],[1,1]]", "[[0,-1]]", "[[0,1.1]]", "[[0,1,\"bad\"]]",
+                           "[[true,1]]", "[[0,1],[-1,0]]"}) {
+        auto invalid = program;
+        invalid["diskSpot"]["envelopeM"] = nlohmann::json::parse(bad);
+        EXPECT_FALSE(parse(invalid)) << bad;
+    }
+    auto invalid = program;
+    invalid["diskSpot"]["rotation"] = "unknown";
+    EXPECT_FALSE(parse(invalid));
 }
 
 TEST(CameraSequence, IndependentAbsoluteTracksKeepEndpointsAndCutExactly) {

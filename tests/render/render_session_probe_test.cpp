@@ -169,14 +169,26 @@ DiskCompositionExpected IndependentDiskPixel(const SessionConfig& config,
         // The independent separated orbit supplies both coordinate time
         // and azimuth. Use the shortest angle via atan2, independently of
         // the production phase reduction and circular orbit authority.
+        using Spot = sirius::core::OrbitingSpot;
+        const long double time = config.observer_time_m + event.x[0] / mass;
+        const long double orbit =
+            spot->rotation == Spot::Rotation::Keplerian ? r / mass : spot->radius_m;
         const long double phase =
-            spot->initial_azimuth + (config.observer_time_m + event.x[0] / mass) /
-                                        (std::pow(spot->radius_m, 1.5L) + config.black_hole_spin);
+            spot->initial_azimuth +
+            (time - spot->epoch_m) / (orbit * std::sqrt(orbit) + config.black_hole_spin);
+        // The evolving fixture ramps smoothly from zero at -100 M to
+        // full heating at +100 M. Evaluate the cubic independently.
+        long double strength = 1;
+        if (!spot->envelope.empty()) {
+            const long double u = std::clamp((time + 100) / 200, 0.L, 1.L);
+            strength = 3 * u * u - 2 * u * u * u;
+        }
         const long double delta = std::atan2(event.x[2], event.x[1]) - phase;
         const long double arc = std::atan2(std::sin(delta), std::cos(delta));
         const long double distance = std::hypot((r / mass - spot->radius_m) / spot->radial_sigma_m,
                                                 arc / spot->angular_sigma);
-        temperature *= 1 + (spot->temperature_ratio - 1) * std::exp(-distance * distance / 2);
+        temperature *=
+            1 + strength * (spot->temperature_ratio - 1) * std::exp(-distance * distance / 2);
     }
     // The represented thin-disk colour is relative hue (brightest channel one)
     // times observed bolometric intensity, not an absolute visible-band flux.
@@ -360,6 +372,13 @@ TEST(RenderSessionProbe, VulkanThinDiskPublishedLinearChannelsMatchIndependentFi
 #endif
 }
 
+static void SetShearingSpot(SessionConfig& config) {
+    using Spot = sirius::core::OrbitingSpot;
+    config.disk_spot->rotation = Spot::Rotation::Keplerian;
+    config.disk_spot->epoch_m = -22;
+    config.disk_spot->envelope = {{-100, 0, Spot::Curve::Smooth}, {100, 1}};
+}
+
 TEST(RenderSessionProbe, DiskSpotRetardedRadianceMatchesIndependentEventsAndCachedShutter) {
     using namespace sirius::render;
     auto texture = std::make_shared<StarfieldTexture>();
@@ -406,10 +425,27 @@ TEST(RenderSessionProbe, DiskSpotRetardedRadianceMatchesIndependentEventsAndCach
         ASSERT_EQ(shutter.Execute(), SessionState::Complete);
         EXPECT_EQ(cache->Hits(), 3u);
         EXPECT_EQ(cache->Builds(), 1u);
+        auto shear = later;
+        shear.observer_azimuth += .55;
+        SetShearingSpot(shear);
+        const auto sheared = render(shear);
+        ASSERT_NO_FATAL_FAILURE(
+            CheckDiskComposition(shear, sheared, DiskCompositionWitnesses(shear), "spot_shear"));
+        EXPECT_EQ(cache->Builds(), 1u);
+        EXPECT_EQ(cache->Hits(), 4u);
+        shear.orbit_cache.reset();
+        const auto fresh = render(shear);
+        ASSERT_NO_FATAL_FAILURE(CheckDiskComposition(shear, fresh, DiskCompositionWitnesses(shear),
+                                                     "spot_shear_direct"));
+        shear.frame_timing = {50, 24, 0, {}};
+        const auto evidence = nlohmann::json::parse(SequenceFrameJson(shear))["scene"]["disk_spot"];
+        EXPECT_EQ(evidence["epoch_m"], -22);
+        EXPECT_EQ(evidence["model"], "keplerian_gaussian_temperature_v1");
+        EXPECT_EQ(evidence["envelope_m"][0][2], "smooth");
         auto neutral = later;
         neutral.disk_spot->temperature_ratio = 1;
         const auto unchanged = render(neutral);
-        EXPECT_EQ(cache->Hits(), 4u);
+        EXPECT_EQ(cache->Hits(), 5u);
         neutral.disk_spot.reset();
         EXPECT_EQ(unchanged, render(neutral));
         EXPECT_EQ(cache->Builds(), 2u);
@@ -437,17 +473,23 @@ TEST(RenderSessionProbe, DiskSpotVulkanRetainsEmissionTimeOnMapHits) {
     DisplayBuffer display;
     display.Initialise(3, 3);
     auto texture = std::make_shared<StarfieldTexture>();
-    for (double t : {8., 100.}) {
+    for (double t : {8., 100., 65.}) {
+        if (t == 65) {
+            SetShearingSpot(config);
+            config.observer_azimuth += .55;
+        }
         config.observer_time_m = t;
         auto result = RenderVulkanToDisplay(config, display, {}, {}, {}, texture);
         ASSERT_TRUE(result) << result.error().Description();
-        EXPECT_EQ(result->camera_batches == 0, t == 100);
+        EXPECT_EQ(result->camera_batches == 0, t != 8);
         ASSERT_NO_FATAL_FAILURE(CheckDiskComposition(config, display.SnapshotFloatData(),
                                                      DiskCompositionWitnesses(config),
-                                                     t == 8 ? "spot_vk_build" : "spot_vk_hit"));
+                                                     t == 8     ? "spot_vk_build"
+                                                     : t == 100 ? "spot_vk_hit"
+                                                                : "spot_vk_shear"));
     }
     EXPECT_EQ(config.orbit_cache->Builds(), 1u);
-    EXPECT_EQ(config.orbit_cache->Hits(), 1u);
+    EXPECT_EQ(config.orbit_cache->Hits(), 2u);
 #else
     GTEST_SKIP() << "no Vulkan backend";
 #endif

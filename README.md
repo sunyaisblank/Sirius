@@ -317,15 +317,42 @@ negative times. Playback fps and the physical time step are independent.
 | `radiusM` | Centre radius in units of M, strictly outside the ISCO and below 20 |
 | `radialSigmaM` | Positive radial standard deviation in units of M |
 | `angularSigmaDegrees` | Angular standard deviation in (0, 180] degrees |
-| `initialAzimuthDegrees` | Centre at emission time zero in the ingoing Cartesian XY plane, from −360 to 360 degrees |
+| `initialAzimuthDegrees` | Centre at the reference epoch in the ingoing Cartesian XY plane, from −360 to 360 degrees |
 | `temperatureRatio` | Peak emitted temperature divided by local steady temperature, at least 1 |
 | `timePerFrameM` | Positive interval between frame centres in geometric time units of M |
 
-The Gaussian pattern rotates at the circular frequency of its centre.
-Gas keeps its local orbital speed. This is a prescribed brightness model
-with light travel delays. It does not simulate fluid evolution, shear or
-feedback on the metric. Use a Kerr or Schwarzschild TrueColor thin disk
-with a sky texture and optional camera shutter. The legacy disk motion
+The six fields above are required. The following controls are optional.
+
+| Field | Meaning |
+| --- | --- |
+| `rotation` | `rigid` (default) uses the centre frequency throughout. `keplerian` carries the pattern with the local circular flow at each radius. |
+| `epochM` | Emission time when all radii align at the initial azimuth. Defaults to zero. |
+| `envelopeM` | Increasing keys of the form `[timeM, strength, optional curve]` in absolute emission time. Defaults to full strength. |
+
+The [five-second shear example](scripts/scenes/kerr-shear.json) starts with
+a rising flare. The faster inner disk stretches the spot into an arc as
+the camera orbits. The flare then fades. To render the example, run
+
+```bash
+mkdir -p renders/kerr-shear
+sirius render --cpu -m Kerr -a 0.9 -w 192 -h 128 -s 2 --tile-size 16 \
+  --sequence scripts/scenes/kerr-shear.json --orbit-cache-mib 2 \
+  -o 'renders/kerr-shear/arc-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/kerr-shear/arc-{frame}.png' \
+  --frames 0 120 --fps 24 -o renders/kerr-shear/preview.png
+```
+
+Strength runs from 0 (steady disk) to 1 (full temperature excess).
+The curve controls the interval after its key. Choose `linear` (default),
+`smooth` for a cubic ease or `hold` for a step at the next key. The first
+and last values extend beyond the keys. Negative times are valid because
+the light reaching the camera at frame zero was emitted earlier.
+Changing the reference epoch moves the pattern without moving the keys.
+
+This prescribed temperature model includes light travel delays and
+optional orbital shear. It omits fluid dynamics and metric feedback. Use
+a Kerr or Schwarzschild TrueColor thin disk with a sky texture and an
+optional camera shutter. The legacy disk motion
 blur switch remains unsupported. Use EXR for linear radiance and per-frame
 model and shutter metadata.
 

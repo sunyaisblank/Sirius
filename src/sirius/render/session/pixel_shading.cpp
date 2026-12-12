@@ -115,7 +115,8 @@ std::optional<RenderSession::PixelResult> RenderSession::ShadeSpot(
     const double mass = config_.black_hole_mass;
     const double phi = event.azimuth + (orbit_ ? config_.observer_azimuth : 0);
     const double factor = config_.disk_spot->TemperatureFactor(
-        spot_frequency_, config_.observer_time_m, event.time / mass, event.radius / mass, phi);
+        spot_frequency_, config_.black_hole_spin, config_.observer_time_m, event.time / mass,
+        event.radius / mass, phi);
     const double emitted = event.temperature * factor;
     if (!std::isfinite(emitted) || emitted < 0 || emitted > std::numeric_limits<float>::max())
         return std::nullopt;

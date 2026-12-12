@@ -148,6 +148,7 @@ set_tests_properties(
 
 set_tests_properties(
     CameraSequence.DiskSpotClockSpansCutsAndShutterSubframes
+    CameraSequence.DiskSpotAdvectsAtLocalRateAndSamplesEmissionTimeKeys
     CameraSequence.IndependentAbsoluteTracksKeepEndpointsAndCutExactly
     CameraSequence.IndependentVelocityTracksCanInvalidateIntermediateFrame
     CameraSequence.ShutterMidpointsUseFractionalAbsoluteTime

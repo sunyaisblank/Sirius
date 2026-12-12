@@ -262,9 +262,17 @@ use distinct map keys. A pure camera orbit adds its azimuth to the stored
 event angle. At absolute frame f and shutter offset u, emission time in
 units of M is (f + u) times the programmed interval plus the signed terminal
 coordinate time divided by M. This preserves differences in optical path
-and pupil launch time. At that time the spot centre advances with angular
-frequency 1 / (radiusM^1.5 + spin). Its Gaussian temperature excess uses
-the shortest wrapped angular separation and the radial offset. The shader
+and pupil launch time. The angular frequency is 1 / (R^1.5 + spin), with
+R in units of M. Rigid rotation uses the spot centre radius. Keplerian
+rotation uses the opaque event radius, so the initial profile is advected
+by the local circular flow. Both use the signed-spin circular orbit
+authority. The initial angle is defined at one common emission epoch.
+
+Each disk event samples the strength envelope at its absolute emission
+time. The epoch offsets only the orbital phase. At an exact key the new
+strength applies, including after a hold. The Gaussian temperature excess
+uses the shortest wrapped angular separation and the radial offset.
+Strength scales that excess before adding the steady temperature. The shader
 applies the temperature change before blackbody colour and bolometric
 transfer. Each subframe contributes linear radiance to the exposure.
 Observer time participates in pose equality during shutter integration,
