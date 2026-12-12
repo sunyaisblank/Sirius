@@ -599,14 +599,35 @@ std::string OrbitCache::MapHeader(const Key& key) {
     const auto& c = key.camera;
     std::ostringstream out;
     out.imbue(std::locale::classic());
-    out << "Sirius-CPU-orbit-v1 " << std::hexfloat << key.width << ' ' << key.height << ' '
-        << key.spp << ' ' << static_cast<int>(key.metric) << ' ' << key.mass << ' ' << key.spin
-        << ' ' << key.disk << ' ' << key.beaming << ' ' << key.evolving << ' '
-        << static_cast<int>(key.model) << ' ' << key.temperature << ' ' << c.observer_distance
-        << ' ' << c.observer_inclination << ' ' << c.camera_fov << ' ' << c.camera_beta_forward
-        << ' ' << c.camera_beta_up << ' ' << c.camera_beta_right << ' '
-        << static_cast<int>(c.lens_type) << ' ' << c.camera_focal_length << ' ' << c.camera_aperture
-        << ' ' << c.camera_focus_distance << '\n';
+    if (key.device) {
+        // Bind all DeviceInfo fields, including enabled logical-device arithmetic.
+        // Keep hardware identifiers out of the clear-text header.
+        const auto& device = *key.device;
+        const auto& d = device.info;
+        std::ostringstream identity;
+        identity.imbue(std::locale::classic());
+        identity << std::quoted(d.name) << ' ' << std::quoted(d.driver_name) << ' '
+                 << std::quoted(d.driver_info) << ' ' << static_cast<int>(d.kind) << ' '
+                 << d.vendor_id << ' ' << d.device_id << ' ' << d.api_version << ' ' << d.driver_id
+                 << ' ' << d.device_local_bytes << ' ' << d.render_memory_bytes << ' '
+                 << d.supports_fp64 << d.supports_int64 << d.preserves_fp32_denormals
+                 << d.rounds_fp32_to_nearest << d.rounds_fp64_to_nearest
+                 << d.preserves_fp32_signed_zero_inf_nan << d.fma_fp32_enabled;
+        for (const auto byte : d.device_uuid) identity << ' ' << static_cast<unsigned>(byte);
+        for (const auto byte : d.driver_uuid) identity << ' ' << static_cast<unsigned>(byte);
+        out << "Sirius-Vulkan-orbit-v1 " << base::Sha256Hex(identity.str()).value() << ' '
+            << device.index << ' ' << device.precision << ' ' << device.certified_escape << ' ';
+    } else {
+        out << "Sirius-CPU-orbit-v1 ";
+    }
+    out << std::hexfloat << key.width << ' ' << key.height << ' ' << key.spp << ' '
+        << static_cast<int>(key.metric) << ' ' << key.mass << ' ' << key.spin << ' ' << key.disk
+        << ' ' << key.beaming << ' ' << key.evolving << ' ' << static_cast<int>(key.model) << ' '
+        << key.temperature << ' ' << c.observer_distance << ' ' << c.observer_inclination << ' '
+        << c.camera_fov << ' ' << c.camera_beta_forward << ' ' << c.camera_beta_up << ' '
+        << c.camera_beta_right << ' ' << static_cast<int>(c.lens_type) << ' '
+        << c.camera_focal_length << ' ' << c.camera_aperture << ' ' << c.camera_focus_distance
+        << '\n';
     return out.str();
 }
 
@@ -657,12 +678,23 @@ bool OrbitCache::TransferRecord(Sample& sample, Record& record, bool reading, bo
 
 std::optional<std::string> OrbitCache::Load(const SessionConfig& config, const std::string& path,
                                             bool verify_only) {
-    if (config.backend != RenderBackend::Cpu || config.orbit_cache.get() != this)
-        return "orbit map requires this cache on a CPU session";
+    if (config.orbit_cache.get() != this) return "orbit map requires the session's own cache";
     if (auto issue = SessionConfigIssue(config)) return issue;
     if (busy_.test_and_set()) return "orbit cache already in use";
     OrbitLease lease{busy_};
-    const auto key = MakeKey(config);
+    std::optional<Device> device;
+    if (config.backend == RenderBackend::Vulkan) {
+#ifdef SIRIUS_HAS_VULKAN_BACKEND
+        if (auto valid = ValidateVulkanRenderConfig(config); !valid)
+            return valid.error().Description();
+        auto selected = ResolveVulkanDevice();
+        if (!selected) return selected.error().Description();
+        device = std::move(*selected);
+#else
+        return "Vulkan orbit maps require the Vulkan backend";
+#endif
+    }
+    const auto key = MakeKey(config, std::move(device));
     const auto header = MapHeader(key);
     const auto count = static_cast<std::size_t>(key.width) * key.height * key.spp;
     std::error_code ec;
@@ -678,6 +710,7 @@ std::optional<std::string> OrbitCache::Load(const SessionConfig& config, const s
     std::vector<Sample> loaded;
     if (!verify_only) {
         key_.reset();
+        imported_ = false;
         std::vector<Sample>().swap(samples_);
         try {
             loaded.resize(count);
@@ -700,6 +733,7 @@ std::optional<std::string> OrbitCache::Load(const SessionConfig& config, const s
     if (!verify_only) {
         samples_.swap(loaded);
         key_ = key;
+        imported_ = true;
     }
     return {};
 }
@@ -707,7 +741,9 @@ std::optional<std::string> OrbitCache::Load(const SessionConfig& config, const s
 std::optional<std::string> OrbitCache::Save(const std::string& path) {
     if (busy_.test_and_set()) return "orbit cache already in use";
     OrbitLease lease{busy_};
-    if (!key_ || key_->device) return "saving requires a complete CPU orbit map";
+    if (!key_) return "saving requires a complete orbit map";
+    if (key_->device && !key_->device->unique_identity)
+        return "saving requires an unambiguous Vulkan device and driver";
     const auto temporary = path + ".partial";
     std::ofstream out(temporary, std::ios::binary | std::ios::noreplace);
     if (!out) return "cannot create orbit map staging file";
@@ -752,6 +788,12 @@ OrbitCache::Key OrbitCache::MakeKey(const SessionConfig& config, std::optional<D
                std::move(device)};
 }
 
+bool OrbitCache::CanReplay(const SessionConfig& config, const Device& device) {
+    if (busy_.test_and_set()) return false;
+    OrbitLease lease{busy_};
+    return key_ == MakeKey(config, device);
+}
+
 base::Expected<void> RenderSession::PrepareOrbit() {
     if (external_step_executor_ && !orbit_device_)
         return base::Fail(base::ErrorDomain::kConfiguration, "prepare orbit cache",
@@ -766,6 +808,11 @@ base::Expected<void> RenderSession::PrepareOrbit() {
     orbit_sin_ = std::sin(config_.observer_azimuth);
     reuse_orbit_ = cache.key_ == orbit_key_;
     if (!reuse_orbit_) {
+        // Recheck under the worker lease. A replay-only owner skipped kernel
+        // preparation, and an explicit import must never silently retrace.
+        if (replay_only_ || cache.imported_)
+            return base::Fail(base::ErrorDomain::kConfiguration, "prepare orbit cache",
+                              "orbit map no longer matches the requested scene or backend");
         cache.key_.reset();
         const auto count =
             static_cast<std::size_t>(config_.width) * config_.height * config_.samples_per_pixel;

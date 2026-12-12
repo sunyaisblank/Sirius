@@ -291,7 +291,7 @@ disk. Point catalogues, bundles and volumetric emission require the full
 path. The cache is off by default. Independent integrations at other
 azimuths can differ numerically, particularly near critical rays.
 
-#### Sharing a CPU orbit map across runs
+#### Sharing an orbit map across runs
 
 Render the first frame once, then reuse its map for later ranges, retries
 or edits to the spot profile. This example splits the same four-second
@@ -317,9 +317,15 @@ frame remains on disk.
 Add `--plan-sequence` to the input command to check the entire map before
 rendering, without allocating the sample buffer. A matching map gives zero
 planned builds. Each worker still needs its own memory budget. Use trusted
-maps from the same CPU build for reproducibility. The checksum detects
-corruption and does not establish the producer's identity. Vulkan maps stay
-in memory.
+maps from the same build for reproducibility. The checksum detects
+corruption and does not establish the producer's identity.
+
+For Vulkan, use `--gpu` and omit `--cpu` and `--tile-size 16` on both runs. Give the Vulkan map its own filename.
+Use the same device, inventory index, driver, precision and spherical
+escape settings for every run. File reuse requires unique device and
+driver identification. Workers on different GPUs need their own maps.
+Sirius rejects mismatches before replay. Matching Vulkan frames reuse
+the host samples without launching transport kernels.
 
 The [double flare](scripts/scenes/kerr-double-flare.json) reuses that
 same map for a different six-second shot. It moves the camera through

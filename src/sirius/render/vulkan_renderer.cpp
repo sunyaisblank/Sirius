@@ -50,6 +50,7 @@
 #include <iostream>
 #include <limits>
 #include <mutex>
+#include <semaphore>
 #include <span>
 #include <string>
 #include <thread>
@@ -419,6 +420,7 @@ struct RetainedRenderOwner {
     PrecisionRung rung = PrecisionRung::Fp32;
     RetainedRenderPlan plan;
     bool cacheable = false;
+    bool unique_identity = false;
 };
 
 struct RetainedOwnerStore;
@@ -440,22 +442,56 @@ void RetainIdleOwner(std::unique_ptr<RetainedRenderOwner> owner) {
     // An unused concurrent owner is destroyed after the lock is released.
 }
 
-Expected<std::unique_ptr<RetainedRenderOwner>> AcquireRetainedOwner(
-    const SessionConfig& config, std::span<const backend::DeviceInfo> inventory, std::size_t index,
-    PrecisionRung rung, bool has_tile_outlet) {
+bool UniqueDevice(std::span<const backend::DeviceInfo> inventory, std::size_t index) {
     const auto& selected = inventory[index];
     const auto nonzero = [](const auto& uuid) {
         return std::any_of(uuid.begin(), uuid.end(), [](auto byte) { return byte != 0; });
     };
-    // Native preview updates share residency; headless native renders retain
-    // their fresh-owner policy. Device identity must be unique in either case.
+    return nonzero(selected.device_uuid) && nonzero(selected.driver_uuid) &&
+           std::count_if(inventory.begin(), inventory.end(), [&](const auto& other) {
+               return other.device_uuid == selected.device_uuid &&
+                      other.driver_uuid == selected.driver_uuid;
+           }) == 1;
+}
+
+bool CertifiedEscape(const backend::DeviceInfo& info, PrecisionRung rung) {
+    const bool physical = info.kind == backend::DeviceKind::kIntegratedGpu ||
+                          info.kind == backend::DeviceKind::kDiscreteGpu;
+    // Both retained arithmetic routes commit the expansion consumed by the
+    // same host continuation certificate.
+    bool certified_device = physical;
+#ifdef SIRIUS_HAS_PACKAGED_SOFTWARE_VULKAN
+    certified_device = certified_device || backend::detail::UsesSealedRetainedModules(info);
+#endif
+    bool certified_escape = rung != PrecisionRung::Fp64 && certified_device;
+#if !SIRIUS_RELEASE_RESOURCE_LOCKED
+    if (const char* cert = std::getenv("SIRIUS_CERTIFIED_SPHERICAL_ESCAPE");
+        cert && std::strcmp(cert, "1") == 0)
+        certified_escape = true;
+#endif
+    return certified_escape;
+}
+
+Expected<std::unique_ptr<backend::ComputeDevice>> OpenSelectedDevice(
+    const backend::DeviceInfo& selected, std::size_t index) {
+    auto opened = backend::CreateVulkanDevice(index);
+    if (!opened) return std::unexpected(opened.error());
+    auto actual = (*opened)->Info();
+    // Inventory cannot enable the logical-device FMA feature.
+    actual.fma_fp32_enabled = selected.fma_fp32_enabled;
+    if (actual != selected)
+        return Fail(ErrorDomain::kDevice, "open retained render device",
+                    "selected device inventory changed while opening it");
+    return opened;
+}
+
+Expected<std::unique_ptr<RetainedRenderOwner>> AcquireRetainedOwner(
+    const SessionConfig& config, std::span<const backend::DeviceInfo> inventory, std::size_t index,
+    PrecisionRung rung, bool has_tile_outlet) {
+    const auto& selected = inventory[index];
+    const bool unique = UniqueDevice(inventory, index);
     const bool cacheable =
-        (selected.kind == backend::DeviceKind::kSoftware || has_tile_outlet) &&
-        nonzero(selected.device_uuid) && nonzero(selected.driver_uuid) &&
-        std::count_if(inventory.begin(), inventory.end(), [&](const auto& other) {
-            return other.device_uuid == selected.device_uuid &&
-                   other.driver_uuid == selected.driver_uuid;
-        }) == 1;
+        (selected.kind == backend::DeviceKind::kSoftware || has_tile_outlet) && unique;
     std::unique_ptr<RetainedRenderOwner> owner;
     if (auto* store = existing_retained_store.load(std::memory_order_acquire)) {
         std::lock_guard lock(store->mutex);
@@ -480,14 +516,8 @@ Expected<std::unique_ptr<RetainedRenderOwner>> AcquireRetainedOwner(
     // Replacing only compute would leave its old buffers in the device tables.
     // Incompatible capacity, precision, budget, target or identity retires both.
     owner.reset();
-    auto opened = backend::CreateVulkanDevice(index);
+    auto opened = OpenSelectedDevice(selected, index);
     if (!opened) return std::unexpected(opened.error());
-    auto actual = (*opened)->Info();
-    // Inventory cannot enable the logical-device FMA feature.
-    actual.fma_fp32_enabled = selected.fma_fp32_enabled;
-    if (actual != selected)
-        return Fail(ErrorDomain::kDevice, "open retained render device",
-                    "selected device inventory changed while opening it");
     const auto plan = PlanRetainedRender(config, **opened);
     if (!plan) return std::unexpected(plan.error());
     auto limit = (*opened)->SetBufferAllocationLimit(plan->tiles.usable_bytes);
@@ -509,6 +539,7 @@ Expected<std::unique_ptr<RetainedRenderOwner>> AcquireRetainedOwner(
     owner->rung = rung;
     owner->plan = *plan;
     owner->cacheable = cacheable;
+    owner->unique_identity = unique;
     return owner;
 }
 
@@ -525,13 +556,27 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
     const auto rung = owner.rung;
     const auto& plan = owner.plan.tiles;
     const auto capacity = owner.plan.capacity, ray_capacity = owner.plan.ray_capacity;
-    const auto work_edge = owner.plan.work_edge;
+    const auto& info = device.Info();
+    const bool certified_escape = CertifiedEscape(info, rung);
+    std::optional<OrbitCache::Device> orbit_device;
+    if (config.orbit_cache)
+        orbit_device = OrbitCache::Device{info, owner.device_index, RungName(rung),
+                                          certified_escape, owner.unique_identity};
+    const bool replay = orbit_device && config.orbit_cache->CanReplay(config, *orbit_device);
+    // Reprojection only reads host samples. Keep device admission and budget
+    // checks but skip kernel warm-up and schedule blocks instead of single rays.
+    const auto work_edge = replay ? 32 : owner.plan.work_edge;
+    const auto work_count =
+        replay ? static_cast<std::size_t>((config.width + 31) / 32) * ((config.height + 31) / 32)
+               : owner.plan.work_count;
     std::clog << "[Vulkan] Retained renderer: " << device.Info().name << ", " << RungName(rung)
               << "; budget " << (owner.plan.budget / (1024 * 1024)) << " MiB, " << ray_capacity
-              << " ray rows, " << capacity << " projection slots, " << owner.plan.work_count
+              << " ray rows, " << capacity << " projection slots, " << work_count
               << " host work tiles of " << work_edge << "px" << std::endl;
     backend::RetainedCompute::PreparationStats preparation;
-    if (device.Info().kind == backend::DeviceKind::kSoftware) {
+    if (replay) {
+        std::clog << "[Vulkan] Replaying retained orbit map" << std::endl;
+    } else if (device.Info().kind == backend::DeviceKind::kSoftware) {
         std::clog << "[Vulkan] initialising software retained kernels with zero active rays"
                   << std::endl;
         using Stages = backend::RetainedCompute::RendererStages;
@@ -588,21 +633,6 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
     // Poll the owner on this thread; device workers consume only the atomic
     // result, so an ordinary stateful cancellation callback is never raced.
     std::atomic<bool> cancelled{false};
-    const auto& info = device.Info();
-    const bool physical = info.kind == backend::DeviceKind::kIntegratedGpu ||
-                          info.kind == backend::DeviceKind::kDiscreteGpu;
-    // Both retained arithmetic routes commit the expansion consumed by the
-    // same host continuation certificate.
-    bool certified_device = physical;
-#ifdef SIRIUS_HAS_PACKAGED_SOFTWARE_VULKAN
-    certified_device = certified_device || backend::detail::UsesSealedRetainedModules(info);
-#endif
-    bool certified_escape = rung != PrecisionRung::Fp64 && certified_device;
-#if !SIRIUS_RELEASE_RESOURCE_LOCKED
-    if (const char* cert = std::getenv("SIRIUS_CERTIFIED_SPHERICAL_ESCAPE");
-        cert && std::strcmp(cert, "1") == 0)
-        certified_escape = true;
-#endif
     // The tracer admits only certified vacuum segments from a matching
     // committed phase and retains its normal stepping path when they fail.
     backend::RetainedTraceExecutor executor(
@@ -613,15 +643,13 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
     // Independent detector probes also feed this capacity. Each trace worker
     // has at most one pending interval; device residency stays bounded here.
     auto workers = ray_capacity;
-    if (UsesFlatTextureEscape(config)) {
+    if (replay || UsesFlatTextureEscape(config)) {
         const auto threads = std::thread::hardware_concurrency();
-        workers = std::min<std::size_t>({owner.plan.work_count, 64, threads > 1 ? threads - 1 : 1});
+        workers = std::min<std::size_t>({work_count, 64, threads > 1 ? threads - 1 : 1});
     }
-    std::optional<OrbitCache::Device> orbit_device;
-    if (config.orbit_cache)
-        orbit_device = OrbitCache::Device{info, owner.device_index, RungName(rung), certified_escape};
+    std::binary_semaphore completed_frame{0};
     RenderSession session(executor, static_cast<int>(workers), work_edge, std::move(texture),
-                          std::move(orbit_device));
+                          std::move(orbit_device), replay);
     auto worker_config = config;
     worker_config.write_output = false;
     worker_config.output_path = SessionConfig{}.output_path;
@@ -631,6 +659,8 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
         session.SetProgressCallback(
             [&](float, int done, int total, double) { on_tile(done, total); });
     if (on_completed_tile) session.SetCompletedTileCallback(on_completed_tile);
+    session.SetCompletionCallback(
+        [&](SessionState, const std::string&) { completed_frame.release(); });
     if (!session.Start())
         return Fail(ErrorDomain::kInternal, "start retained renderer",
                     "worker session did not start");
@@ -764,7 +794,9 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
             }
             next_progress = std::chrono::steady_clock::now() + progress_period;
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        // Retain the cancellation polling bound but wake as soon as the
+        // worker finishes, particularly for short cached shutter samples.
+        if (completed_frame.try_acquire_for(std::chrono::milliseconds(10))) break;
     }
     session.WaitForCompletion();
     if (const auto error = executor.Error()) return std::unexpected(*error);
@@ -885,6 +917,30 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
 #endif
 
 }  // namespace
+
+Expected<OrbitCache::Device> OrbitCache::ResolveVulkanDevice() {
+#ifdef SIRIUS_HAS_RETAINED_COMPUTE
+    const auto inventory = backend::EnumerateVulkanDevices();
+    if (!inventory) return std::unexpected(inventory.error());
+    const auto index = backend::ResolveVulkanDeviceIndex(*inventory);
+    if (!index) return std::unexpected(index.error());
+    if (!UniqueDevice(*inventory, *index))
+        return Fail(ErrorDomain::kDevice, "identify Vulkan orbit map",
+                    "device and driver UUIDs must be present and unambiguous");
+    const auto& selected = (*inventory)[*index];
+    const auto rung = SelectPrecisionRung(selected.supports_fp64);
+    if (!rung) return std::unexpected(rung.error());
+    const auto opened = OpenSelectedDevice(selected, *index);
+    if (!opened) return std::unexpected(opened.error());
+    const auto& info = (*opened)->Info();
+    if (auto issue = backend::RetainedArithmeticIssue(info, *rung == PrecisionRung::Fp64))
+        return Fail(ErrorDomain::kDevice, "identify Vulkan orbit map", std::string(*issue));
+    return Device{info, *index, RungName(*rung), CertifiedEscape(info, *rung), true};
+#else
+    return Fail(ErrorDomain::kDevice, "identify Vulkan orbit map",
+                "retained transport is unavailable");
+#endif
+}
 
 Expected<PrecisionRung> ResolveVulkanPrecisionRequest() {
     const char* precision = std::getenv("SIRIUS_PRECISION");

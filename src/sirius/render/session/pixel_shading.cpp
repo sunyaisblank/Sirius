@@ -419,38 +419,6 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
     result.width = width;
     result.height = height;
     std::fill_n(result.pixels.begin(), width * height, PixelResult{});
-    if (reuse_orbit_) {
-        // The map already contains every camera and pupil sample in order.
-        // Skip pattern generation and the full trace worker's scratch state.
-        const int spp = config_.samples_per_pixel;
-        const float inverse = 1.0f / static_cast<float>(spp);
-        for (int i = 0; i < width * height; ++i) {
-            const auto pixel =
-                static_cast<std::size_t>(y + i / width) * config_.width + x + i % width;
-            auto& sum = result.pixels[i];
-            for (int j = 0; j < spp; ++j) {
-                if (IsStopping())
-                    return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
-                                      "render cancelled");
-                const auto value = ResolveOrbitSample(orbit_->samples_[pixel * spp + j]);
-                if (!value)
-                    return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
-                                      "invalid cached sky projection");
-                sum.r += value->r;
-                sum.g += value->g;
-                sum.b += value->b;
-            }
-            if (!std::isfinite(sum.r) || !std::isfinite(sum.g) || !std::isfinite(sum.b))
-                return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
-                                  "non-finite accumulated radiance");
-            sum.r *= inverse;
-            sum.g *= inverse;
-            sum.b *= inverse;
-        }
-        result.x = x;
-        result.y = y;
-        return {};
-    }
     std::optional<base::Error> sample_error;
     int sample_index = 0;
     const bool physical_point_detector = UsesPhysicalPointDetector();
@@ -757,6 +725,39 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
                                                             GeodesicTracer* tracer,
                                                             PixelBlock& cache) const {
     std::vector<float> pixels(static_cast<std::size_t>(tile.width) * tile.height * 4, 0);
+    if (reuse_orbit_) {
+        // The map already contains every camera and pupil sample in order.
+        // Skip pattern generation and the full trace worker's scratch state.
+        const int spp = config_.samples_per_pixel;
+        const float inverse = 1.0f / static_cast<float>(spp);
+        std::size_t output = 0;
+        for (int y = tile.y; y < tile.y + tile.height; ++y) {
+            auto slot = (static_cast<std::size_t>(y) * config_.width + tile.x) * spp;
+            for (int x = 0; x < tile.width; ++x) {
+                PixelResult sum{};
+                for (int j = 0; j < spp; ++j) {
+                    if (IsStopping())
+                        return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
+                                          "render cancelled");
+                    const auto value = ResolveOrbitSample(orbit_->samples_[slot++]);
+                    if (!value)
+                        return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
+                                          "invalid cached sky projection");
+                    sum.r += value->r;
+                    sum.g += value->g;
+                    sum.b += value->b;
+                }
+                if (!std::isfinite(sum.r) || !std::isfinite(sum.g) || !std::isfinite(sum.b))
+                    return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
+                                      "non-finite accumulated radiance");
+                pixels[output++] = sum.r * inverse;
+                pixels[output++] = sum.g * inverse;
+                pixels[output++] = sum.b * inverse;
+                pixels[output++] = 1;
+            }
+        }
+        return pixels;
+    }
     const int edge = UsesPhysicalPointDetector() ? kPointDetectorBlockEdge : 1;
     // Walk block intersections rather than image rows so the bounded cache is
     // sufficient even at high SPP. Anchors always refer to the complete frame.

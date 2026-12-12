@@ -572,6 +572,20 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
         plan({"--orbit-cache-mib", "317", "--orbit-map-out", program.string(), "--shot", "orbit"})
             .at("success")
             .get<bool>());
+    EXPECT_FALSE(plan({"--backend", "auto", "--orbit-cache-mib", "317", "--orbit-map-out", file,
+                       "--shot", "orbit"})
+                     .at("success")
+                     .get<bool>());
+#ifdef SIRIUS_HAS_VULKAN_BACKEND
+    const auto device = render::OrbitCache::ResolveVulkanDevice();
+    const auto gpu =
+        plan({"--gpu", "--orbit-cache-mib", "317", "--orbit-map-out", file, "--shot", "orbit"});
+    EXPECT_EQ(gpu.at("success"), device.has_value());
+    if (device) {
+        EXPECT_EQ(gpu.at("orbit_cache").at("builds_if_enabled"), 1);
+    }
+    EXPECT_FALSE(std::filesystem::exists(file));
+#endif
     const auto cut = plan({"--shot", "cut"});
     EXPECT_EQ(cut.at("camera_poses"), 2);
     EXPECT_EQ(cut.at("orbit_cache").at("builds_if_enabled"), 1);

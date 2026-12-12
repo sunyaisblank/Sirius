@@ -147,8 +147,14 @@ class OrbitCache {
         std::size_t index;
         std::string precision;
         bool certified_escape;
+        bool unique_identity;
         bool operator==(const Device&) const = default;
     };
+    // Resolve the logical device, including enabled arithmetic features.
+#ifdef SIRIUS_HAS_VULKAN_BACKEND
+    static base::Expected<Device> ResolveVulkanDevice();
+#endif
+    bool CanReplay(const SessionConfig& config, const Device& device);
     static std::uint64_t RequiredBytes(int width, int height, int spp) {
         return static_cast<std::uint64_t>(width) * height * spp * sizeof(Sample);
     }
@@ -196,6 +202,7 @@ class OrbitCache {
     std::atomic_flag busy_{};
     std::atomic<std::uint64_t> hits_{0}, builds_{0};
     std::optional<Key> key_;
+    bool imported_ = false;
     std::vector<Sample> samples_;
 };
 
@@ -354,13 +361,14 @@ class RenderSession {
     // returns linear radiance to the owning renderer's publication boundary.
     RenderSession(backend::TraceStepExecutor& executor, int workers, int tile_edge,
                   std::shared_ptr<StarfieldTexture> texture = {},
-                  std::optional<OrbitCache::Device> device = {})
+                  std::optional<OrbitCache::Device> device = {}, bool replay_only = false)
         : fsm_(kSessionConfig),
           external_step_executor_(&executor),
           device_workers_(workers),
           device_tile_edge_(tile_edge) {
         starfield_ = std::move(texture);
         orbit_device_ = std::move(device);
+        replay_only_ = replay_only;
         SetupActions();
     }
     ~RenderSession();
@@ -493,6 +501,7 @@ class RenderSession {
     std::optional<OrbitCache::Key> orbit_key_;
     OrbitCache* orbit_ = nullptr;
     bool reuse_orbit_ = false;
+    bool replay_only_ = false;
     double spot_frequency_ = 0;
     double orbit_cos_ = 1, orbit_sin_ = 0;
     [[nodiscard]] base::Expected<void> PrepareOrbit();

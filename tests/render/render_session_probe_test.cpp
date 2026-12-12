@@ -490,6 +490,22 @@ TEST(RenderSessionProbe, DiskSpotVulkanRetainsEmissionTimeOnMapHits) {
     }
     EXPECT_EQ(config.orbit_cache->Builds(), 1u);
     EXPECT_EQ(config.orbit_cache->Hits(), 2u);
+    if (OrbitCache::ResolveVulkanDevice()) {
+        const ScopedTemporaryDirectory directory("sirius-vulkan-disk");
+        const auto file = (directory.path() / "events.map").string();
+        ASSERT_FALSE(config.orbit_cache->Save(file));
+        const auto previous = display.SnapshotFloatData();
+        config.orbit_cache = std::make_shared<OrbitCache>(OrbitCache::RequiredBytes(3, 3, 1));
+        ASSERT_FALSE(config.orbit_cache->Load(config, file));
+        auto replay = RenderVulkanToDisplay(config, display, {}, {}, {}, texture);
+        ASSERT_TRUE(replay) << replay.error().Description();
+        EXPECT_EQ(replay->queue_submissions, 0u);
+        EXPECT_EQ(replay->initialization_dispatches, 0);
+        EXPECT_EQ(previous, display.SnapshotFloatData());
+        EXPECT_EQ(config.orbit_cache->Hits(), 1u);
+        EXPECT_EQ(config.orbit_cache->Builds(), 0u);
+    }
+
 #else
     GTEST_SKIP() << "no Vulkan backend";
 #endif
@@ -1823,6 +1839,14 @@ TEST(RenderSessionProbe, OrbitCacheFileVerifiesAndReplaysLinearDiskAndSky) {
         EXPECT_EQ(render(), expected);
         EXPECT_EQ(cache->Builds(), 0u);
         EXPECT_EQ(cache->Hits(), 1u);
+        auto mismatched = config;
+        mismatched.observer_distance += 1;
+        RenderSession incompatible(texture);
+        ASSERT_TRUE(incompatible.Configure(mismatched));
+        EXPECT_EQ(incompatible.Execute(), SessionState::Failed);
+        EXPECT_EQ(cache->Builds(), 0u);
+        EXPECT_EQ(render(), expected);
+
         const auto size = std::filesystem::file_size(file);
         std::ofstream(file, std::ios::binary | std::ios::app).put('x');
         EXPECT_TRUE(cache->Load(config, file));

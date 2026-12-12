@@ -1375,8 +1375,60 @@ TEST(VulkanRenderSession, OrbitCacheSeparatesDeviceTransportFromCpuAndReusesEsca
     EXPECT_EQ(cache->Hits(), 1u);
     EXPECT_EQ(reused->camera_batches, 0u);
     EXPECT_EQ(reused->accepted_intervals, 0u);
+    EXPECT_EQ(reused->initialization_dispatches, 0);
+    EXPECT_EQ(reused->queue_submissions, 0u);
+    EXPECT_EQ(reused->work_tile_edge, 32);
     const auto rotated = display.SnapshotFloatData();
     EXPECT_NE(first, rotated);
+    const sirius::test::ScopedTemporaryDirectory directory("sirius-vulkan-orbit");
+    const auto path = (directory.path() / "sky.map").string();
+    const auto index = ResolveVulkanDeviceIndex(*devices);
+    ASSERT_TRUE(index);
+    const auto& selected = (*devices)[*index];
+    const auto missing = std::array<std::uint8_t, 16>{};
+    const bool unique = selected.device_uuid != missing && selected.driver_uuid != missing &&
+                        std::count_if(devices->begin(), devices->end(), [&](const auto& other) {
+                            return other.device_uuid == selected.device_uuid &&
+                                   other.driver_uuid == selected.driver_uuid;
+                        }) == 1;
+    const auto identity = OrbitCache::ResolveVulkanDevice();
+    if (!unique) {
+        EXPECT_FALSE(identity);
+        // Some inventories lack persistent device UUIDs. They must still
+        // support session-local maps and independent camera comparison.
+        EXPECT_TRUE(cache->Save(path));
+    } else {
+        ASSERT_TRUE(identity) << identity.error().Description();
+        ASSERT_FALSE(cache->Save(path));
+        config.orbit_cache = std::make_shared<OrbitCache>(cache->Budget());
+        auto cpu_config = config;
+        cpu_config.backend = RenderBackend::Cpu;
+        EXPECT_TRUE(config.orbit_cache->Load(cpu_config, path));
+        {
+            ScopedEnvironmentVariable alternate(
+                "SIRIUS_PRECISION", identity->precision == "fp32" ? "fp32-comp" : "fp32");
+            EXPECT_TRUE(config.orbit_cache->Load(config, path));
+        }
+        ASSERT_FALSE(config.orbit_cache->Load(config, path, true));
+        EXPECT_FALSE(config.orbit_cache->CanReplay(config, *identity));
+        ASSERT_FALSE(config.orbit_cache->Load(config, path));
+        EXPECT_TRUE(config.orbit_cache->CanReplay(config, *identity));
+        auto changed = *identity;
+        changed.info.driver_uuid[0] ^= 1;
+        EXPECT_FALSE(config.orbit_cache->CanReplay(config, changed));
+        changed = *identity;
+        changed.certified_escape = !changed.certified_escape;
+        EXPECT_FALSE(config.orbit_cache->CanReplay(config, changed));
+        auto replay = RenderVulkanToDisplay(config, display, {}, {}, {}, texture);
+        ASSERT_TRUE(replay) << replay.error().Description();
+        EXPECT_EQ(display.SnapshotFloatData(), rotated);
+        EXPECT_EQ(config.orbit_cache->Builds(), 0u);
+        EXPECT_EQ(config.orbit_cache->Hits(), 1u);
+        EXPECT_EQ(replay->initialization_dispatches, 0);
+        EXPECT_EQ(replay->camera_batches, 0u);
+        EXPECT_EQ(replay->accepted_intervals, 0u);
+        EXPECT_EQ(replay->queue_submissions, 0u);
+    }
     config.orbit_cache.reset();
     const auto direct = RenderVulkanToDisplay(config, display, {}, {}, {}, texture);
     ASSERT_TRUE(direct) << direct.error().Description();

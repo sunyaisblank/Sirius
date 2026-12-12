@@ -287,7 +287,7 @@ owns the map while its workers fill disjoint sample slots. Only completion
 publishes a new key. Changing a key discards the old map before growing the
 buffer. Cancellation and failure cannot publish an incomplete map.
 
-CPU map persistence uses the same normalized key as in-memory reuse.
+Map persistence uses the same normalized key as in-memory reuse.
 The v1 header encodes the requested key with exact hexadecimal floating
 point values. Each 40-byte little-endian record starts with a binary64
 scale. Positive values carry three binary64 direction components and
@@ -299,6 +299,17 @@ publishes the key after checking the entire stream. Increment the format
 version whenever the wire layout, key interpretation, sampling, transport
 or cached shading changes. The format does not certify equivalent floating
 point behavior across toolchains or processors.
+
+Vulkan maps have a distinct header. The device fingerprint covers the
+inventory including device and driver UUIDs and the logical device's
+enabled arithmetic features. Selection index, precision and certified
+escape policy are also part of the key. Import checks this identity
+against an opened device. The rendering worker repeats the key comparison
+under its exclusive lease, so a later change cannot trigger a silent
+rebuild. On hits, device admission and memory checks still run. The
+worker skips pipeline preparation and resolves host samples in 32-pixel
+square tiles with clipped edges. The completion signal wakes the owner
+between cancellation polls.
 
 Each coupled CPU RK45 attempt owns a private workspace. The full step
 and the first half start with the same position, tangent and four variation

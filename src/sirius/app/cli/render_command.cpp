@@ -74,8 +74,8 @@ Render a black hole visualization using geodesic ray tracing.
 Sequence Options:
   --sequence <file>         Camera tracks or shots in JSON. Use {frame} in the output filename.
   --plan-sequence           Check the selected range and estimate orbit reuse without rendering
-  --orbit-map-in <file>     Verify and load a saved CPU map for the selected range
-  --orbit-map-out <file>    Save the first completed CPU map without overwriting
+  --orbit-map-in <file>     Verify and load a saved backend-specific map for the selected range
+  --orbit-map-out <file>    Save the first completed map without overwriting
   --orbit-cache-mib <MiB>   Reuse stationary Kerr/Schwarzschild rays across azimuth changes
   --shot <name>             Render one named shot using global frame numbers
   --frames <first> <end>    Zero-based range with exclusive end (default: whole sequence)
@@ -223,10 +223,11 @@ int RenderCommand::Execute(const std::vector<std::string>& args, const GlobalOpt
 #endif
     }
 
-    if (map_path_ && (!sequence_path_ || !orbit_budget_ || config.backend.preferred != "cpu"))
+    if (map_path_ && (!sequence_path_ || !orbit_budget_ ||
+                      (config.backend.preferred != "cpu" && !gpu_backend_requested_)))
         return cli::CommandFailure(
             globals.json_output, "arguments",
-            "orbit map files require --cpu, --sequence and --orbit-cache-mib");
+            "orbit map files require --cpu or --gpu, --sequence and --orbit-cache-mib");
     if (sequence_path_) return ExecuteSequence(config, globals);
     if (plan_sequence_)
         return cli::CommandFailure(globals.json_output, "arguments",
@@ -724,6 +725,12 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     if (map_path_ && builds != 1)
         return fail(
             "orbit map files require one camera geometry across all selected shutter samples");
+#ifdef SIRIUS_HAS_VULKAN_BACKEND
+    if (map_path_ && !load_map_ && gpu_backend_requested_) {
+        if (auto device = render::OrbitCache::ResolveVulkanDevice(); !device)
+            return fail(device.error().Description());
+    }
+#endif
     if (load_map_) {
         auto session = MakeSessionConfig(sample(first));
         if (!session) return fail(session.error().Description());
