@@ -659,6 +659,35 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     EXPECT_EQ(slice.at("total_samples_per_pixel"), 2);
     EXPECT_FALSE(slice.contains("spatial_runs"));
 
+    std::ofstream(program) << R"({"fps":24,"frames":3,"shutter":{"angle":360,"samples":2},
+        "tracks":{"diskTemperature":[[0,2500],[2,9000]]}})";
+    const auto thermal = plan({"--map-runs", "--orbit-cache-mib", "317"});
+    EXPECT_EQ(thermal.at("camera_poses"), 6);
+    EXPECT_EQ(thermal.at("batched_shutter_frames"), 3);
+    EXPECT_EQ(thermal.at("orbit_cache").at("builds_if_enabled"), 1);
+    EXPECT_EQ(thermal.at("map_runs").size(), 1u);
+    EXPECT_FALSE(plan({"--no-disk"}).at("success").get<bool>());
+    const auto heated = plan({"--volumetric", "--map-runs", "--orbit-cache-mib", "443"});
+    EXPECT_EQ(heated.at("orbit_cache").at("builds_if_enabled"), 6);
+    EXPECT_EQ(heated.at("batched_shutter_frames"), 0);
+    EXPECT_EQ(heated.at("map_runs"), nlohmann::json::parse(R"([[3,"",0]])"));
+    std::ofstream(program) << R"({"fps":24,"frames":3,
+        "tracks":{"tauMidplane":[[0,1],[1,3],[2,1]]}})";
+    EXPECT_FALSE(plan({}).at("success").get<bool>());
+    const auto layers = plan({"--volumetric", "--map-runs", "--orbit-cache-mib", "886"});
+    EXPECT_EQ(layers.at("orbit_cache").at("builds_if_enabled"), 2);
+    EXPECT_EQ(layers.at("orbit_cache").at("hits_if_enabled"), 1);
+    const auto& layer_runs = layers.at("map_runs");
+    ASSERT_EQ(layer_runs.size(), 3u);
+    EXPECT_NE(layer_runs[0][1], layer_runs[1][1]);
+    EXPECT_EQ(layer_runs[0][1], layer_runs[2][1]);
+    EXPECT_FALSE(plan({"--volumetric", "--orbit-cache-mib", "886", "--orbit-map-out", file})
+                     .at("success")
+                     .get<bool>());
+    std::ofstream(program) << R"({"fps":24,"frames":2,"shutter":{"angle":360,"samples":2},
+        "tracks":{"hOverR":[[0,0.1,["bezier",1,1]],[1,0.1]]}})";
+    EXPECT_FALSE(plan({"--volumetric"}).at("success").get<bool>());
+
     std::ofstream(program) << R"({"fps":24,"frames":3,"shutter":{"angle":180,"samples":4},
         "tracks":{"fov":[[0,40],[2,65]]}})";
     const auto zoom = plan({"--orbit-cache-mib", "317"});

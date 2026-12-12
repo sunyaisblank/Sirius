@@ -62,6 +62,10 @@ base::Expected<render::FilmConfig> ProjectFilmFinishConfig(const FilmFinishConfi
 
 base::Expected<render::SessionCamera> MakeSessionCamera(const SiriusConfig& config) {
     render::SessionCamera session;
+    session.disk_temperature_scale = config.metric.disk_temperature;
+    session.volumetric_h_over_r = config.volumetric.h_over_r;
+    session.volumetric_h_power = config.volumetric.h_power;
+    session.volumetric_tau_midplane = config.volumetric.tau_midplane;
     session.sky = config.observer.sky;
     session.opposite_sky = config.observer.opposite_sky;
     session.observer_distance = config.observer.distance;
@@ -117,7 +121,6 @@ base::Expected<render::SessionConfig> MakeSessionConfig(const SiriusConfig& conf
             "unknown disk temperature model '" + config.metric.temperature_model + "'");
     }
     session.temperature_model = *temperature_model;
-    session.disk_temperature_scale = config.metric.disk_temperature;
     session.throat_radius = config.metric.throat_radius;
     const auto wormhole_topology = ParseWormholeTopology(config.metric.wormhole_topology);
     if (!wormhole_topology) {
@@ -147,9 +150,6 @@ base::Expected<render::SessionConfig> MakeSessionConfig(const SiriusConfig& conf
     session.saturation = config.postprocess.saturation;
 
     session.enable_volumetric_disk = config.volumetric.enabled;
-    session.volumetric_h_over_r = config.volumetric.h_over_r;
-    session.volumetric_h_power = config.volumetric.h_power;
-    session.volumetric_tau_midplane = config.volumetric.tau_midplane;
     session.volumetric_samples = config.volumetric.samples;
     session.enable_turbulence = config.volumetric.enable_turbulence;
     session.enable_corona = config.volumetric.enable_corona;

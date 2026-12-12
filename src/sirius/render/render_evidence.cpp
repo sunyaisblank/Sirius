@@ -156,6 +156,16 @@ std::string SequenceFrameJson(const SessionConfig& config) {
         {"azimuth_radians", config.observer_azimuth},
         {"display_exposure", config.exposure},
         {"scene", nlohmann::json::parse(SessionSceneEvidenceJson(config, count))}};
+    const auto record_disk = [&](nlohmann::json& target, const SessionCamera& sample) {
+        if (config.enable_disk) target["disk_temperature_kelvin"] = sample.disk_temperature_scale;
+        if (config.enable_volumetric_disk)
+            target["atmosphere"] = {{"h_over_r", sample.volumetric_h_over_r},
+                                    {"h_power", sample.volumetric_h_power},
+                                    {"tau_midplane", sample.volumetric_tau_midplane},
+                                    {"samples", config.volumetric_samples},
+                                    {"turbulence", config.enable_turbulence}};
+    };
+    record_disk(frame, config);
     if (config.orbit_cache) {
         frame["orbit_reference_azimuth_radians"] = 0.0;
         const auto reference = OrbitCache::ReferenceCamera(config, OrbitCache::Spherical(config));
@@ -191,6 +201,7 @@ std::string SequenceFrameJson(const SessionConfig& config) {
                                         {"focus_distance", pose.camera_focus_distance},
                                         {"focal_length", pose.camera_focal_length}});
             RecordCameraControls(shutter["poses"].back(), pose);
+            record_disk(shutter["poses"].back(), pose);
             if (!config.disk_spots.empty())
                 shutter["poses"].back()["observer_time_m"] = pose.observer_time_m;
         }

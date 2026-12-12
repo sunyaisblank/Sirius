@@ -29,6 +29,12 @@ const std::map<std::string, Setter> kChannels = {
     {"distance", SetObserver<&ObserverConfig::distance>},
     {"inclination", SetObserver<&ObserverConfig::inclination>},
     {"azimuth", SetObserver<&ObserverConfig::azimuth>},
+    {"diskTemperature",
+     [](SiriusConfig& c, double v) { c.metric.disk_temperature = static_cast<float>(v); }},
+    {"hOverR", [](SiriusConfig& c, double v) { c.volumetric.h_over_r = static_cast<float>(v); }},
+    {"hPower", [](SiriusConfig& c, double v) { c.volumetric.h_power = static_cast<float>(v); }},
+    {"tauMidplane",
+     [](SiriusConfig& c, double v) { c.volumetric.tau_midplane = static_cast<float>(v); }},
     {"skyGain", [](SiriusConfig& c, double v) { c.observer.sky.gain = v; }},
     {"oppositeSkyGain", [](SiriusConfig& c, double v) { c.observer.opposite_sky.gain = v; }},
     {"skyYaw", [](SiriusConfig& c, double v) { c.observer.sky.yaw = v; }},
@@ -254,10 +260,12 @@ std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& in
     }
 }
 
-void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) const {
+void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) {
     if (!tracks.is_object() || tracks.empty())
         throw std::invalid_argument("expected camera tracks");
     for (const auto& [name, keys] : tracks.items()) {
+        temperature_ |= name == "diskTemperature";
+        atmosphere_ |= name == "hOverR" || name == "hPower" || name == "tauMidplane";
         auto channel = kChannels.find(name);
         const bool angle = name == "shutterAngle", count = name == "shutterSamples";
         const bool spatial = name == "samplesPerPixel";

@@ -2627,6 +2627,68 @@ TEST(RenderSessionProbe, OrbitCacheRevisitsViewsAndEvictsByBytesInAccessOrder) {
     EXPECT_EQ(cache->Builds(), 5u);
 }
 
+TEST(RenderSessionProbe, OrbitCacheThermalShutterMatchesIndependentLinearExposures) {
+    using namespace sirius::render;
+    auto texture = std::make_shared<StarfieldTexture>();
+    const ScopedTemporaryDirectory directory("sirius-thermal-shutter");
+    int index = 0;
+    const auto render = [&](SessionConfig scene) {
+        scene.write_output = true;
+        scene.output_path = (directory.path() / (std::to_string(index++) + ".exr")).string();
+        RenderSession session(texture);
+        if (auto result = session.Configure(scene); !result) {
+            ADD_FAILURE() << result.error().Description();
+            return std::vector<float>{};
+        }
+        EXPECT_EQ(session.Execute(), SessionState::Complete) << session.GetErrorMessage();
+        return session.GetDisplayBuffer().SnapshotFloatData();
+    };
+    for (bool volume : {false, true}) {
+        auto frame = DiskCompositionConfig(.7);
+        frame.width = frame.height = 6;
+        frame.tile_size = 8;
+        frame.observer_azimuth = 0;
+        frame.enable_volumetric_disk = volume;
+        if (volume) frame.volumetric_samples = 8;
+        auto cool = frame, hot = frame;
+        cool.disk_temperature_scale = 3500;
+        hot.disk_temperature_scale = 9000;
+        if (volume) {
+            hot.volumetric_tau_midplane = 1.5f;
+            hot.volumetric_h_over_r = .2f;
+            hot.volumetric_h_power = -.5f;
+        }
+        const auto a = render(cool);
+        const auto b = render(hot);
+        ASSERT_EQ(a.size(), 6u * 6 * 4);
+        ASSERT_EQ(a.size(), b.size());
+        ASSERT_NE(a, b);
+        auto expected = a;
+        for (std::size_t i = 0; i < a.size(); ++i)
+            expected[i] = static_cast<float>((a[i] + 3. * b[i]) / 4.);
+        frame.frame_timing = {1, 24, 180, {cool, hot}};
+        frame.frame_timing->shutter_profile = {{.25, 1}, {.75, 3}};
+        const auto metadata = nlohmann::json::parse(SequenceFrameJson(frame));
+        const auto& poses = metadata.at("shutter").at("poses");
+        EXPECT_EQ(poses[0]["disk_temperature_kelvin"], 3500);
+        EXPECT_EQ(poses[1]["disk_temperature_kelvin"], 9000);
+        if (volume) {
+            EXPECT_EQ(poses[1]["atmosphere"]["tau_midplane"], 1.5);
+        }
+        EXPECT_EQ(render(frame), expected);
+        frame.cache_disk_events = !volume;
+        frame.orbit_cache =
+            std::make_shared<OrbitCache>(2 * OrbitCache::RequiredBytes(6, 6, 1, volume));
+        EXPECT_EQ(render(frame), expected);
+        EXPECT_EQ(render(frame), expected);
+        EXPECT_EQ(frame.orbit_cache->Builds(), volume ? 2u : 1u);
+        EXPECT_EQ(frame.orbit_cache->Hits(), volume ? 2u : 3u);
+        auto invalid = frame;
+        invalid.frame_timing->camera_samples[1].disk_temperature_scale = 99;
+        EXPECT_TRUE(SessionConfigIssue(invalid));
+    }
+}
+
 TEST(RenderSessionProbe, OrbitCacheVolumePreservesForegroundAndRejectsChangedAtmosphere) {
     using namespace sirius::render;
     const ScopedTemporaryDirectory directory("sirius-volume-map");

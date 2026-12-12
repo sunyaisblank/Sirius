@@ -469,9 +469,20 @@ and CIE matching values across temperatures. The same 32 midpoints use
 the scalar Planck evaluator with one temperature logarithm per integral.
 The float XYZ sum follows wavelength order. Within an orbit tile, eight
 entries indexed by spatial sample cache disk RGB only when the binary32
-emitted temperature and frequency shift both match bit for bit. All other
+emitted temperature, frequency shift and kelvin scale match bit for bit. Other
 colour parameters are fixed for the tile. Every shutter sample still
 participates in the ordered linear sum.
+
+Each shutter state includes disk temperature scale and the atmospheric
+height ratio, flaring exponent and reference optical depth. EXR sequence
+metadata records these inputs for the centre and each phase. A temperature
+track on a Kerr or Schwarzschild thin disk selects the same event storage
+used for orbiting spots. Its reference key fixes the kelvin scale at the
+default because the crossing holds dimensionless temperature and redshift.
+A volume integrates the spectrum and extinction along the ray, so the key
+retains all four parameters. Different transfer states use independent
+linear exposures with the same shutter weights. The CLI uses the same
+reference rule for budgeting, shared file identities and range selection.
 
 When shutter samples share the centre's normalized camera key, one
 session owns the map for the whole exposure. On a cold map each worker

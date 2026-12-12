@@ -243,6 +243,15 @@ its endpoints, so the renderer checks sampled values during preflight.
   Angles interpolate as written, so 0 to 720 makes two turns. The same
   fields work under `observer` in JSON. For stills, use
   `--sky-rotation Y P R` and `--opposite-sky-rotation Y P R`.
+- `diskTemperature` sets the temperature scale in kelvin at 1.5 times the
+  disk inner radius (100 to 100,000,000 K). It changes the observed spectrum
+  while the renderer keeps its relative bolometric normalization.
+- With `--volumetric`, `hOverR` sets the reference thickness ratio (0.01 to
+  0.5), `hPower` the radial flaring exponent (−2 to 4), and `tauMidplane`
+  the reference column optical depth (0 to 1,000,000). These tracks and
+  `diskTemperature` are sampled at every shutter phase. They prescribe
+  instantaneous profiles in playback time. They do not solve for fluid
+  evolution or propagation delays across the atmosphere.
 - `skyGain` and `oppositeSkyGain` set independent linear brightness
   multipliers on those textures. Use 0 for black, 1 for the original sky
   and 2 for one stop brighter. The range is 0 through 65504. Set the
@@ -448,8 +457,10 @@ The first pose traces the full scene at azimuth zero. Each subsequent pose
 reuses the stationary disk radiance and transforms each escaped ray into
 the new local observer frame before filtering the sky texture. This
 preserves the individual spatial and shutter samples. Changing distance,
-optics, velocity, sampling, disk or metric settings selects a different
-map. Returning to a previous configuration reuses its map if still resident.
+optics, velocity, sampling, transfer or metric settings selects a different
+map. A Kerr or Schwarzschild thin disk with a `diskTemperature` track
+reuses the crossing and evaluates its spectrum at each new temperature.
+Returning to a previous configuration reuses its map if still resident.
 Display exposure can vary freely. Each process owns its own cache.
 
 Inclination can also vary on disk-free, zero-spin shots in the supported
@@ -590,6 +601,27 @@ bundles, turbulence and Vulkan volume transfer require independent rays.
 The cache is off by default.
 Independent integrations at other angles can differ numerically,
 particularly near critical rays.
+
+#### Animate the disk and atmosphere
+
+The first shot heats a thin disk from 2,200 K to 9,700 K and lets it cool.
+The second changes thickness, flaring, opacity and temperature together.
+The second shot reuses complete volume maps during holds and on the return
+path whenever all transfer parameters match. Both examples use the CPU.
+
+```bash
+mkdir -p renders/dynamics
+sirius render --cpu -m Kerr -a 0.84 --bloom 0.12 --exposure 0.8 --tile-size 16 \
+  -w 640 -h 360 -s 2 --orbit-cache-mib 18 --sequence scripts/scenes/kerr-temperature.json \
+  -o 'renders/dynamics/temperature-{frame}.png'
+sirius render --cpu -m Kerr -a 0.84 --bloom 0.12 --exposure 0.8 --tile-size 16 \
+  -w 256 -h 144 -s 1 --volumetric --vol-samples 16 --orbit-cache-mib 48 \
+  --sequence scripts/scenes/kerr-breathing.json -o 'renders/dynamics/breathing-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/dynamics/temperature-{frame}.png' \
+  --frames 0 96 --fps 24 -o renders/dynamics/temperature.png
+python3 scripts/assemble-sequence.py 'renders/dynamics/breathing-{frame}.png' \
+  --frames 0 48 --fps 24 -o renders/dynamics/breathing.png
+```
 
 #### Four seconds through a stationary atmosphere
 

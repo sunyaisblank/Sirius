@@ -43,6 +43,7 @@ class RenderCommand : public Command {
         const CameraSequence& program;
         std::shared_ptr<render::StarfieldTexture> texture;
         std::shared_ptr<render::OrbitCache> orbit_cache;
+        bool thermal;
     };
     int ExecuteSequence(const SiriusConfig& config, const GlobalOptions& globals);
     std::optional<std::string> sequence_path_;

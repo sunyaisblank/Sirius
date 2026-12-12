@@ -1,0 +1,21 @@
+{
+  "frames": 48,
+  "fps": 24,
+  "shutter": {"angle": 180, "samples": 2},
+  "tracks": {
+    "distance": [[0, 34]],
+    "inclination": [[0, 79]],
+    "azimuth": [[0, -23, "smooth"], [47, 23]],
+    "cameraRoll": [[0, -12]],
+    "fov": [[0, 41]],
+    "skyGain": [[0, 0.18]],
+    "diskTemperature": [[0, 3200, "hold"], [9, 3200, "smooth"], [19, 7300, "hold"],
+                        [28, 7300, "smooth"], [38, 3200]],
+    "hOverR": [[0, 0.05, "hold"], [9, 0.05, "smooth"], [19, 0.17, "hold"],
+               [28, 0.17, "smooth"], [38, 0.05]],
+    "hPower": [[0, -0.2, "hold"], [9, -0.2, "smooth"], [19, 0.3, "hold"],
+               [28, 0.3, "smooth"], [38, -0.2]],
+    "tauMidplane": [[0, 0.7, "hold"], [9, 0.7, "smooth"], [19, 4, "hold"],
+                    [28, 4, "smooth"], [38, 0.7]]
+  }
+}

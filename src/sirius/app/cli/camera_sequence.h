@@ -17,6 +17,8 @@ namespace sirius::app {
 class CameraSequence {
   public:
     static std::expected<CameraSequence, std::string> Read(std::istream& input);
+    bool AnimatesTemperature() const { return temperature_; }
+    bool AnimatesAtmosphere() const { return atmosphere_; }
     int Frames() const { return frames_; }
     const std::vector<core::OrbitingSpot>& DiskSpots() const { return spots_; }
     double ObserverTime(int frame, int sample = -1) const;
@@ -68,10 +70,11 @@ class CameraSequence {
         SiriusConfig Evaluate(const SiriusConfig& base, double local_frame,
                               double offset = 0) const;
     };
-    void ParseTracks(Shot& shot, const nlohmann::json& tracks) const;
+    void ParseTracks(Shot& shot, const nlohmann::json& tracks);
     const Shot& FindShot(double frame) const;
     std::vector<Shot> shots_;
     std::vector<core::OrbitingSpot> spots_;
+    bool temperature_ = false, atmosphere_ = false;
     int frames_ = 0;
     double fps_ = 0;
 };

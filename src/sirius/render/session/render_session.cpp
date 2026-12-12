@@ -140,8 +140,8 @@ base::Expected<void> RenderSession::Configure(const SessionConfig& config) {
         exposure &&
         (!config.orbit_cache ||
          !std::ranges::all_of(config.frame_timing->camera_samples, [&](const auto& camera) {
-             return OrbitCache::ReferenceCamera(camera, spherical) ==
-                    OrbitCache::ReferenceCamera(config, spherical);
+             return OrbitCache::ReferenceCamera(camera, spherical, config.cache_disk_events) ==
+                    OrbitCache::ReferenceCamera(config, spherical, config.cache_disk_events);
          }));
     if (external_step_executor_ &&
         (config.backend != RenderBackend::Vulkan || separate || device_workers_ < 1 ||
@@ -257,6 +257,10 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
         return std::string(*issue);
     if (!finite(config.camera_roll_degrees)) return "camera roll must be finite";
     if (!finite(config.observer_time_m)) return "invalid disk observer time";
+    if (config.cache_disk_events &&
+        (!config.enable_disk || config.enable_volumetric_disk ||
+         (config.metric_id != MetricId::Kerr && config.metric_id != MetricId::Schwarzschild)))
+        return "thermal event maps require a Kerr or Schwarzschild thin disk";
     if (!config.disk_spots.empty()) {
         if ((config.metric_id != MetricId::Kerr && config.metric_id != MetricId::Schwarzschild) ||
             !config.enable_disk || config.enable_volumetric_disk || config.enable_turbulence ||
@@ -684,8 +688,8 @@ std::string OrbitCache::MapHeader(const Key& key) {
     out << std::hexfloat << key.width << ' ' << key.height << ' ' << key.spp << ' '
         << static_cast<int>(key.metric) << ' ' << key.mass << ' ' << key.spin << ' ' << key.disk
         << ' ' << key.beaming << ' ' << key.evolving << ' ' << static_cast<int>(key.model) << ' '
-        << key.temperature << ' ' << c.observer_distance << ' ' << c.observer_inclination << ' '
-        << c.camera_fov << ' ' << c.camera_beta_forward << ' ' << c.camera_beta_up << ' '
+        << c.disk_temperature_scale << ' ' << c.observer_distance << ' ' << c.observer_inclination
+        << ' ' << c.camera_fov << ' ' << c.camera_beta_forward << ' ' << c.camera_beta_up << ' '
         << c.camera_beta_right << ' ' << static_cast<int>(c.lens_type) << ' '
         << c.camera_focal_length << ' ' << c.camera_aperture << ' ' << c.camera_focus_distance
         << '\n';
@@ -900,7 +904,7 @@ OrbitCache::Key OrbitCache::MakeKey(const SessionConfig& config, std::optional<D
     // Always trace at the same reference meridian, including standalone
     // ranges. Rotate escape events before projecting onto the fixed sky.
     return Key{
-        ReferenceCamera(config, Spherical(config)),
+        ReferenceCamera(config, Spherical(config), config.cache_disk_events),
         config.width,
         config.height,
         config.samples_per_pixel,
@@ -913,10 +917,9 @@ OrbitCache::Key OrbitCache::MakeKey(const SessionConfig& config, std::optional<D
         config.wormhole_topology,
         config.enable_disk,
         config.doppler_beaming,
-        !config.disk_spots.empty(),
+        config.cache_disk_events || !config.disk_spots.empty(),
         Spherical(config),
         config.temperature_model,
-        config.disk_temperature_scale,
         config.enable_volumetric_disk
             ? std::optional{Volume{config.volumetric_h_over_r, config.volumetric_h_power,
                                    config.volumetric_tau_midplane, config.volumetric_samples}}
@@ -956,7 +959,8 @@ base::Expected<void> RenderSession::PrepareOrbit() {
             std::sin(tilt),
             core::FilmRoll(camera.camera_roll_degrees - orbit_key_->camera.camera_roll_degrees),
             core::SkyOrientation(camera.sky),
-            core::SkyOrientation(camera.opposite_sky)};
+            core::SkyOrientation(camera.opposite_sky),
+            camera.disk_temperature_scale};
         if (!orbit_poses_.empty()) {
             const auto& first = orbit_poses_.front();
             const bool moved = phi != first.azimuth || pose.tilt_cosine != first.tilt_cosine ||
@@ -1381,7 +1385,7 @@ void RenderSession::RenderExposure() {
     for (std::size_t start = 0; start < cameras.size();) {
         if (IsStopping()) break;
         const auto& camera = cameras[start];
-        // The scene and spatial sample pattern are fixed. A hold or clamped
+        // The spatial sample pattern is fixed. A hold or clamped
         // endpoint can occupy many identical consecutive shutter intervals.
         auto end = start + 1;
         while (end < cameras.size() && cameras[end] == camera) ++end;

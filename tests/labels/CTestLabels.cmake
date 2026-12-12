@@ -152,6 +152,7 @@ set_tests_properties(
 )
 
 set_tests_properties(
+    CameraSequence.ThermalAndAtmosphereCurvesSampleEveryPhaseAndResetAtCuts
     CameraSequence.SpatialSamplingUsesFrameCentreAndResetsAtCuts
     CameraSequence.UnwrappedFilmRollSamplesShutterAndResetsAtCuts
     CameraSequence.IndependentSkyTracksKeepTurnsAndResetAtCuts
@@ -1679,6 +1680,7 @@ set_tests_properties(
     RenderSessionProbe.OrbitCacheSkyRotationsAreSheetLocalAndIntegrateBeforeDisplay
     RenderSessionProbe.OrbitCacheSphericalFrameMatchesRotatedEulerianRays
     RenderSessionProbe.OrbitCacheSphericalShutterMatchesIndependentThinLensAndFile
+    RenderSessionProbe.OrbitCacheThermalShutterMatchesIndependentLinearExposures
     RenderSessionProbe.OrbitCacheVolumePreservesForegroundAndRejectsChangedAtmosphere
     RenderSessionProbe.PhysicalPointBlocksPreservePartialEdgesAndNonSquareSamples
     RenderSessionProbe.PhysicalPointDetectorCompletesAMovingThinLensKerrFrame

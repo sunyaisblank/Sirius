@@ -10,6 +10,33 @@
 
 namespace sirius::app::test {
 
+TEST(CameraSequence, ThermalAndAtmosphereCurvesSampleEveryPhaseAndResetAtCuts) {
+    std::istringstream input(R"({"fps":24,"shutter":{"angle":360,"samples":2},"shots":[
+        {"name":"flare","frames":3,"tracks":{"diskTemperature":[[0,3000],[2,11000]],
+        "hOverR":[[0,0.05],[2,0.25]],"hPower":[[0,-1],[2,1]],
+        "tauMidplane":[[0,0,"hold"],[1,2],[2,6]]}},
+        {"name":"return","frames":1,"tracks":{"fov":[[0,44]]}}]})");
+    const auto seq = CameraSequence::Read(input);
+    ASSERT_TRUE(seq) << seq.error();
+    EXPECT_TRUE(seq->AnimatesTemperature());
+    EXPECT_TRUE(seq->AnimatesAtmosphere());
+    auto base = SiriusConfig::Defaults();
+    base.volumetric.enabled = true;
+    const auto frame = seq->Sample(base, 1);
+    EXPECT_EQ(frame.metric.disk_temperature, 7000);
+    for (int i = 0; i < 2; ++i) {
+        const auto pose = seq->SampleShutter(frame, 1, i);
+        EXPECT_EQ(pose.metric.disk_temperature, i ? 8000 : 6000);
+        EXPECT_FLOAT_EQ(pose.volumetric.h_over_r, i ? .175f : .125f);
+        EXPECT_FLOAT_EQ(pose.volumetric.h_power, i ? .25f : -.25f);
+        EXPECT_EQ(pose.volumetric.tau_midplane, i ? 3 : 0);
+        EXPECT_EQ(seq->SampleShutter(base, 3, i).metric.disk_temperature,
+                  base.metric.disk_temperature);
+        EXPECT_EQ(seq->SampleShutter(base, 3, i).volumetric.tau_midplane,
+                  base.volumetric.tau_midplane);
+    }
+}
+
 TEST(CameraSequence, SpatialSamplingUsesFrameCentreAndResetsAtCuts) {
     std::istringstream source(R"({"fps":24,"shutter":{"angle":360,"profile":[[0.1,1],[0.9,3]]},
         "shots":[{"name":"move","frames":3,"tracks":{"samplesPerPixel":[[0,1],[1,7,"hold"],[2,4096]],

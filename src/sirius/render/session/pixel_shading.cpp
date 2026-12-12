@@ -135,17 +135,17 @@ std::optional<RenderSession::PixelResult> RenderSession::ShadeSpot(
         return std::bit_cast<std::uint32_t>(a) == std::bit_cast<std::uint32_t>(b);
     };
     if (previous && same(previous->temperature, temperature) &&
-        same(previous->redshift, event.redshift))
+        same(previous->redshift, event.redshift) && same(previous->scale, pose.temperature_scale))
         return previous->rgb;
     const float intensity = std::pow(temperature, 4.0f);
     if (!std::isfinite(intensity) ||
-        !std::isfinite(temperature * event.redshift * config_.disk_temperature_scale))
+        !std::isfinite(temperature * event.redshift * pose.temperature_scale))
         return std::nullopt;
     const auto rgb =
         core::color_modes::ApplyColorMode(config_.color_mode, temperature, event.redshift,
-                                          intensity, nullptr, config_.disk_temperature_scale);
+                                          intensity, nullptr, pose.temperature_scale);
     const PixelResult result{rgb.r, rgb.g, rgb.b};
-    if (previous) *previous = {temperature, event.redshift, result};
+    if (previous) *previous = {temperature, event.redshift, pose.temperature_scale, result};
     return result;
 }
 
@@ -782,12 +782,13 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                             break;
 
                         case TraceResult::Outcome::DiskHit: {
-                            if (!config_.disk_spots.empty()) {
+                            if (!config_.disk_spots.empty() ||
+                                (slot && config_.cache_disk_events)) {
                                 if (trace_result.terminal_chart !=
                                         TraceResult::TerminalChart::MetricNative ||
                                     trace_result.num_disk_crossings != 1 ||
                                     !trace_result.disk_crossings[0].valid)
-                                    return fail_sample("invalid diskSpot event");
+                                    return fail_sample("invalid thermal disk event");
                                 const auto& x = trace_result.final_position;
                                 const auto& hit = trace_result.disk_crossings[0];
                                 const OrbitCache::DiskEvent event{x(0), std::atan2(x(2), x(1)),
@@ -795,8 +796,14 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                                                                   hit.redshift};
                                 const auto value = ShadeSpot(
                                     event, orbit_ ? orbit_poses_.front()
-                                                  : OrbitPose{0, config_.observer_time_m, 1, 0, 1});
-                                if (!value) return fail_sample("invalid diskSpot radiance");
+                                                  : OrbitPose{.azimuth = 0,
+                                                              .time = config_.observer_time_m,
+                                                              .cosine = 1,
+                                                              .sine = 0,
+                                                              .weight = 1,
+                                                              .temperature_scale =
+                                                                  config_.disk_temperature_scale});
+                                if (!value) return fail_sample("invalid thermal disk radiance");
                                 if (slot) {
                                     slot->scale = OrbitCache::Sample::kDisk;
                                     slot->disk = event;

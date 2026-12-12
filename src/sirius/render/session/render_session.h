@@ -115,6 +115,13 @@ enum class DiskTemperatureModel : std::uint8_t {
 struct SessionCamera {
     bool operator==(const SessionCamera&) const = default;
 
+    // The exposure samples a complete instantaneous radiance state.
+    // Effective temperature at 1.5 times the disk inner edge [K].
+    float disk_temperature_scale = core::kDefaultDiskTemperatureKelvin;
+    float volumetric_h_over_r = core::kDefaultVolumetricHOverR;
+    float volumetric_h_power = core::kDefaultVolumetricHPower;
+    float volumetric_tau_midplane = core::kDefaultVolumetricTauMidplane;
+
     core::SkySettings sky, opposite_sky;
     double observer_time_m = 0;            // Central arrival time in units of M.
     double observer_distance = 50.0;       // Coordinate radius r, not the ratio r/M.
@@ -198,7 +205,11 @@ class OrbitMapSet {
 class OrbitCache {
   public:
     static bool Spherical(const SessionConfig& config);
-    static SessionCamera ReferenceCamera(SessionCamera camera, bool spherical) {
+    static SessionCamera ReferenceCamera(SessionCamera camera, bool spherical,
+                                         bool thermal = false) {
+        // Thin-disk event maps retain the dimensionless temperature and
+        // frequency ratio. Volume maps already contain integrated radiance.
+        if (thermal) camera.disk_temperature_scale = core::kDefaultDiskTemperatureKelvin;
         if (spherical) {
             camera.observer_inclination = std::numbers::pi / 2;
             // A transverse boost fixes a screen direction. A displaced
@@ -286,7 +297,6 @@ class OrbitCache {
         WormholeTopology topology;
         bool disk, beaming, evolving, spherical;
         DiskTemperatureModel model;
-        float temperature;
         std::optional<Volume> volume;
         std::size_t PlaneSize() const { return static_cast<std::size_t>(width) * height * spp; }
         std::uint64_t ResidentBytes() const {
@@ -358,6 +368,7 @@ struct SessionConfig : SessionCamera {
     std::optional<FrameTiming> frame_timing;
     std::shared_ptr<OrbitCache> orbit_cache;
     std::vector<core::OrbitingSpot> disk_spots;
+    bool cache_disk_events = false;
 
     // Spacetime identity and parameters; the id comes from the core registry.
     core::MetricId metric_id = core::MetricId::Schwarzschild;
@@ -368,8 +379,6 @@ struct SessionConfig : SessionCamera {
 
     // Disk temperature model.
     DiskTemperatureModel temperature_model = DiskTemperatureModel::NovikovThorne;
-    // Effective temperature at 1.5 times the disk inner edge [K].
-    float disk_temperature_scale = core::kDefaultDiskTemperatureKelvin;
     bool enable_disk = true;
 
     // Doppler beaming toggle (P4). True (default) keeps the full disk physics and
@@ -399,9 +408,6 @@ struct SessionConfig : SessionCamera {
 
     // Volumetric disk.
     bool enable_volumetric_disk = false;
-    float volumetric_h_over_r = core::kDefaultVolumetricHOverR;
-    float volumetric_h_power = core::kDefaultVolumetricHPower;
-    float volumetric_tau_midplane = core::kDefaultVolumetricTauMidplane;
     int volumetric_samples = core::kDefaultVolumetricSamples;
 
     // Reserved typed request. The session rejects it until a covariant
@@ -648,6 +654,7 @@ class RenderSession {
         double tilt_cosine = 1, tilt_sine = 0;
         core::FilmRoll roll{};
         core::SkyOrientation sky{}, opposite_sky{};
+        float temperature_scale = core::kDefaultDiskTemperatureKelvin;
     };
     std::vector<OrbitPose> orbit_poses_;
     double orbit_weight_ = 0;
@@ -656,7 +663,7 @@ class RenderSession {
     bool stationary_sky_ = true, stationary_opposite_sky_ = true;
     [[nodiscard]] base::Expected<void> PrepareOrbit();
     struct SpotColour {
-        float temperature = -1, redshift = 0;
+        float temperature = -1, redshift = 0, scale = 0;
         PixelResult rgb;
     };
     std::optional<PixelResult> ShadeSpot(const OrbitCache::DiskEvent& event, const OrbitPose& pose,

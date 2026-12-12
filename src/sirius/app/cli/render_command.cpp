@@ -655,6 +655,10 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     if (!input) return fail("cannot open sequence " + *sequence_path_);
     const auto sequence = CameraSequence::Read(input);
     if (!sequence) return fail(sequence.error());
+    if (sequence->AnimatesTemperature() && !config.disk_enabled)
+        return fail("diskTemperature requires an enabled disk");
+    if (sequence->AnimatesAtmosphere() && !config.volumetric.enabled)
+        return fail("hOverR, hPower and tauMidplane require --volumetric");
     if (shot_name_) {
         if (frame_range_) return fail("choose either --shot or --frames");
         const auto* shot = sequence->NamedShot(*shot_name_);
@@ -681,7 +685,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     std::shared_ptr<render::OrbitCache> orbit_cache;
     std::uint64_t map_bytes = 0, poses = 0, builds = 0, samples = 0;
     std::uint64_t map_samples = 0;
-    // Scene, dimensions and backend are fixed across this program. Use
+    // Dimensions, disk model and backend are fixed across this program. Use
     // the renderer's eviction order without allocating any ray records.
     using FileIdentity = std::pair<std::string, std::uint64_t>;
     struct Estimate {
@@ -692,7 +696,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     std::vector<std::tuple<int, std::string, std::uint64_t>> map_runs;
     render::OrbitMapSet<std::pair<render::SessionCamera, int>, Estimate> maps(orbit_budget_);
     std::optional<std::string> cache_issue;
-    bool spherical = false;
+    bool spherical = false, thermal = false;
     int shutter_frames = 0, batched_frames = 0;
     std::vector<std::pair<int, int>> pose_runs, spatial_runs;
     const auto append_run = [](auto& runs, int value) {
@@ -721,6 +725,10 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         auto session = MakeSessionConfig(sample(first));
         if (!session) return fail(session.error().Description());
         session->disk_spots = sequence->DiskSpots();
+        thermal = sequence->AnimatesTemperature() && !session->enable_volumetric_disk &&
+                  (session->metric_id == core::MetricId::Kerr ||
+                   session->metric_id == core::MetricId::Schwarzschild);
+        session->cache_disk_events = thermal;
         if (auto issue = render::SessionConfigIssue(*session)) return fail(*issue);
         spherical = render::OrbitCache::Spherical(*session);
         // A plan can price an optional map without allocating it.
@@ -780,7 +788,8 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             if (orbit_budget_) {
                 auto centre = MakeSessionCamera(shot);
                 if (!centre) return fail(centre.error().Description());
-                shutter_reference = render::OrbitCache::ReferenceCamera(*centre, spherical);
+                shutter_reference =
+                    render::OrbitCache::ReferenceCamera(*centre, spherical, thermal);
             }
         }
         for (int i = 0; i < info.shutter.samples; ++i) {
@@ -802,7 +811,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             previous = *camera;
             ++poses;
             // A different spatial pattern invalidates the ray map even at a fixed pose.
-            const auto reference = render::OrbitCache::ReferenceCamera(*camera, spherical);
+            const auto reference = render::OrbitCache::ReferenceCamera(*camera, spherical, thermal);
             if (shutter_reference != reference) shutter_reference.reset();
             if (map_runs_ && poses > before + 1 && maps.CurrentKey().first != reference)
                 single_map = false;
@@ -846,7 +855,8 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     }
     if (map_path_ && builds != 1)
         return fail(
-            "orbit map files require one camera geometry and spatial sample count across all "
+            "orbit map files require one camera geometry and spatial sample count with compatible "
+            "disk transfer across all "
             "selected shutter samples");
 #ifdef SIRIUS_HAS_VULKAN_BACKEND
     if (map_path_ && !load_map_ && gpu_backend_requested_) {
@@ -859,6 +869,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         if (!session) return fail(session.error().Description());
         static_cast<render::SessionCamera&>(*session) = maps.CurrentKey().first;
         session->disk_spots = sequence->DiskSpots();
+        session->cache_disk_events = thermal;
         session->orbit_cache = orbit_cache;
         if (auto issue = orbit_cache->Load(*session, *map_path_, plan_sequence_))
             return fail(*issue);
@@ -926,8 +937,9 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     for (int index = first; index < end; ++index) {
         const auto shot = sample(index);
         if (!globals.json_output) PrintConfig(shot, globals.verbose);
-        const int result = ExecuteSession(shot, globals, gpu_backend_requested_,
-                                          Frame{index, first, end, *sequence, texture, orbit_cache});
+        const int result =
+            ExecuteSession(shot, globals, gpu_backend_requested_,
+                           Frame{index, first, end, *sequence, texture, orbit_cache, thermal});
         if (result != 0) return result;
     }
     return 0;
@@ -944,6 +956,7 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
     session_config.verbose_diagnostics = globals.verbose;
     if (frame) {
         session_config.orbit_cache = frame->orbit_cache;
+        session_config.cache_disk_events = frame->thermal;
         const auto& program = frame->program;
         session_config.disk_spots = program.DiskSpots();
         session_config.observer_time_m = program.ObserverTime(frame->index);
