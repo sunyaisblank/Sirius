@@ -37,6 +37,9 @@ struct RetainedMetricSample {
     Tensor<Twofold, 4, 4> metric;
     Tensor<Twofold, 4, 4> inverse;
     Tensor<Twofold, 4, 4, 4> derivative;
+    // An explicit promise from the metric: g and its inverse are diagonal,
+    // g_tt = -1, and only spatial derivatives of spatial diagonals can vary.
+    bool ultrastatic_diagonal = false;
 };
 
 // Abstract interface for a spacetime metric.

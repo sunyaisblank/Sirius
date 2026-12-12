@@ -614,17 +614,40 @@ static bool FiniteVector(const WideVector& value) {
     return true;
 }
 SIRIUS_RK45_FMA
-static WideVector WideRaiseIndex(const WideVector& value, const Tensor<Twofold, 4, 4>& inverse) {
+static WideVector WideRaiseIndex(const WideVector& value, const Tensor<Twofold, 4, 4>& inverse,
+                                 bool diagonal = false) {
     WideVector result;
+    if (diagonal) {
+        for (int i = 0; i < 4; ++i) result(i) = inverse(i, i) * value(i);
+        return result;
+    }
     for (int i = 0; i < 4; ++i)
         for (int j = 0; j < 4; ++j) result(i) += inverse(i, j) * value(j);
     return result;
 }
 
+#ifdef SIRIUS_PACK_VARIATIONS
+// Each lane follows one coordinate through the tableau in scalar order.
+__attribute__((target("avx2,fma"))) static WideVector PackedIncrement(
+    const WideVector& first, double row_sum, double interval,
+    std::initializer_list<std::pair<double, WideVector>> later) {
+    const auto base = TwofoldLanes::Load(first.values);
+    auto result = base.Scaled(row_sum);
+    for (const auto& [weight, value] : later)
+        result = result + (TwofoldLanes::Load(value.values) - base).Scaled(weight);
+    WideVector increment;
+    increment.values = result.Scaled(interval).Store();
+    return increment;
+}
+#endif
+
 // Preserve the exact constant-field row sums of the defining DP tableau.
 SIRIUS_RK45_FMA
 static WideVector StableIncrement(const WideVector& first, double row_sum, double interval,
                                   std::initializer_list<std::pair<double, WideVector>> later) {
+#ifdef SIRIUS_PACK_VARIATIONS
+    if (detail::CanPackVariations()) return PackedIncrement(first, row_sum, interval, later);
+#endif
     WideVector result = first * row_sum;
     for (const auto& [weight, value] : later) result += (value - first) * weight;
     return result * interval;
@@ -635,11 +658,16 @@ __attribute__((target("avx2,fma"))) static TwofoldLanes DerivativeRow(
     return TwofoldLanes::Load({dg(0, a, b), dg(1, a, b), dg(2, a, b), dg(3, a, b)});
 }
 __attribute__((target("avx2,fma"))) static WideVector PackedMomentumDerivative(
-    const WideVector& tangent, const Tensor<Twofold, 4, 4, 4>& dg) {
+    const WideVector& tangent, const Tensor<Twofold, 4, 4, 4>& dg, bool diagonal) {
     TwofoldLanes sum{};
-    for (int a = 0; a < 4; ++a)
-        for (int b = 0; b < 4; ++b)
-            sum = sum + (tangent(b) * (tangent(a) * DerivativeRow(dg, a, b))).Halved();
+    if (diagonal) {
+        for (int i = 1; i < 4; ++i)
+            sum = sum + (tangent(i) * (tangent(i) * DerivativeRow(dg, i, i))).Halved();
+    } else {
+        for (int a = 0; a < 4; ++a)
+            for (int b = 0; b < 4; ++b)
+                sum = sum + (tangent(b) * (tangent(a) * DerivativeRow(dg, a, b))).Halved();
+    }
     WideVector result;
     result.values = sum.Store();
     return result;
@@ -647,11 +675,18 @@ __attribute__((target("avx2,fma"))) static WideVector PackedMomentumDerivative(
 #endif
 SIRIUS_RK45_FMA
 static WideVector WideMomentumDerivative(const WideVector& tangent,
-                                         const Tensor<Twofold, 4, 4, 4>& dg) {
+                                         const RetainedMetricSample& geometry) {
+    const auto& dg = geometry.derivative;
 #ifdef SIRIUS_PACK_VARIATIONS
-    if (detail::CanPackVariations()) return PackedMomentumDerivative(tangent, dg);
+    if (detail::CanPackVariations())
+        return PackedMomentumDerivative(tangent, dg, geometry.ultrastatic_diagonal);
 #endif
     WideVector result;
+    if (geometry.ultrastatic_diagonal) {
+        for (int mu = 1; mu < 4; ++mu)
+            for (int i = 1; i < 4; ++i) result(mu) += dg(mu, i, i) * tangent(i) * tangent(i) * .5;
+        return result;
+    }
     for (int mu = 0; mu < 4; ++mu)
         for (int a = 0; a < 4; ++a)
             for (int b = 0; b < 4; ++b) result(mu) += dg(mu, a, b) * tangent(a) * tangent(b) * .5;
@@ -662,8 +697,8 @@ static bool EvaluateWideRk45Stage(const Vec4& x, const WideVector& p, IMetric* m
                                   std::uint64_t* evaluations) {
     if (!metric->IsValidEvent(x) || !FiniteVector(p)) return false;
     geometry = RetainedGeometry(*metric, x, evaluations);
-    k_x = WideRaiseIndex(p, geometry.inverse);
-    k_p = WideMomentumDerivative(k_x, geometry.derivative);
+    k_x = WideRaiseIndex(p, geometry.inverse, geometry.ultrastatic_diagonal);
+    k_p = WideMomentumDerivative(k_x, geometry);
     return FiniteVector(k_x) && FiniteVector(k_p);
 }
 
@@ -1449,7 +1484,8 @@ static bool IntegrateStepRk45Candidate(Lightray& ray, IMetric* metric, TrialWork
         geometries[0] = geometries[6];
     const auto& initial_geometry = geometries[0];
     const auto g0 = RoundedMetric(initial_geometry);
-    WideVector p0 = WideRaiseIndex(WideVector(ray.velocity), initial_geometry.metric);
+    WideVector p0 = WideRaiseIndex(WideVector(ray.velocity), initial_geometry.metric,
+                                   initial_geometry.ultrastatic_diagonal);
     WideVector k0 = ray.velocity;
     constexpr double kMaximumRelativeNullResidual = 1e-6;
     if (RelativeNullResidual(k0.Rounded(), g0) > kMaximumRelativeNullResidual) {
@@ -1460,7 +1496,7 @@ static bool IntegrateStepRk45Candidate(Lightray& ray, IMetric* metric, TrialWork
     if (coupled) ++coupled->central_stages;
 
     // Stage 1.
-    WideVector k1_x = k0, k1_p = WideMomentumDerivative(k0, initial_geometry.derivative);
+    WideVector k1_x = k0, k1_p = WideMomentumDerivative(k0, initial_geometry);
 
     // Stages 2-6.
     WideVector k2_x, k2_p, k3_x, k3_p, k4_x, k4_p, k5_x, k5_p, k6_x, k6_p;

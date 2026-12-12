@@ -404,6 +404,15 @@ its products reuse the other operand. Each spatial triangle keeps its
 own multiplication order to preserve the low limbs. The outgoing chart
 reflects the retained limbs by sign changes.
 
+The CPU Ellis evaluator computes the spatial conformal factor and its
+gradient once per retained event. It lifts the public binary64 coefficients
+into both metric tensors and the derivative tensor and explicitly declares
+the ultrastatic diagonal structure. Only this declaration permits the
+central Hamiltonian stages to use four diagonal index products and the
+three spatial diagonal contributions to the momentum derivative. Both
+contractions preserve the dense order of the surviving terms. The full
+tensors remain available for projection, event and variation calculations.
+
 The CPU reference uses twofold working Hamiltonian arithmetic. A leading
 product in the guarded normal range proves both leading limbs finite and
 nonzero. Its residual comes from an explicit fused multiply-add. Extreme
@@ -414,8 +423,10 @@ remains disabled. On processors with AVX2 and FMA, four lanes compute
 independent connection components, momentum derivatives and Jacobian
 coefficients. The Jacobian and the derivative of the null projection act
 on the four film and pupil variations in parallel. During Dormand-Prince
-stage assembly, each lane instead holds one coordinate of a single
-variation. Both layouts keep the scalar summation order and both limbs.
+stage assembly, each lane instead holds one coordinate of the central
+ray or a single variation. The central increments subtract the first
+stage before weighting each later stage, preserving constant-field row
+sums. Both layouts keep the scalar summation order and both limbs.
 Stage scaling preserves the scalar sign of zero tails for factors of
 one and minus one and canonicalizes zero tails for doubling and halving.
 The Hessian coefficients are halved before contraction, the connection

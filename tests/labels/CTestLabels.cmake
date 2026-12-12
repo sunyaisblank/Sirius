@@ -390,6 +390,7 @@ set_tests_properties(
     CpuTraceBoundary.OneSheetEllisNamesTheRegularThroatBoundary
     CpuTraceBoundary.TwoSheetEllisCrossesThroatAndReachesInversionMatchedInfinity
     CpuTraceBoundary.EllisReferenceRetainsExactRadialLengthAndIndependentRefinement
+    CpuTraceBoundary.EllisDiagonalAndDenseContractionsAgreeNearCriticalImpact
     CpuTraceBoundary.NonradialEllisFiniteEventsMatchIndependentQuadrature
     CpuTraceBoundary.KottlerReferenceRetainsExactDeSitterAndRadialIdentities
     CpuTraceBoundary.NonradialKottlerFiniteEventsMatchIndependentQuadrature
@@ -789,6 +790,7 @@ set_tests_properties(
 set_tests_properties(
     MorrisThorneCartesianTests.ChartAgreementWithSphericalFamily
     MorrisThorneCartesianTests.DerivativesMatchFiniteDifferencesOfMetric
+    MorrisThorneCartesianTests.RetainedDiagonalMatchesEveryPublicComponentOnBothSheets
     MorrisThorneCartesianTests.AnalyticInverseIsExact
     MorrisThorneCartesianTests.CurvatureAndRadialNullEnergyConditionMatchExactEllis
     MorrisThorneCartesianTests.ThroatIsARegularTopologyBoundaryNotACaptureSurface

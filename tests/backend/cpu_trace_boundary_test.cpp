@@ -853,6 +853,53 @@ TEST(CpuTraceBoundary, EllisReferenceRetainsExactRadialLengthAndIndependentRefin
     EXPECT_THROW(reference::Orbit(8, 12, 1, false, 8192), std::invalid_argument);
 }
 
+TEST(CpuTraceBoundary, EllisDiagonalAndDenseContractionsAgreeNearCriticalImpact) {
+    using namespace sirius::core;
+    struct DenseEllis final : MorrisThorneCartesian {
+        using MorrisThorneCartesian::MorrisThorneCartesian;
+        bool EvaluateRetained(const Vec4&, RetainedMetricSample&) const override { return false; }
+    };
+    const auto params = MorrisThorneParams::Ellis(6);
+    MorrisThorneCartesian sparse(params);
+    DenseEllis dense(params);
+    TracerConfig config;
+    config.escape_radius = 1200;
+    config.enable_disk = false;
+    config.max_steps = 20000;
+    config.integrator.initial_step = .6f;
+    config.integrator.min_step = .00006f;
+    config.integrator.max_step = 12;
+    config.integrator.abs_tolerance = config.integrator.rel_tolerance = 1e-11f;
+    for (auto topology : {WormholeTopology::OneSheetCapture, WormholeTopology::TwoSheet}) {
+        config.wormhole_topology = topology;
+        for (double impact : {0., -.9999, 1.0001, -2.2}) {
+            CameraRay ray;
+            ray.origin(1) = 30;
+            ray.origin(2) = .93;
+            ray.origin(3) = -.78;
+            const double d = impact / 5.05;
+            ray.direction(1) = -std::sqrt(1 - d * d);
+            ray.direction(2) = .6 * d;
+            ray.direction(3) = .8 * d;
+            const auto expected = GeodesicTracer(&dense, config).Trace(ray);
+            const auto actual = GeodesicTracer(&sparse, config).Trace(ray);
+            ASSERT_FALSE(expected.numerical_failure || actual.numerical_failure);
+            ASSERT_TRUE(expected.final_tangent && actual.final_tangent);
+            EXPECT_EQ(actual.outcome, expected.outcome);
+            EXPECT_EQ(actual.asymptotic_sheet, expected.asymptotic_sheet);
+            EXPECT_EQ(actual.steps_taken, expected.steps_taken);
+            EXPECT_EQ(actual.affine_length, expected.affine_length);
+            for (int i = 0; i < 4; ++i) {
+                EXPECT_EQ(actual.final_position(i), expected.final_position(i));
+                EXPECT_EQ((*actual.final_tangent)(i), (*expected.final_tangent)(i));
+                if (expected.outcome == TraceResult::Outcome::Escaped) {
+                    EXPECT_EQ(actual.final_direction(i), expected.final_direction(i));
+                }
+            }
+        }
+    }
+}
+
 TEST(CpuTraceBoundary, NonradialEllisFiniteEventsMatchIndependentQuadrature) {
     namespace reference = sirius::test::ellis_reference;
     using sirius::core::WormholeTopology;

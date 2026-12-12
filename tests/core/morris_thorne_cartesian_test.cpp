@@ -185,6 +185,42 @@ TEST(MorrisThorneCartesianTests, DerivativesMatchFiniteDifferencesOfMetric) {
 // The closed-form diagonal inverse satisfies g^mu_alpha g_alpha_nu = delta^mu_nu
 // to near machine precision, so the bar below is rounding.
 // -----------------------------------------------------------------------------
+TEST(MorrisThorneCartesianTests, RetainedDiagonalMatchesEveryPublicComponentOnBothSheets) {
+    RetainedMetricSample sample;
+    sample.metric(0, 1) = 8;
+    sample.inverse(2, 1) = 9;
+    sample.derivative(0, 1, 1) = 10;
+    for (const auto& params : SampleShapes()) {
+        MorrisThorneCartesian metric(params);
+        for (double radius : {.00125, .25, .5, 1., 200.}) {
+            for (const auto& n : SampleDirections()) {
+                const auto x = CartPos(radius * params.b0, n);
+                Metric4d g, inverse;
+                Tensor<Dual<double>, 4, 4, 4> dg;
+                metric.Evaluate(x, g, dg);
+                ASSERT_TRUE(metric.InverseMetric(x, inverse));
+                ASSERT_TRUE(metric.EvaluateRetained(x, sample));
+                ASSERT_TRUE(sample.ultrastatic_diagonal);
+                for (int i = 0; i < 4; ++i) {
+                    for (int j = 0; j < 4; ++j) {
+                        EXPECT_EQ(sample.metric(i, j).hi, g(i, j).real);
+                        EXPECT_EQ(sample.inverse(i, j).hi, inverse(i, j).real);
+                        EXPECT_EQ(sample.metric(i, j).lo, 0);
+                        EXPECT_EQ(sample.inverse(i, j).lo, 0);
+                        for (int k = 0; k < 4; ++k) {
+                            EXPECT_EQ(sample.derivative(k, i, j).hi, dg(k, i, j).real);
+                            EXPECT_EQ(sample.derivative(k, i, j).lo, 0);
+                        }
+                    }
+                }
+            }
+        }
+        sample.metric(0, 1) = 8;
+        EXPECT_FALSE(metric.EvaluateRetained(Vec4{}, sample));
+        EXPECT_EQ(sample.metric(0, 1).hi, 8);
+    }
+}
+
 TEST(MorrisThorneCartesianTests, AnalyticInverseIsExact) {
     for (const auto& params : SampleShapes()) {
         MorrisThorneCartesian cart(params);

@@ -13,6 +13,7 @@
 #include "sirius/core/metrics/registry.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <functional>
 #include <limits>
@@ -378,6 +379,7 @@ class MorrisThorneCartesian : public IMetric {
 
     bool IsValidEvent(const Tensor<double, 4>& pos) const override;
     bool InverseMetric(const Tensor<double, 4>& pos, Metric4d& g_inv) const override;
+    bool EvaluateRetained(const Vec4& position, RetainedMetricSample& sample) const override;
     std::optional<double> IsotropicEllisThroatRadius() const override {
         return IsotropicThroatRadius();
     }
@@ -386,6 +388,12 @@ class MorrisThorneCartesian : public IMetric {
     const MorrisThorneFamily& SphericalFamily() const { return family_; }
 
   private:
+    struct SpatialFactor {
+        double value;
+        std::array<double, 3> gradient;
+    };
+    SpatialFactor ConformalFactor(const Vec4& position) const;
+
     // The renderer represents the asymptotically normalised zero-tidal Ellis
     // member, not the wider spherical comparison family.  Keeping a separate
     // configuration surface prevents the spherical family's coordinate-time
@@ -420,29 +428,50 @@ inline void MorrisThorneCartesian::Evaluate(const Tensor<double, 4>& pos, Metric
         return;
     }
 
+    const auto factor = ConformalFactor(pos);
+    g.Zero();
+    dg.Zero();
+    g(0, 0) = Dual<double>(-1.0);
+    for (int i = 1; i < 4; ++i) {
+        g(i, i) = factor.value;
+        for (int k = 1; k < 4; ++k) dg(k, i, i) = factor.gradient[k - 1];
+    }
+}
+
+inline MorrisThorneCartesian::SpatialFactor MorrisThorneCartesian::ConformalFactor(
+    const Vec4& pos) const {
     const double x = pos(1), y = pos(2), z = pos(3);
     const double rho2 = x * x + y * y + z * z;
     const double rho = std::sqrt(rho2);
     const double b0 = family_.GetParams().b0;
     const double q = (b0 * b0) / (4.0 * rho2);
     const double conformal_base = 1.0 + q;
-    const double conformal = conformal_base * conformal_base;
-    g.Zero();
-    g(0, 0) = Dual<double>(-1.0);
-    for (int i = 0; i < 3; ++i) {
-        g(i + 1, i + 1) = Dual<double>(conformal);
-    }
+    // dC/drho = -4 q (1+q)/rho for C=(1+q)^2.
+    const double radial = -4.0 * q * conformal_base / rho;
+    return {conformal_base * conformal_base,
+            {radial * x / rho, radial * y / rho, radial * z / rho}};
+}
 
-    dg.Zero();
-    // dC/drho = -4 q (1+q)/rho for C=(1+q)^2 and
-    // d_k C = (dC/drho) x_k/rho.
-    const double d_conformal_drho = -4.0 * q * conformal_base / rho;
-    const double coordinates[3] = {x, y, z};
-    for (int k = 0; k < 3; ++k) {
-        for (int i = 0; i < 3; ++i) {
-            dg(k + 1, i + 1, i + 1) = Dual<double>(d_conformal_drho * coordinates[k] / rho);
-        }
+inline bool MorrisThorneCartesian::EvaluateRetained(const Vec4& pos,
+                                                    RetainedMetricSample& sample) const {
+    if (!IsValidEvent(pos)) return false;
+    const auto factor = ConformalFactor(pos);
+    if (!std::isfinite(factor.value)) return false;
+    for (double derivative : factor.gradient)
+        if (!std::isfinite(derivative)) return false;
+
+    // Lift the same binary64 coefficients as Evaluate and InverseMetric.
+    // No second evaluation or intermediate dual tensors are needed.
+    sample = {};
+    sample.ultrastatic_diagonal = true;
+    sample.metric(0, 0) = sample.inverse(0, 0) = -1;
+    const double inverse = 1.0 / factor.value;
+    for (int i = 1; i < 4; ++i) {
+        sample.metric(i, i) = factor.value;
+        sample.inverse(i, i) = inverse;
+        for (int k = 1; k < 4; ++k) sample.derivative(k, i, i) = factor.gradient[k - 1];
     }
+    return true;
 }
 
 inline bool MorrisThorneCartesian::InverseMetric(const Tensor<double, 4>& pos,
