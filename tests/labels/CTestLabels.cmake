@@ -1616,6 +1616,7 @@ set_tests_properties(
     PixelSampling.NonPositiveInputFailsClosed
     PixelSampling.NonSquareCountsCoverBothAxesWithoutRemainderBias
     PixelSampling.PatternIsDeterministic
+    PixelSampling.UnalignedSkyTexelsMatchScalarDivisionForEveryByteAndChannel
     ProgressTrackerTest.QuietWorkerWaveUpdatesEtaAndRestartClearsItsHistory
     ProgressTrackerTest.WorkerCompletionBurstRetainsItsTracingTime
     RenderCommandParse.BackendVulkanDeclinesMetricOffTheRenderPath

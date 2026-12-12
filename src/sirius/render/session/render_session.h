@@ -553,9 +553,8 @@ class RenderSession {
     };
     std::optional<PixelResult> ShadeSpot(const OrbitCache::DiskEvent& event, const OrbitPose& pose,
                                          SpotColour* previous = nullptr) const;
-    std::optional<PixelResult> ResolveOrbitSample(const OrbitCache::Sample& sample,
-                                                  const OrbitPose& pose,
-                                                  SpotColour* previous = nullptr) const;
+    [[nodiscard]] bool ResolveOrbitSample(const OrbitCache::Sample& sample, const OrbitPose& pose,
+                                          PixelResult& pixel, SpotColour* previous = nullptr) const;
     PixelBlock pixel_block_;
 
     // Starfield background texture (equirectangular RGBA).

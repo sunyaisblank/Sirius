@@ -9,6 +9,7 @@
 #include "sirius/render/session/kerr_point_detector.h"
 #include "sirius/render/session/point_source_detector.h"
 #include "sirius/render/session/render_session.h"
+#include "sirius/render/session/sky_texel.h"
 
 #include <algorithm>
 #include <array>
@@ -177,10 +178,18 @@ bool RenderSession::StoreOrbitSky(OrbitCache::Sample& sample, const TraceResult&
     return true;
 }
 
-std::optional<RenderSession::PixelResult> RenderSession::ResolveOrbitSample(
-    const OrbitCache::Sample& sample, const OrbitPose& pose, SpotColour* previous) const {
-    if (sample.scale == OrbitCache::Sample::kDisk) return ShadeSpot(sample.disk, pose, previous);
-    if (sample.scale == 0) return PixelResult{sample.rgb[0], sample.rgb[1], sample.rgb[2]};
+bool RenderSession::ResolveOrbitSample(const OrbitCache::Sample& sample, const OrbitPose& pose,
+                                       PixelResult& pixel, SpotColour* previous) const {
+    if (sample.scale == OrbitCache::Sample::kDisk) {
+        const auto spot = ShadeSpot(sample.disk, pose, previous);
+        if (!spot) return false;
+        pixel = *spot;
+        return true;
+    }
+    if (sample.scale == 0) {
+        pixel = {sample.rgb[0], sample.rgb[1], sample.rgb[2]};
+        return true;
+    }
     std::optional<Vec4> direction;
     if (orbit_key_->metric == core::MetricId::MorrisThorne) {
         const auto v = core::relativity::SphericalSkyFrame::RotateVector(
@@ -195,13 +204,12 @@ std::optional<RenderSession::PixelResult> RenderSession::ResolveOrbitSample(
         const core::relativity::AxialSkyFrame frame{sample.sky.shear, sample.scale};
         direction = frame.Rotate(sample.sky.direction, pose.cosine, pose.sine);
     }
-    if (!direction) return std::nullopt;
-    PixelResult pixel;
+    if (!direction) return false;
     const bool opposite = orbit_key_->metric == core::MetricId::MorrisThorne &&
                           sample.scale == OrbitCache::Sample::kOppositeSheet;
     const auto& sky = opposite ? pose.opposite_sky : pose.sky;
     SampleStarfield(sky, *direction, pixel.r, pixel.g, pixel.b);
-    return pixel;
+    return true;
 }
 
 RenderSession::PixelResult RenderSession::ShadeEscaped(const TraceResult& result) const {
@@ -701,10 +709,8 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                                 if (slot) {
                                     if (!StoreOrbitSky(*slot, trace_result))
                                         return fail_sample("invalid orbit sky frame");
-                                    const auto value =
-                                        ResolveOrbitSample(*slot, orbit_poses_.front());
-                                    if (!value) return fail_sample("invalid orbit sky projection");
-                                    esc = *value;
+                                    if (!ResolveOrbitSample(*slot, orbit_poses_.front(), esc))
+                                        return fail_sample("invalid orbit sky projection");
                                 } else {
                                     esc = ShadeEscaped(trace_result);
                                 }
@@ -813,14 +819,14 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
                             if (IsStopping())
                                 return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
                                                   "render cancelled");
-                            const auto value = ResolveOrbitSample(orbit_->samples_[slot + j], pose,
-                                                                  &colours[j % colours.size()]);
-                            if (!value)
+                            PixelResult value;
+                            if (!ResolveOrbitSample(orbit_->samples_[slot + j], pose, value,
+                                                    &colours[j % colours.size()]))
                                 return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
                                                   "invalid cached radiance");
-                            sum.r += value->r;
-                            sum.g += value->g;
-                            sum.b += value->b;
+                            sum.r += value.r;
+                            sum.g += value.g;
+                            sum.b += value.b;
                         }
                         if (!std::isfinite(sum.r) || !std::isfinite(sum.g) || !std::isfinite(sum.b))
                             return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
@@ -933,42 +939,35 @@ void RenderSession::SampleStarfield(const core::SkyOrientation& sky, const Vec4&
     double px = u * (starfield_->width_ - 1);
     double py = v * (starfield_->height_ - 1);
 
-    int x0 = static_cast<int>(std::floor(px));
-    int y0 = static_cast<int>(std::floor(py));
+    // Both coordinates are nonnegative, so truncation is floor.
+    int x0 = static_cast<int>(px);
+    int y0 = static_cast<int>(py);
     int x1 = std::min(x0 + 1, starfield_->width_ - 1);
     int y1 = std::min(y0 + 1, starfield_->height_ - 1);
 
     double fx = px - x0;
     double fy = py - y0;
 
-    // Preserve the original float division rounding for every byte.
-    static constexpr auto normalized = [] {
-        std::array<float, 256> table{};
-        for (std::size_t i = 0; i < table.size(); ++i) table[i] = static_cast<float>(i) / 255.0f;
-        return table;
-    }();
-    auto sample = [this](int x, int y) -> std::array<float, 3> {
-        int idx = (y * starfield_->width_ + x) * 4;  // 4 bytes per pixel (RGBA).
-        return {normalized[starfield_->pixels_[idx]], normalized[starfield_->pixels_[idx + 1]],
-                normalized[starfield_->pixels_[idx + 2]]};
+    // Filter RGBA together so a packed load and arithmetic can cover
+    // all colour channels. Alpha is discarded after interpolation.
+    const auto* pixels = starfield_->pixels_.get();
+    const auto fetch = [&](int x, int y) {
+        const auto* texel = pixels + (static_cast<std::size_t>(y) * starfield_->width_ + x) * 4;
+        return detail::DecodeSkyTexel(std::span<const unsigned char, 4>(texel, 4));
     };
-
-    auto c00 = sample(x0, y0);
-    auto c10 = sample(x1, y0);
-    auto c01 = sample(x0, y1);
-    auto c11 = sample(x1, y1);
-
+    const auto c00 = fetch(x0, y0), c10 = fetch(x1, y0);
+    const auto c01 = fetch(x0, y1), c11 = fetch(x1, y1);
     float w00 = static_cast<float>((1.0 - fx) * (1.0 - fy));
     float w10 = static_cast<float>(fx * (1.0 - fy));
     float w01 = static_cast<float>((1.0 - fx) * fy);
     float w11 = static_cast<float>(fx * fy);
 
-    r = c00[0] * w00 + c10[0] * w10 + c01[0] * w01 + c11[0] * w11;
-    g = c00[1] * w00 + c10[1] * w10 + c01[1] * w01 + c11[1] * w11;
-    b = c00[2] * w00 + c10[2] * w10 + c01[2] * w01 + c11[2] * w11;
-    r *= gain;
-    g *= gain;
-    b *= gain;
+    std::array<float, 4> rgba;
+    for (int i = 0; i < 4; ++i)
+        rgba[i] = (c00[i] * w00 + c10[i] * w10 + c01[i] * w01 + c11[i] * w11) * gain;
+    r = rgba[0];
+    g = rgba[1];
+    b = rgba[2];
 }
 
 // =============================================================================
