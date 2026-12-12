@@ -144,6 +144,12 @@ struct SessionConfig : SessionCamera {
         double fps;
         double shutter_angle = 0;
         std::vector<SessionCamera> camera_samples{};
+        struct Shot {
+            std::string name;
+            int first;
+            int frames;
+        };
+        std::optional<Shot> shot{};
     };
     std::optional<FrameTiming> frame_timing;
 

@@ -15,28 +15,48 @@ class CameraSequence {
     static std::expected<CameraSequence, std::string> Read(std::istream& input);
     int Frames() const { return frames_; }
     double Fps() const { return fps_; }
-    int ShutterSamples() const { return samples_; }
-    double ShutterAngle() const { return angle_; }
-    double SampleTime(int frame, int sample) const;
+    struct Shutter {
+        int samples = 1;
+        double angle = 0;
+        double Offset(int sample) const;
+    };
+    struct ShotInfo {
+        std::string name;
+        int first = 0;
+        int frames = 0;
+        Shutter shutter;
+    };
+    const ShotInfo* NamedShot(const std::string& name) const;
+    const ShotInfo& ShotAt(int frame) const;
     SiriusConfig Sample(const SiriusConfig& base, double frame) const;
+    SiriusConfig SampleShutter(const SiriusConfig& base, int frame, int sample) const;
 
   private:
-    enum class Curve { Linear, Smooth, Hold };
+    CameraSequence() = default;
+    enum class Curve { Linear, Smooth, Hold, Bezier };
     struct Key {
         int frame;
         double value;
-        Curve outgoing;
+        Curve outgoing = Curve::Linear;
+        double control1 = 0;
+        double control2 = 0;
     };
     struct Track {
         void (*apply)(SiriusConfig&, double);
         std::vector<Key> keys;
         double Evaluate(double frame) const;
     };
-    std::vector<Track> tracks_;
+    struct Shot {
+        ShotInfo info;
+        std::string lens;
+        std::vector<Track> tracks;
+        SiriusConfig Evaluate(const SiriusConfig& base, double local_frame) const;
+    };
+    static std::vector<Track> ParseTracks(const nlohmann::json& tracks, int frames);
+    const Shot& FindShot(double frame) const;
+    std::vector<Shot> shots_;
     int frames_ = 0;
     double fps_ = 0;
-    int samples_ = 1;
-    double angle_ = 0;
 };
 
 }  // namespace sirius::app

@@ -247,6 +247,12 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
         return "sequence timing requires a nonnegative frame and finite positive fps";
     if (config.frame_timing) {
         const auto& timing = *config.frame_timing;
+        if (timing.shot) {
+            const auto& shot = *timing.shot;
+            if (shot.name.empty() || shot.first < 0 || timing.index < shot.first ||
+                timing.index - shot.first >= shot.frames)
+                return "sequence frame must belong to its named shot";
+        }
         const auto count = timing.camera_samples.size();
         if (count == 0) {
             if (timing.shutter_angle != 0) return "shutter angle requires camera samples";

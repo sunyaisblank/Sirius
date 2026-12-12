@@ -150,6 +150,10 @@ set_tests_properties(
     CameraSequence.IndependentAbsoluteTracksKeepEndpointsAndCutExactly
     CameraSequence.IndependentVelocityTracksCanInvalidateIntermediateFrame
     CameraSequence.ShutterMidpointsUseFractionalAbsoluteTime
+    CameraSequence.CutsKeepLocalTracksOpticsAndShuttersIndependent
+    CameraSequence.LateShutterSamplesExactlyReproduceStandaloneShot
+    CameraSequence.RejectsAmbiguousOrInvalidShotLists
+    CameraSequence.BezierControlsUsePhysicalValuesAtFractionalTime
     CameraSequence.RejectsAmbiguousOrUnrepresentedPrograms
     PROPERTIES LABELS "Mandatory;Correctness"
 )
@@ -1594,6 +1598,7 @@ set_tests_properties(
     RenderCommandParse.CliCpuOverridesLowerLayerVulkanBackend
     RenderCommandParse.ExplicitGpuRequestRunsVulkanWhenDevicePresent
     RenderCommandParse.ReusedCommandDoesNotRetainAnEarlierGpuRequest
+    RenderCommandParse.SequenceNamedShotMatchesCrossCutRangeWithoutBleed
     RenderCommandParse.SequencePreflightsAndReproducesAbsoluteStillFrames
     RenderEvidence.DeviceIdentityEscapesJsonWithoutChangingItsValue
     RenderEvidence.RetainedWireRecordsFeedAttestationControls

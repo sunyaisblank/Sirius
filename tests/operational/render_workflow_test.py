@@ -9,12 +9,14 @@ import json
 import os
 from pathlib import Path
 import signal
+import struct
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
 import zipfile
+import zlib
 from unittest.mock import patch
 
 
@@ -48,6 +50,45 @@ class RenderWorkflowTest(unittest.TestCase):
         self.addCleanup(self.stack.close)
         self.stack.enter_context(contextlib.redirect_stdout(self.output))
         self.stack.enter_context(contextlib.redirect_stderr(self.output))
+
+    def test_animation_preserves_compressed_frames_and_fractional_timing(self):
+        def chunk(tag, payload):
+            return (struct.pack(">I", len(payload)) + tag + payload +
+                    struct.pack(">I", zlib.crc32(tag + payload)))
+
+        def png(width, value):
+            header = struct.pack(">II5B", width, 1, 8, 6, 0, 0, 0)
+            pixels = zlib.compress(bytes([0] + [value, 0, 0, 255] * width))
+            return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) +
+                    chunk(b"IDAT", pixels) + chunk(b"IEND", b"")), pixels
+
+        first = self.root / "frame-00000012.png"
+        last = self.root / "frame-00000013.png"
+        output = self.root / "result.apng"
+        command = [sys.executable, str(ROOT / "scripts/assemble-sequence.py"),
+                   str(self.root / "frame-{frame}.png"), "--frames", "12", "14",
+                   "--fps", "24000/1001", "-o", str(output)]
+        image, red = png(1, 255)
+        first.write_bytes(image)
+        other, black = png(1, 0)
+        for damaged in (None, other[:-2], png(2, 0)[0], other.replace(black, red)):
+            if damaged is not None:
+                last.write_bytes(damaged)
+            self.assertNotEqual(RUN(command, capture_output=True).returncode, 0)
+            self.assertFalse(output.exists())
+            self.assertFalse(list(self.root.glob(".sirius-*")))
+        last.write_bytes(other)
+        RUN(command, capture_output=True, check=True)
+        data = output.read_bytes()
+        self.assertIn(chunk(b"acTL", struct.pack(">II", 2, 0)), data)
+        for n in range(2):
+            control = struct.pack(">IIIIIHHBB", n, 1, 1, 0, 0, 1001, 24000, 0, 0)
+            self.assertIn(chunk(b"fcTL", control), data)
+        self.assertIn(chunk(b"IDAT", red), data)
+        self.assertIn(chunk(b"fdAT", struct.pack(">I", 2) + black), data)
+        self.assertTrue(data.endswith(chunk(b"IEND", b"")))
+        self.assertNotEqual(RUN(command, capture_output=True).returncode, 0)
+        self.assertEqual(output.read_bytes(), data)
 
     def run_fake(self, body):
         fake = self.root / "fake renderer.py"

@@ -101,6 +101,11 @@ std::string SequenceFrameJson(const SessionConfig& config) {
         {"display_exposure", config.exposure},
         {"scene", nlohmann::json::parse(SessionSceneEvidenceJson(config, count))}};
     const auto& timing = *config.frame_timing;
+    if (timing.shot) {
+        const auto& shot = *timing.shot;
+        frame["shot"] = {{"name", shot.name}, {"first", shot.first}, {"frames", shot.frames},
+                         {"frame", timing.index - shot.first}};
+    }
     if (!timing.camera_samples.empty()) {
         auto& shutter = frame["shutter"];
         shutter = {{"angle", timing.shutter_angle},

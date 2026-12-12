@@ -1,0 +1,44 @@
+{
+  "fps": 24,
+  "shutter": {"angle": 180, "samples": 4},
+  "shots": [
+    {
+      "name": "approach",
+      "frames": 36,
+      "lensModel": "Pinhole",
+      "tracks": {
+        "azimuth": [[0, -17, ["bezier", -17, -6]], [35, 0]],
+        "inclination": [[0, 72], [35, 82]],
+        "distance": [[0, 42, "smooth"], [35, 30]],
+        "fov": [[0, 68, "smooth"], [35, 48]]
+      }
+    },
+    {
+      "name": "close",
+      "frames": 24,
+      "lensModel": "ThinLens",
+      "shutter": {"angle": 90, "samples": 3},
+      "tracks": {
+        "azimuth": [[0, 5], [23, 11]],
+        "inclination": [[0, 88]],
+        "distance": [[0, 24]],
+        "fov": [[0, 29]],
+        "focusDistance": [[0, 18, ["bezier", 18, 31]], [23, 32]],
+        "aperture": [[0, 2.8]],
+        "cameraBetaRight": [[0, 0.04], [23, 0.02]]
+      }
+    },
+    {
+      "name": "reveal",
+      "frames": 36,
+      "lensModel": "Pinhole",
+      "shutter": null,
+      "tracks": {
+        "azimuth": [[0, 14], [35, 18]],
+        "inclination": [[0, 80, "smooth"], [35, 68]],
+        "distance": [[0, 30, "smooth"], [35, 48]],
+        "fov": [[0, 55, "smooth"], [35, 78]]
+      }
+    }
+  ]
+}

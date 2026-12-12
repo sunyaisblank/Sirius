@@ -10,6 +10,7 @@
 
 #ifdef SIRIUS_HAS_VULKAN_BACKEND
 #include "sirius/backend/device.h"
+#include "sirius/render/vulkan_renderer.h"
 #endif
 
 #include <nlohmann/json.hpp>
@@ -63,14 +64,6 @@ float ParseFloat(const std::string& text) {
     return static_cast<float>(value);
 }
 
-void ApplyCompatibleLensDefaults(ObserverConfig& observer) {
-    const auto lens = core::ParseLensType(observer.lens_model);
-    if (!lens.has_value() || *lens == core::LensType::ThinLens) return;
-    observer.focal_length = core::kDefaultCameraFocalLength;
-    observer.aperture = core::kDefaultCameraAperture;
-    observer.focus_distance = core::kDefaultCameraFocusDistance;
-}
-
 }  // namespace
 
 std::string RenderCommand::Usage() const {
@@ -79,7 +72,8 @@ std::string RenderCommand::Usage() const {
 Render a black hole visualization using geodesic ray tracing.
 
 Sequence Options:
-  --sequence <file>         Camera tracks in JSON. Use {frame} in the output filename.
+  --sequence <file>         Camera tracks or shots in JSON. Use {frame} in the output filename.
+  --shot <name>             Render one named shot using global frame numbers
   --frames <first> <end>    Zero-based range with exclusive end (default: whole sequence)
   --azimuth <deg>           Observer azimuth (-360 to 360)
 
@@ -183,6 +177,7 @@ int RenderCommand::Execute(const std::vector<std::string>& args, const GlobalOpt
     // belongs to this invocation and must never leak from an earlier --gpu run.
     sequence_path_.reset();
     frame_range_.reset();
+    shot_name_.reset();
     gpu_backend_requested_ = IsGpuBackendName(config.backend.preferred);
     if (auto parsed = ParseArgs(args, config); !parsed)
         return cli::CommandFailure(globals.json_output, "arguments", parsed.error());
@@ -221,9 +216,10 @@ int RenderCommand::Execute(const std::vector<std::string>& args, const GlobalOpt
     }
 
     if (sequence_path_) return ExecuteSequence(config, globals);
-    if (frame_range_ || config.render.output_path.find("{frame}") != std::string::npos)
+    if (frame_range_ || shot_name_ ||
+        config.render.output_path.find("{frame}") != std::string::npos)
         return cli::CommandFailure(globals.json_output, "arguments",
-                                   "--frames and {frame} require --sequence");
+                                   "--shot, --frames and {frame} require --sequence");
 
     auto errors = ConfigLoader::Validate(config);
     if (!errors.empty()) return cli::CommandFailure(globals.json_output, "configuration", errors);
@@ -248,6 +244,9 @@ std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std:
             } else if (arg == "--sequence" && i + 1 < args.size()) {
                 if (sequence_path_) return std::unexpected("duplicate --sequence");
                 sequence_path_ = args[++i];
+            } else if (arg == "--shot" && i + 1 < args.size()) {
+                if (shot_name_) return std::unexpected("duplicate --shot");
+                shot_name_ = args[++i];
             } else if (arg == "--frames" && i + 2 < args.size()) {
                 if (frame_range_) return std::unexpected("duplicate --frames");
                 const int first = ParseInteger(args[++i]);
@@ -573,6 +572,12 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     if (!input) return fail("cannot open sequence " + *sequence_path_);
     const auto sequence = CameraSequence::Read(input);
     if (!sequence) return fail(sequence.error());
+    if (shot_name_) {
+        if (frame_range_) return fail("choose either --shot or --frames");
+        const auto* shot = sequence->NamedShot(*shot_name_);
+        if (!shot) return fail("unknown shot " + *shot_name_);
+        frame_range_ = std::pair{shot->first, shot->first + shot->frames};
+    }
     const auto [first, end] = frame_range_.value_or(std::pair{0, sequence->Frames()});
     if (first < 0 || first >= end || end > sequence->Frames())
         return fail("expected 0 <= first < end <= frames");
@@ -596,9 +601,22 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         const auto shot = sample(index);
         const auto errors = ConfigLoader::Validate(shot);
         if (!errors.empty()) return fail("frame " + std::to_string(index) + ": " + errors.front());
-        if (sequence->ShutterSamples() > 1) {
-            for (int i = 0; i < sequence->ShutterSamples(); ++i) {
-                const auto pose = sequence->Sample(shot, sequence->SampleTime(index, i));
+        const auto& info = sequence->ShotAt(index);
+#ifdef SIRIUS_HAS_VULKAN_BACKEND
+        // Lens capability can change at a cut. Check each selected shot before writing any frame.
+        if (gpu_backend_requested_ && (index == first || index == info.first)) {
+            const auto session = MakeSessionConfig(shot);
+            if (!session) return fail(session.error().Description());
+            if (auto compatible = render::ValidateVulkanRenderConfig(*session); !compatible)
+                return fail("frame " + std::to_string(index) + ": " +
+                            compatible.error().Description());
+        }
+#endif
+        if (info.shutter.samples > 1) {
+            if (shot.color_mode != "TrueColor")
+                return fail("camera shutter requires TrueColor radiance");
+            for (int i = 0; i < info.shutter.samples; ++i) {
+                const auto pose = sequence->SampleShutter(shot, index, i);
                 const auto issues = ConfigLoader::Validate(pose);
                 if (!issues.empty())
                     return fail("frame " + std::to_string(index) + " shutter sample " +
@@ -637,10 +655,12 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
         auto& timing = session_config.frame_timing.emplace();
         timing.index = frame->index;
         timing.fps = program.Fps();
-        timing.shutter_angle = program.ShutterAngle();
-        if (program.ShutterSamples() > 1) {
-            for (int i = 0; i < program.ShutterSamples(); ++i) {
-                const auto pose = program.Sample(config, program.SampleTime(frame->index, i));
+        const auto& info = program.ShotAt(frame->index);
+        if (!info.name.empty()) timing.shot = {info.name, info.first, info.frames};
+        timing.shutter_angle = info.shutter.angle;
+        if (info.shutter.samples > 1) {
+            for (int i = 0; i < info.shutter.samples; ++i) {
+                const auto pose = program.SampleShutter(config, frame->index, i);
                 auto camera = MakeSessionCamera(pose);
                 if (!camera)
                     return cli::CommandFailure(globals.json_output, "session_configuration",
@@ -695,13 +715,21 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
             return 0;
         nlohmann::json j;
         if (frame) {
-            j["sequence"] = {{"first", frame->first}, {"end", frame->end},
-                             {"frame", frame->index}, {"fps", frame->program.Fps()},
+            j["sequence"] = {{"first", frame->first},
+                             {"end", frame->end},
+                             {"frame", frame->index},
+                             {"fps", frame->program.Fps()},
                              {"completed", frame->index - frame->first +
                                                (result == render::SessionState::Complete ? 1 : 0)}};
-            if (frame->program.ShutterSamples() > 1)
-                j["sequence"]["shutter"] = {{"angle", frame->program.ShutterAngle()},
-                                            {"samples", frame->program.ShutterSamples()}};
+            const auto& info = frame->program.ShotAt(frame->index);
+            if (!info.name.empty())
+                j["sequence"]["shot"] = {{"name", info.name},
+                                         {"first", info.first},
+                                         {"frames", info.frames},
+                                         {"frame", frame->index - info.first}};
+            if (info.shutter.samples > 1)
+                j["sequence"]["shutter"] = {{"angle", info.shutter.angle},
+                                            {"samples", info.shutter.samples}};
         }
         j["success"] = (result == render::SessionState::Complete);
         j["output"] = config.render.output_path;

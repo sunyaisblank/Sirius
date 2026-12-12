@@ -517,6 +517,48 @@ TEST(ViewCommandOperational, VulkanRefinementPublishesProgressiveFrames) {
 
 namespace sirius::app::test {
 
+TEST(RenderCommandParse, SequenceNamedShotMatchesCrossCutRangeWithoutBleed) {
+    const sirius::test::ScopedTemporaryDirectory dir("sirius-cuts");
+    const auto program = dir.path() / "cuts.json";
+    RenderCommand command;
+    GlobalOptions globals;
+    auto run = [&](const std::string& prefix, std::vector<std::string> args) {
+        auto config = SiriusConfig::Defaults();
+        args.insert(args.begin(), {"--cpu", "-m", "Minkowski", "--no-disk", "-w", "128", "-h",
+                                   "128", "-s", "1", "--sequence", program.string(), "-o",
+                                   (dir.path() / (prefix + "-{frame}.png")).string()});
+        return command.Execute(args, globals, config);
+    };
+    auto read = [&](const char* file) {
+        std::ifstream input(dir.path() / file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(input), {});
+    };
+    std::ofstream(program) << R"({"fps":24,"shots":[
+        {"name":"one","frames":2,"tracks":{"fov":[[0,35]]}},
+        {"name":"two","frames":2,"tracks":{"fov":[[0,180]]}}]})";
+    EXPECT_NE(run("invalid", {}), 0);
+    EXPECT_FALSE(std::filesystem::exists(dir.path() / "invalid-00000000.png"));
+    std::ofstream(program) << R"({"fps":24,"shutter":{"angle":360,"samples":4},"shots":[
+        {"name":"one","frames":2,"tracks":{"azimuth":[[0,-70],[1,-60]]}},
+        {"name":"two","frames":2,"lensModel":"ThinLens","tracks":{
+            "azimuth":[[0,20],[1,25]],"focusDistance":[[0,30]]}}]})";
+    EXPECT_NE(run("bad", {"--shot", "missing"}), 0);
+    EXPECT_NE(run("bad", {"--shot", "two", "--frames", "2", "3"}), 0);
+    EXPECT_NE(run("bad", {"--shot", "one", "--shot", "two"}), 0);
+    ASSERT_EQ(run("selected", {"--shot", "two"}), 0);
+    EXPECT_FALSE(std::filesystem::exists(dir.path() / "selected-00000001.png"));
+    ASSERT_EQ(run("range", {"--frames", "1", "3"}), 0);
+    ASSERT_FALSE(read("range-00000001.png").empty());
+    EXPECT_NE(read("range-00000001.png"), read("range-00000002.png"));
+    EXPECT_EQ(read("selected-00000002.png"), read("range-00000002.png"));
+    std::ofstream(program) << R"({"fps":24,"frames":2,"shutter":{"angle":360,"samples":4},
+        "tracks":{"azimuth":[[0,20],[1,25]],"focusDistance":[[0,30]]}})";
+    ASSERT_EQ(run("alone", {"--lens", "ThinLens"}), 0);
+    ASSERT_FALSE(read("alone-00000000.png").empty());
+    EXPECT_EQ(read("selected-00000002.png"), read("alone-00000000.png"));
+    EXPECT_EQ(read("selected-00000003.png"), read("alone-00000001.png"));
+}
+
 TEST(RenderCommandParse, SequencePreflightsAndReproducesAbsoluteStillFrames) {
     const sirius::test::ScopedTemporaryDirectory dir("sirius-sequence");
     const auto program = dir.path() / "camera.json";

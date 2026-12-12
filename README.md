@@ -211,6 +211,13 @@ curve defaults to `linear`. Use `smooth` for cubic ease-in and ease-out, or
 `hold` to cut at the next key. Values outside each keyed interval hold
 the nearest endpoint. Tracks override the corresponding still settings.
 
+For custom easing, set the outgoing curve to `["bezier", c1, c2]`.
+Sirius evaluates a cubic Bézier in value with uniform time. Both controls
+use the track's units. For example, `[[0, 18, ["bezier", 18, 31]], [23, 32]]`
+pulls focus from 18 to 32 with zero initial speed and a slower finish.
+The final key must not start a Bézier segment. A curve can overshoot
+its endpoints, so the renderer checks sampled values during preflight.
+
 - `distance` uses geometric coordinates. `inclination`, `azimuth` and `fov`
   use degrees. Azimuth interpolates the angles as written, including sign.
 - `cameraBetaForward`, `cameraBetaUp` and `cameraBetaRight` specify local
@@ -235,6 +242,43 @@ For flat-space texture previews without ray bundles, both backends compute
 one observer frame per camera pose. The lens still projects every sample,
 and the constant ray direction gives the exact escape direction.
 
+#### Multi-shot timelines
+
+The [four-second timeline](scripts/scenes/timeline.json) cuts from a wide
+approach to a thin-lens close-up and back to a wide reveal. Render the full
+timeline or select a named shot with its original frame numbers.
+
+```bash
+mkdir -p renders/timeline
+sirius render --cpu -m Minkowski --no-disk -w 320 -h 180 -s 4 \
+  --sequence scripts/scenes/timeline.json -o 'renders/timeline/sky-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/timeline/sky-{frame}.png' \
+  --frames 0 96 --fps 24 -o renders/timeline/preview.png
+sirius render --cpu -m Minkowski --no-disk -w 320 -h 180 -s 4 \
+  --sequence scripts/scenes/timeline.json --shot close -o 'renders/timeline/detail-{frame}.exr'
+```
+
+The Python assembler copies the compressed Sirius PNG frames into a looping
+APNG. Supply the absolute range and playback rate, including a fraction
+such as `24000/1001` if needed. Assembly uses memory proportional to one
+frame. It checks dimensions and chunk checksums, then publishes the result
+with a hard link on the destination filesystem. The output must be new.
+
+Use a top-level `fps`, optional `shutter`, and ordered `shots` array.
+Each shot requires a unique nonempty `name`, positive `frames` and
+`tracks`. Keys count from zero within each shot. The sum of the durations
+determines the timeline length. Each shot starts from the original still
+settings, so a track in one shot cannot alter the next. An optional
+`lensModel` selects `Pinhole`, `ThinLens` or CPU-only `Fisheye`. Switching
+away from ThinLens resets its optical settings before applying tracks.
+
+Each shot inherits the timeline shutter unless it supplies its own or sets
+`"shutter": null` for instantaneous samples. Cuts sit halfway between frame
+centres. No exposure mixes poses from different shots. Use either `--shot`
+or `--frames`. In this example, `--shot close` selects global frames 36
+through 59, equivalent to `--frames 36 60`. In EXR and the final CLI JSON
+record, `shot.frame` is local and the enclosing `frame` remains global.
+
 #### Camera motion blur
 
 Frames are instantaneous by default. To integrate camera motion, add
@@ -243,7 +287,7 @@ Frames are instantaneous by default. To integrate camera motion, add
 must be positive and at most 360. At 24 fps, 180 degrees spans 1/48 second
 of playback time. Sirius samples the midpoints of 2 to 4096 equal intervals
 centered as a group on the absolute frame index. A shutter spanning a
-`hold` jump sees both poses. Use separate programs for a clean cut.
+`hold` jump sees both poses. Use separate shots for a clean cut.
 
 Each pose renders the stationary scene at the requested spatial samples
 per pixel. Four distinct shutter poses at 4 spp cost 16 primary samples

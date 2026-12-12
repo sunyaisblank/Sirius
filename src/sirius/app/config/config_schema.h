@@ -62,6 +62,14 @@ struct ObserverConfig {
         core::kDefaultCameraFocusDistance;  // Geometric coordinate length from the camera.
 };
 
+inline void ApplyCompatibleLensDefaults(ObserverConfig& observer) {
+    const auto lens = core::ParseLensType(observer.lens_model);
+    if (!lens.has_value() || *lens == core::LensType::ThinLens) return;
+    observer.focal_length = core::kDefaultCameraFocalLength;
+    observer.aperture = core::kDefaultCameraAperture;
+    observer.focus_distance = core::kDefaultCameraFocusDistance;
+}
+
 struct PostProcessConfig {
     bool enable_bloom = true;
     float bloom_intensity = core::kDefaultBloomIntensity;

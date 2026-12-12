@@ -44,6 +44,7 @@ class RenderCommand : public Command {
     };
     int ExecuteSequence(const SiriusConfig& config, const GlobalOptions& globals);
     std::optional<std::string> sequence_path_;
+    std::optional<std::string> shot_name_;
     std::optional<std::pair<int, int>> frame_range_;
 
     // Configure and run the render session; returns the process exit code.

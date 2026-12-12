@@ -58,16 +58,16 @@ TEST(CameraSequence, ShutterMidpointsUseFractionalAbsoluteTime) {
         "tracks":{"azimuth":[[0,-40],[2,40]],"fov":[[0,40,"hold"],[1,60]]}})");
     const auto shot = CameraSequence::Read(input);
     ASSERT_TRUE(shot);
-    EXPECT_EQ(shot->SampleTime(1, 0), 0.875);
-    EXPECT_EQ(shot->SampleTime(1, 1), 1.125);
+    EXPECT_EQ(1 + shot->ShotAt(1).shutter.Offset(0), 0.875);
+    EXPECT_EQ(1 + shot->ShotAt(1).shutter.Offset(1), 1.125);
     const SiriusConfig base;
-    const auto left = shot->Sample(base, shot->SampleTime(1, 0));
-    const auto right = shot->Sample(base, shot->SampleTime(1, 1));
+    const auto left = shot->SampleShutter(base, 1, 0);
+    const auto right = shot->SampleShutter(base, 1, 1);
     EXPECT_EQ(left.observer.azimuth, -5);
     EXPECT_EQ(right.observer.azimuth, 5);
     EXPECT_EQ(left.observer.fov, 40);
     EXPECT_EQ(right.observer.fov, 60);
-    EXPECT_EQ(shot->Sample(base, shot->SampleTime(0, 0)).observer.azimuth, -40);
+    EXPECT_EQ(shot->SampleShutter(base, 0, 0).observer.azimuth, -40);
     for (const auto* value :
          {"null", "{}", R"({"angle":0,"samples":2})", R"({"angle":361,"samples":2})",
           R"({"angle":180,"samples":1})", R"({"angle":180,"samples":4097})",
@@ -79,12 +79,98 @@ TEST(CameraSequence, ShutterMidpointsUseFractionalAbsoluteTime) {
     }
 }
 
+TEST(CameraSequence, CutsKeepLocalTracksOpticsAndShuttersIndependent) {
+    std::istringstream input(R"({"fps":24,"shutter":{"angle":360,"samples":4},"shots":[
+        {"name":"wide","frames":2,"lensModel":"Pinhole","tracks":{"azimuth":[[0,-45],[1,-20]],"exposure":[[0,7]]}},
+        {"name":"close","frames":3,"lensModel":"ThinLens","tracks":{"azimuth":[[0,90],[2,110]],"aperture":[[0,4]]}},
+        {"name":"freeze","frames":1,"shutter":null,"tracks":{"fov":[[0,40]]}},
+        {"name":"pan","frames":2,"shutter":{"angle":90,"samples":2},"tracks":{"fov":[[0,80],[1,60]]}}
+    ]})");
+    const auto program = CameraSequence::Read(input);
+    ASSERT_TRUE(program) << program.error();
+    EXPECT_EQ(program->Frames(), 8);
+    ASSERT_NE(program->NamedShot("close"), nullptr);
+    EXPECT_EQ(program->NamedShot("close")->first, 2);
+    EXPECT_EQ(program->NamedShot("close")->frames, 3);
+    EXPECT_EQ(program->NamedShot("absent"), nullptr);
+    SiriusConfig base;
+    base.observer.lens_model = "ThinLens";
+    base.observer.aperture = 8;
+    base.postprocess.exposure = 1.5;
+    const auto wide = program->SampleShutter(base, 1, 3);
+    EXPECT_EQ(wide.observer.lens_model, "Pinhole");
+    EXPECT_EQ(wide.observer.aperture, ObserverConfig{}.aperture);
+    EXPECT_EQ(wide.observer.azimuth, -20);
+    const auto close = program->SampleShutter(base, 2, 0);
+    EXPECT_EQ(close.observer.azimuth, 90);
+    EXPECT_EQ(close.observer.aperture, 4);
+    EXPECT_EQ(close.postprocess.exposure, 1.5);
+    EXPECT_EQ(program->Sample(base, 1.5).observer.azimuth, 90);
+    EXPECT_EQ(program->Sample(base, 3).observer.azimuth, 100);
+    EXPECT_EQ(program->Sample(base, 5).observer.aperture, 8);
+    EXPECT_EQ(program->ShotAt(2).shutter.samples, 4);
+    EXPECT_EQ(program->ShotAt(5).shutter.samples, 1);
+    EXPECT_EQ(program->ShotAt(6).shutter.samples, 2);
+    EXPECT_EQ(program->ShotAt(7).shutter.angle, 90);
+}
+
+TEST(CameraSequence, LateShutterSamplesExactlyReproduceStandaloneShot) {
+    std::istringstream timeline(R"({"fps":24,"shutter":{"samples":3,"angle":173},"shots":[
+        {"name":"intro","frames":99999992,"tracks":{"distance":[[0,50]]}},
+        {"name":"move","frames":8,"tracks":{"azimuth":[[0,-100,"smooth"],[7,120]]}}
+    ]})");
+    std::istringstream standalone(R"({"fps":24,"shutter":{"samples":3,"angle":173},
+        "frames":8,"tracks":{"azimuth":[[0,-100,"smooth"],[7,120]]}})");
+    const auto a = CameraSequence::Read(timeline);
+    const auto b = CameraSequence::Read(standalone);
+    ASSERT_TRUE(a);
+    ASSERT_TRUE(b);
+    const SiriusConfig base;
+    for (int frame = 0; frame < 8; ++frame)
+        for (int i = 0; i < 3; ++i)
+            EXPECT_EQ(a->SampleShutter(base, 99999992 + frame, i).observer.azimuth,
+                      b->SampleShutter(base, frame, i).observer.azimuth);
+}
+
+TEST(CameraSequence, RejectsAmbiguousOrInvalidShotLists) {
+    for (
+        const auto* shots :
+        {"[]", "{}", "[null]", R"([{"frames":1,"tracks":{"fov":[[0,40]]}}])",
+         R"([{"name":"","frames":1,"tracks":{"fov":[[0,40]]}}])",
+         R"([{"name":"a","frames":1,"tracks":{"fov":[[1,40]]}}])",
+         R"([{"name":"a","frames":1,"lensModel":"other","tracks":{"fov":[[0,40]]}}])",
+         R"([{"name":"a","frames":1,"extra":true,"tracks":{"fov":[[0,40]]}}])",
+         R"([{"name":"a","frames":1,"shutter":false,"tracks":{"fov":[[0,40]]}}])",
+         R"([{"name":"a","frames":1,"tracks":{"fov":[[0,40]]}},{"name":"a","frames":1,"tracks":{"fov":[[0,60]]}}])",
+         R"([{"name":"a","frames":100000000,"tracks":{"fov":[[0,40]]}},{"name":"b","frames":1,"tracks":{"fov":[[0,60]]}}])"}) {
+        std::istringstream input(std::string{R"({"fps":24,"shots":)"} + shots + "}");
+        EXPECT_FALSE(CameraSequence::Read(input)) << shots;
+    }
+}
+
+TEST(CameraSequence, BezierControlsUsePhysicalValuesAtFractionalTime) {
+    std::istringstream input(R"({"frames":3,"fps":24,"shutter":{"angle":360,"samples":2},
+        "tracks":{"azimuth":[[0,0,["bezier",0,0]],[2,64]],
+                  "fov":[[0,40,["bezier",240,240]],[2,40]]}})");
+    const auto sequence = CameraSequence::Read(input);
+    ASSERT_TRUE(sequence) << sequence.error();
+    const SiriusConfig base;
+    EXPECT_EQ(sequence->Sample(base, 1).observer.azimuth, 8);
+    EXPECT_EQ(sequence->SampleShutter(base, 1, 0).observer.azimuth, 3.375);
+    EXPECT_EQ(sequence->SampleShutter(base, 1, 1).observer.azimuth, 15.625);
+    EXPECT_EQ(sequence->Sample(base, 2).observer.azimuth, 64);
+    EXPECT_EQ(sequence->Sample(base, 1).observer.fov, 190);
+    EXPECT_FALSE(ConfigLoader::Validate(sequence->Sample(base, 1)).empty());
+}
+
 TEST(CameraSequence, RejectsAmbiguousOrUnrepresentedPrograms) {
     for (const auto* tracks :
          {"{}", "[]", R"({"yaw":[[0,1]]})", R"({"fov":[]})", R"({"fov":[[1,2],[1,3]]})",
           R"({"fov":[[1,2],[0,3]]})", R"({"fov":[[0,1]],"fov":[[0,2]]})", R"({"fov":[[-1,1]]})",
           R"({"fov":[[0.5,1]]})", R"({"fov":[[2,1]]})", R"({"fov":[[0,true]]})",
-          R"({"fov":[[0,2,"jump"]]})", R"({"fov":[[0,1e400]]})"}) {
+          R"({"fov":[[0,1,["bezier",1,2]]]})", R"({"fov":[[0,1,["bezier",1]],[1,3]]})",
+          R"({"fov":[[0,1,["bezier",false,2]],[1,3]]})", R"({"fov":[[0,2,"jump"]]})",
+          R"({"fov":[[0,1e400]]})"}) {
         std::istringstream input(std::string{R"({"fps":24,"frames":2,"tracks":)"} + tracks + "}");
         EXPECT_FALSE(CameraSequence::Read(input)) << tracks;
     }

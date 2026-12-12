@@ -38,10 +38,25 @@ const std::map<std::string, Setter> kChannels = {
                     double value) { config.postprocess.exposure = static_cast<float>(value); }},
 };
 
+bool TrackValue(const Json& value) {
+    return value.is_number() && std::abs(value.get<double>()) <= std::numeric_limits<float>::max();
+}
+
 int Index(const Json& value) {
     if (!value.is_number_unsigned() || value > 100000000)
         throw std::invalid_argument("expected an integer in [0, 100000000]");
     return value.get<int>();
+}
+
+CameraSequence::Shutter ParseShutter(const Json& value) {
+    if (!value.is_object() || value.size() != 2 || !value.contains("samples") ||
+        !value.contains("angle") || !value.at("angle").is_number())
+        throw std::invalid_argument("shutter requires angle and samples");
+    CameraSequence::Shutter shutter{Index(value.at("samples")), value.at("angle").get<double>()};
+    if (shutter.samples < 2 || shutter.samples > 4096 ||
+        !(shutter.angle > 0 && shutter.angle <= 360))
+        throw std::invalid_argument("expected 2..4096 shutter samples and angle in (0, 360]");
+    return shutter;
 }
 
 }  // namespace
@@ -58,56 +73,67 @@ std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& in
                 throw std::invalid_argument("duplicate sequence field " + item.dump());
             return true;
         });
-        if (!root.is_object() || root.size() != (root.contains("shutter") ? 4u : 3u) ||
-            !root.contains("frames") || !root.contains("fps") || !root.contains("tracks"))
-            return std::unexpected("expected frames, fps, tracks and optional shutter");
+        if (!root.is_object() || !root.contains("fps") || !root.at("fps").is_number() ||
+            !(root.at("fps").get<double>() > 0))
+            return std::unexpected("fps must be positive");
+        const bool timeline = root.contains("shots");
+        const auto fields = (timeline ? 2u : 3u) + root.contains("shutter");
+        if (root.size() != fields ||
+            (!timeline && (!root.contains("frames") || !root.contains("tracks"))))
+            return std::unexpected(
+                "expected fps, optional shutter and either shots or frames and tracks");
 
         CameraSequence sequence;
-        sequence.frames_ = Index(root.at("frames"));
-        if (sequence.frames_ == 0) return std::unexpected("frames must be positive");
-        if (!root.at("fps").is_number() || !(root.at("fps").get<double>() > 0))
-            return std::unexpected("fps must be positive");
         sequence.fps_ = root.at("fps").get<double>();
-        if (root.contains("shutter")) {
-            const auto& shutter = root.at("shutter");
-            if (!shutter.is_object() || shutter.size() != 2 || !shutter.contains("samples") ||
-                !shutter.contains("angle") || !shutter.at("angle").is_number())
-                return std::unexpected("shutter requires angle and samples");
-            sequence.samples_ = Index(shutter.at("samples"));
-            sequence.angle_ = shutter.at("angle").get<double>();
-            if (sequence.samples_ < 2 || sequence.samples_ > 4096 ||
-                !(sequence.angle_ > 0 && sequence.angle_ <= 360))
-                return std::unexpected("expected 2..4096 shutter samples and angle in (0, 360]");
-        }
-        const auto& tracks = root.at("tracks");
-        if (!tracks.is_object() || tracks.empty()) return std::unexpected("expected camera tracks");
-        for (const auto& [name, keys] : tracks.items()) {
-            auto channel = kChannels.find(name);
-            if (channel == kChannels.end()) return std::unexpected("unknown track " + name);
-            if (!keys.is_array() || keys.empty())
-                return std::unexpected(name + " requires at least one key");
-            Track track{channel->second, {}};
-            for (const auto& key : keys) {
-                if (!key.is_array() || (key.size() != 2 && key.size() != 3) ||
-                    !key[1].is_number() ||
-                    std::abs(key[1].get<double>()) > std::numeric_limits<float>::max())
-                    return std::unexpected(name + " expects [frame, value, optional curve]");
-                const int frame = Index(key[0]);
-                if (frame >= sequence.frames_ ||
-                    (!track.keys.empty() && frame <= track.keys.back().frame))
-                    return std::unexpected(name + " key indices must increase within the shot");
-                Curve curve = Curve::Linear;
-                if (key.size() == 3) {
-                    if (key[2] == "smooth")
-                        curve = Curve::Smooth;
-                    else if (key[2] == "hold")
-                        curve = Curve::Hold;
-                    else if (key[2] != "linear")
-                        return std::unexpected(name + " has unknown curve");
+        const auto shutter =
+            root.contains("shutter") ? ParseShutter(root.at("shutter")) : Shutter{};
+        std::set<std::string> names_seen;
+        const auto append = [&](const Json& entry) {
+            Shot shot;
+            shot.info.first = sequence.frames_;
+            shot.info.shutter = shutter;
+            if (timeline) {
+                if (!entry.is_object() || !entry.contains("name") ||
+                    !entry.at("name").is_string() || !entry.contains("frames") ||
+                    !entry.contains("tracks") ||
+                    entry.size() != 3u + entry.contains("shutter") + entry.contains("lensModel"))
+                    throw std::invalid_argument(
+                        "expected name, frames, tracks and optional lensModel and shutter");
+                shot.info.name = entry.at("name").get<std::string>();
+                if (shot.info.name.empty() || !names_seen.insert(shot.info.name).second)
+                    throw std::invalid_argument("shot names must be nonempty and unique");
+                if (entry.contains("lensModel")) {
+                    shot.lens = entry.at("lensModel").get<std::string>();
+                    if (!core::ParseLensType(shot.lens))
+                        throw std::invalid_argument("unknown lensModel");
                 }
-                track.keys.push_back({frame, key[1].get<double>(), curve});
+                if (entry.contains("shutter")) {
+                    const auto& local = entry.at("shutter");
+                    shot.info.shutter = local.is_null() ? Shutter{} : ParseShutter(local);
+                }
             }
-            sequence.tracks_.push_back(std::move(track));
+            shot.info.frames = Index(entry.at("frames"));
+            if (shot.info.frames == 0 || shot.info.frames > 100000000 - sequence.frames_)
+                throw std::invalid_argument(
+                    "shot duration must be positive and timeline at most 100000000 frames");
+            shot.tracks = ParseTracks(entry.at("tracks"), shot.info.frames);
+            sequence.frames_ += shot.info.frames;
+            sequence.shots_.push_back(std::move(shot));
+        };
+        if (timeline) {
+            const auto& shots = root.at("shots");
+            if (!shots.is_array() || shots.empty())
+                return std::unexpected("expected a nonempty shots array");
+            for (const auto& entry : shots) {
+                try {
+                    append(entry);
+                } catch (const std::exception& error) {
+                    return std::unexpected("shot " + std::to_string(sequence.shots_.size()) + ": " +
+                                           error.what());
+                }
+            }
+        } else {
+            append(root);
         }
         return sequence;
     } catch (const std::exception& error) {
@@ -115,8 +141,68 @@ std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& in
     }
 }
 
-double CameraSequence::SampleTime(int frame, int sample) const {
-    return frame + ((sample + 0.5) / samples_ - 0.5) * (angle_ / 360.0);
+std::vector<CameraSequence::Track> CameraSequence::ParseTracks(const Json& tracks, int frames) {
+    std::vector<Track> result;
+    if (!tracks.is_object() || tracks.empty())
+        throw std::invalid_argument("expected camera tracks");
+    for (const auto& [name, keys] : tracks.items()) {
+        auto channel = kChannels.find(name);
+        if (channel == kChannels.end()) throw std::invalid_argument("unknown track " + name);
+        if (!keys.is_array() || keys.empty())
+            throw std::invalid_argument(name + " requires at least one key");
+        Track track{channel->second, {}};
+        for (const auto& key : keys) {
+            if (!key.is_array() || (key.size() != 2 && key.size() != 3) || !TrackValue(key[1]))
+                throw std::invalid_argument(name + " expects [frame, value, optional curve]");
+            const int frame = Index(key[0]);
+            if (frame >= frames || (!track.keys.empty() && frame <= track.keys.back().frame))
+                throw std::invalid_argument(name + " key indices must increase within the shot");
+            Key parsed{frame, key[1].get<double>()};
+            if (key.size() == 3) {
+                const auto& curve = key[2];
+                if (curve == "smooth")
+                    parsed.outgoing = Curve::Smooth;
+                else if (curve == "hold")
+                    parsed.outgoing = Curve::Hold;
+                else if (curve.is_array() && curve.size() == 3 && curve[0] == "bezier" &&
+                         TrackValue(curve[1]) && TrackValue(curve[2])) {
+                    parsed.outgoing = Curve::Bezier;
+                    parsed.control1 = curve[1].get<double>();
+                    parsed.control2 = curve[2].get<double>();
+                } else if (curve != "linear")
+                    throw std::invalid_argument(name + " has unknown or malformed curve");
+            }
+            track.keys.push_back(parsed);
+        }
+        if (track.keys.back().outgoing == Curve::Bezier)
+            throw std::invalid_argument(name + " bezier segment needs an end key");
+        result.push_back(std::move(track));
+    }
+    return result;
+}
+
+const CameraSequence::ShotInfo* CameraSequence::NamedShot(const std::string& name) const {
+    if (name.empty()) return nullptr;
+    for (const auto& shot : shots_) {
+        if (shot.info.name == name) return &shot.info;
+    }
+    return nullptr;
+}
+
+double CameraSequence::Shutter::Offset(int sample) const {
+    return ((sample + 0.5) / samples - 0.5) * (angle / 360.0);
+}
+
+const CameraSequence::Shot& CameraSequence::FindShot(double frame) const {
+    // A cut lies halfway between the last outgoing and first incoming centre.
+    const auto after = std::upper_bound(
+        shots_.begin(), shots_.end(), frame,
+        [](double time, const Shot& shot) { return time < shot.info.first - 0.5; });
+    return after == shots_.begin() ? shots_.front() : *std::prev(after);
+}
+
+const CameraSequence::ShotInfo& CameraSequence::ShotAt(int frame) const {
+    return FindShot(frame).info;
 }
 
 double CameraSequence::Track::Evaluate(double frame) const {
@@ -126,13 +212,37 @@ double CameraSequence::Track::Evaluate(double frame) const {
     const auto& left = *std::prev(right);
     if (right == keys.end() || left.outgoing == Curve::Hold) return left.value;
     double t = static_cast<double>(frame - left.frame) / (right->frame - left.frame);
+    if (left.outgoing == Curve::Bezier) {
+        // De Casteljau evaluation with uniform time. Controls use the same
+        // physical units as the keys, including unwrapped azimuth in degrees.
+        const double a = std::lerp(left.value, left.control1, t);
+        const double b = std::lerp(left.control1, left.control2, t);
+        const double c = std::lerp(left.control2, right->value, t);
+        return std::lerp(std::lerp(a, b, t), std::lerp(b, c, t), t);
+    }
     if (left.outgoing == Curve::Smooth) t = t * t * (3 - 2 * t);
     return std::lerp(left.value, right->value, t);
 }
 
 SiriusConfig CameraSequence::Sample(const SiriusConfig& base, double frame) const {
+    const auto& shot = FindShot(frame);
+    return shot.Evaluate(base, frame - shot.info.first);
+}
+
+SiriusConfig CameraSequence::SampleShutter(const SiriusConfig& base, int frame, int sample) const {
+    const auto& shot = FindShot(frame);
+    // Subtract the integer offset before adding fractional time, so even late
+    // shots reproduce the same floating-point poses as a standalone render.
+    return shot.Evaluate(base, (frame - shot.info.first) + shot.info.shutter.Offset(sample));
+}
+
+SiriusConfig CameraSequence::Shot::Evaluate(const SiriusConfig& base, double local_frame) const {
     SiriusConfig config = base;
-    for (const auto& track : tracks_) track.apply(config, track.Evaluate(frame));
+    if (!lens.empty()) {
+        config.observer.lens_model = lens;
+        ApplyCompatibleLensDefaults(config.observer);
+    }
+    for (const auto& track : tracks) track.apply(config, track.Evaluate(local_frame));
     return config;
 }
 
