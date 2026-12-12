@@ -31,13 +31,21 @@ void SetFilm(SiriusConfig& config, double value) {
     config.film.*Member = static_cast<float>(value);
 }
 
-const std::map<std::string, Setter> kChannels = {
-    {"grain", SetFilm<&FilmFinishConfig::grain_intensity>},
-    {"halation", SetFilm<&FilmFinishConfig::halation_strength>},
-    {"vignette", SetFilm<&FilmFinishConfig::vignette_strength>},
+const std::map<std::string, Setter> kCameraChannels = {
     {"distance", SetObserver<&ObserverConfig::distance>},
     {"inclination", SetObserver<&ObserverConfig::inclination>},
     {"azimuth", SetObserver<&ObserverConfig::azimuth>},
+    {"fov", SetObserver<&ObserverConfig::fov>},
+    {"cameraBetaForward", SetObserver<&ObserverConfig::camera_beta_forward>},
+    {"cameraBetaUp", SetObserver<&ObserverConfig::camera_beta_up>},
+    {"cameraRoll", SetObserver<&ObserverConfig::camera_roll>},
+    {"cameraBetaRight", SetObserver<&ObserverConfig::camera_beta_right>},
+    {"focusDistance", SetObserver<&ObserverConfig::focus_distance>},
+    {"focalLength", SetObserver<&ObserverConfig::focal_length>},
+    {"aperture", SetObserver<&ObserverConfig::aperture>},
+};
+
+const std::map<std::string, Setter> kSceneChannels = {
     {"diskTemperature",
      [](SiriusConfig& c, double v) { c.metric.disk_temperature = static_cast<float>(v); }},
     {"hOverR", [](SiriusConfig& c, double v) { c.volumetric.h_over_r = static_cast<float>(v); }},
@@ -52,14 +60,12 @@ const std::map<std::string, Setter> kChannels = {
     {"oppositeSkyYaw", [](SiriusConfig& c, double v) { c.observer.opposite_sky.yaw = v; }},
     {"oppositeSkyPitch", [](SiriusConfig& c, double v) { c.observer.opposite_sky.pitch = v; }},
     {"oppositeSkyRoll", [](SiriusConfig& c, double v) { c.observer.opposite_sky.roll = v; }},
-    {"fov", SetObserver<&ObserverConfig::fov>},
-    {"cameraBetaForward", SetObserver<&ObserverConfig::camera_beta_forward>},
-    {"cameraBetaUp", SetObserver<&ObserverConfig::camera_beta_up>},
-    {"cameraRoll", SetObserver<&ObserverConfig::camera_roll>},
-    {"cameraBetaRight", SetObserver<&ObserverConfig::camera_beta_right>},
-    {"focusDistance", SetObserver<&ObserverConfig::focus_distance>},
-    {"focalLength", SetObserver<&ObserverConfig::focal_length>},
-    {"aperture", SetObserver<&ObserverConfig::aperture>},
+};
+
+const std::map<std::string, Setter> kGradeChannels = {
+    {"grain", SetFilm<&FilmFinishConfig::grain_intensity>},
+    {"halation", SetFilm<&FilmFinishConfig::halation_strength>},
+    {"vignette", SetFilm<&FilmFinishConfig::vignette_strength>},
     {"contrast", [](SiriusConfig& c, double v) { c.postprocess.contrast = static_cast<float>(v); }},
     {"saturation",
      [](SiriusConfig& c, double v) { c.postprocess.saturation = static_cast<float>(v); }},
@@ -332,20 +338,27 @@ void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) {
     for (const auto& [name, keys] : tracks.items()) {
         temperature_ |= name == "diskTemperature";
         atmosphere_ |= name == "hOverR" || name == "hPower" || name == "tauMidplane";
-        auto channel = kChannels.find(name);
+        const bool camera = kCameraChannels.contains(name);
+        const bool grade = kGradeChannels.contains(name);
+        const auto& channels = camera ? kCameraChannels : grade ? kGradeChannels : kSceneChannels;
+        auto channel = channels.find(name);
         const bool angle = name == "shutterAngle", count = name == "shutterSamples";
         const bool spatial = name == "samplesPerPixel";
         if ((angle || count) && shot.info.shutter.samples == 1)
             throw std::invalid_argument(name + " requires a shutter");
         if (count && shot.info.shutter.profile)
             throw std::invalid_argument("shutterSamples cannot resize a weighted shutter profile");
-        const bool playback = angle || count || spatial || name == "sceneFrame";
-        if (!playback && name != "diskFrame" && channel == kChannels.end())
+        const bool clock = name == "sceneFrame" || name == "cameraFrame" || name == "gradeFrame";
+        const bool playback = angle || count || spatial || clock;
+        if (!playback && name != "diskFrame" && channel == channels.end())
             throw std::invalid_argument("unknown track " + name);
         if (!keys.is_array() || keys.empty())
             throw std::invalid_argument(name + " requires at least one key");
         // Source curves may describe a longer take than the edited shot.
-        const int limit = playback || !tracks.contains("sceneFrame") ? shot.info.frames : 100000000;
+        const bool retimed = tracks.contains("sceneFrame") ||
+                             (camera && tracks.contains("cameraFrame")) ||
+                             (grade && tracks.contains("gradeFrame"));
+        const int limit = playback || !retimed ? shot.info.frames : 100000000;
         Keyframes track;
         for (const auto& key : keys) {
             if (!key.is_array() || (key.size() != 2 && key.size() != 3) || !TrackValue(key[1]))
@@ -384,19 +397,22 @@ void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) {
         if (track.keys.back().outgoing == Curve::Bezier)
             throw std::invalid_argument(name + " bezier segment needs an end key");
         track.CompileMonotone();
-        if (name == "sceneFrame") {
+        if (clock) {
             for (const auto& key : track.keys) {
                 for (double value : {key.value, key.control1, key.control2}) {
                     if (!core::ValidSceneFrame(value))
-                        throw std::invalid_argument(
-                            "sceneFrame keys and controls must be in [0,99999999]");
-                    if (!tracks.contains("diskFrame") && HasDiskClock() &&
+                        throw std::invalid_argument(name +
+                                                    " keys and controls must be in [0,99999999]");
+                    if (name == "sceneFrame" && !tracks.contains("diskFrame") && HasDiskClock() &&
                         !std::isfinite((shot.info.first + value) * DiskTimeStep()))
                         throw std::invalid_argument(
                             "sceneFrame exceeds the represented disk time range");
                 }
             }
-            shot.scene_frame = std::move(track);
+            auto& mapping = name == "cameraFrame"  ? shot.camera_frame
+                            : name == "gradeFrame" ? shot.grade_frame
+                                                   : shot.scene_frame;
+            mapping = std::move(track);
         } else if (angle) {
             // Keep the entire curve in range, including unrendered portions of a shot.
             for (const auto& key : track.keys)
@@ -421,7 +437,8 @@ void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) {
                         throw std::invalid_argument("diskFrame exceeds the represented time range");
             shot.disk_frame = std::move(track);
         } else {
-            shot.tracks.push_back({channel->second, std::move(track)});
+            auto& group = camera ? shot.camera_tracks : grade ? shot.grade_tracks : shot.tracks;
+            group.push_back({channel->second, std::move(track)});
         }
     }
 }
@@ -445,6 +462,10 @@ double CameraSequence::ObserverTime(int frame, int sample) const {
     const auto& shot = FindShot(frame);
     const double offset = sample < 0 ? 0 : shot.ShutterAt(frame - shot.info.first).Offset(sample);
     const double scene = shot.SceneFrame((frame - shot.info.first) + offset);
+    return DiskTime(shot, frame, offset, scene);
+}
+
+double CameraSequence::DiskTime(const Shot& shot, int frame, double offset, double scene) const {
     // Preserve the original global clock arithmetic for unedited shots.
     const double source = shot.disk_frame    ? shot.disk_frame->Evaluate(scene)
                           : shot.scene_frame ? shot.info.first + scene
@@ -481,6 +502,8 @@ CameraSequence::ShotInfo CameraSequence::ShotAt(int frame) const {
     auto info = shot.info;
     info.shutter = shot.ShutterAt(frame - info.first);
     if (shot.scene_frame) info.scene_frame = shot.SceneFrame(frame - info.first);
+    if (shot.camera_frame) info.camera_frame = shot.camera_frame->Evaluate(frame - info.first);
+    if (shot.grade_frame) info.grade_frame = shot.grade_frame->Evaluate(frame - info.first);
     return info;
 }
 
@@ -541,12 +564,18 @@ SiriusConfig CameraSequence::Sample(const SiriusConfig& base, double frame) cons
     return shot.Evaluate(base, frame - shot.info.first);
 }
 
-SiriusConfig CameraSequence::SampleShutter(const SiriusConfig& base, int frame, int sample) const {
+SiriusConfig CameraSequence::SampleShutter(const SiriusConfig& base, int frame, int sample,
+                                           PoseTiming* timing) const {
     const auto& shot = FindShot(frame);
     // Subtract the integer offset before adding fractional time, so even late
     // shots reproduce the same floating-point poses as a standalone render.
     const int local = frame - shot.info.first;
-    return shot.Evaluate(base, local, shot.ShutterAt(local).Offset(sample));
+    const double offset = shot.ShutterAt(local).Offset(sample);
+    auto config = shot.Evaluate(base, local, offset, timing);
+    if (timing)
+        timing->observer_time_m =
+            HasDiskClock() ? DiskTime(shot, frame, offset, timing->scene_frame) : 0;
+    return config;
 }
 
 double CameraSequence::Shot::SceneFrame(double playback) const {
@@ -554,7 +583,7 @@ double CameraSequence::Shot::SceneFrame(double playback) const {
 }
 
 SiriusConfig CameraSequence::Shot::Evaluate(const SiriusConfig& base, double local_frame,
-                                            double offset) const {
+                                            double offset, PoseTiming* timing) const {
     SiriusConfig config = base;
     if (!lens.empty()) {
         config.observer.lens_model = lens;
@@ -565,7 +594,14 @@ SiriusConfig CameraSequence::Shot::Evaluate(const SiriusConfig& base, double loc
     if (spatial_samples)
         config.render.samples_per_pixel = static_cast<int>(spatial_samples->Evaluate(local_frame));
     const double scene = SceneFrame(local_frame + offset);
+    // Explicit camera and grade clocks start from playback independently.
+    // The display grade is applied once after shutter integration.
+    const double camera = camera_frame ? camera_frame->Evaluate(local_frame + offset) : scene;
+    const double grade = grade_frame ? grade_frame->Evaluate(local_frame) : scene;
+    if (timing) *timing = {scene, camera};
     for (const auto& track : tracks) track.apply(config, track.curve.Evaluate(scene));
+    for (const auto& track : camera_tracks) track.apply(config, track.curve.Evaluate(camera));
+    for (const auto& track : grade_tracks) track.apply(config, track.curve.Evaluate(grade));
     return config;
 }
 

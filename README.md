@@ -1073,6 +1073,56 @@ python3 scripts/assemble-sequence.py 'renders/kerr-return/loop-{frame}.png' \
   --frames 0 96 --fps 24 -o renders/kerr-return/preview.png
 ```
 
+#### Independent camera moves and grades
+
+In the [frozen orbit](scripts/scenes/kerr-time-offsets.json), scene time
+pauses at source frame 48 from playback frames 24 through 47. The camera
+continues moving two degrees per frame while saturation drops and recovers.
+The pause holds the disk observer time at 72 M. Each ray still samples
+emission at its own retarded time, so the moving view can reveal different
+parts of the orbiting spot.
+
+```json
+{
+  "sceneFrame": [[0, 0, "smooth"], [24, 48], [47, 48, "smooth"], [71, 96]],
+  "cameraFrame": [[0, 0], [71, 142]],
+  "gradeFrame": [[0, 0, "smooth"], [36, 72, "smooth"], [71, 0]]
+}
+```
+
+Put these curves in `tracks`. Each maps shot-local playback directly to
+its own source frames. Omit either override to follow `sceneFrame` for
+that group. With no mapping, the source follows playback.
+
+- `cameraFrame` drives distance, inclination, azimuth, roll, camera velocity
+  components, field of view, aperture, focus distance and focal length.
+  Every shutter phase and readout band samples this curve independently.
+- `gradeFrame` drives exposure, contrast, saturation, bloom, bloom threshold,
+  grain intensity, halation and vignette at the frame centre. The same
+  mapping works in `--develop`. Grain seeds retain the absolute output index.
+- Sky orientation and gain on either side, disk temperature, atmosphere
+  and the input to `diskFrame` stay on scene time. Shutter settings and
+  spatial counts stay on playback time.
+
+The mapping keys must fit the shot. Values and Bézier controls use the
+same range as `sceneFrame`. Only remapped groups may extend their source
+keys beyond the shot. CLI JSON and EXR include `camera_frame` and
+`grade_frame` when specified. EXR also includes `camera_frame` for every
+shutter pose. The grade is applied after integrating linear radiance.
+
+```bash
+mkdir -p renders/kerr-time-offsets
+sirius render --cpu -m Kerr -a 0.9 -w 1920 -h 1080 -s 4 --tile-size 16 \
+  --sequence scripts/scenes/kerr-time-offsets.json --orbit-cache-mib 336 --bloom 0.1 \
+  -o 'renders/kerr-time-offsets/frame-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/kerr-time-offsets/frame-{frame}.png' \
+  --frames 0 72 --fps 24 --crf 13 -o renders/kerr-time-offsets/frozen-orbit.mp4
+```
+
+For a smaller preview use `-w 384 -h 216 --orbit-cache-mib 40` and a
+separate output directory. Check the orbit budget with `--plan-sequence`
+when changing optics or sampling.
+
 #### Multi-shot timelines
 
 The [four-second timeline](scripts/scenes/timeline.json) cuts from a wide

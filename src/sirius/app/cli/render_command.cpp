@@ -832,8 +832,10 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         }
         for (int i = 0; i < info.shutter.PoseCount(); ++i) {
             if (info.shutter.PoseCount() == 1 && !plan_sequence_ && !map_path_) break;
-            const auto pose =
-                info.shutter.PoseCount() > 1 ? sequence->SampleShutter(shot, index, i) : shot;
+            CameraSequence::PoseTiming times;
+            const auto pose = info.shutter.PoseCount() > 1
+                                  ? sequence->SampleShutter(shot, index, i, &times)
+                                  : shot;
             if (info.shutter.PoseCount() > 1) {
                 const auto issues = ConfigLoader::Validate(pose);
                 if (!issues.empty())
@@ -843,7 +845,8 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             if (!plan_sequence_ && !map_path_) continue;
             auto camera = MakeSessionCamera(pose);
             if (!camera) return fail(camera.error().Description());
-            camera->observer_time_m = sequence->ObserverTime(index, i);
+            camera->observer_time_m = info.shutter.PoseCount() > 1 ? times.observer_time_m
+                                                                   : sequence->ObserverTime(index);
             // RenderExposure coalesces adjacent equal poses within a frame.
             if (i % info.shutter.samples == 0) {
                 previous.reset();
@@ -1017,21 +1020,24 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
         const auto& info = program.ShotAt(frame->index);
         if (!info.name.empty()) timing.shot = {info.name, info.first, info.frames};
         timing.scene_frame = info.scene_frame;
+        timing.camera_frame = info.camera_frame;
+        timing.grade_frame = info.grade_frame;
         timing.shutter_angle = info.shutter.angle;
         timing.bands = info.shutter.bands;
         timing.readout_frames = info.shutter.readout_frames;
         if (info.shutter.profile) timing.shutter_profile = *info.shutter.profile;
         if (info.shutter.PoseCount() > 1) {
             for (int i = 0; i < info.shutter.PoseCount(); ++i) {
-                const auto pose = program.SampleShutter(config, frame->index, i);
+                CameraSequence::PoseTiming times;
+                const auto pose = program.SampleShutter(config, frame->index, i, &times);
                 auto camera = MakeSessionCamera(pose);
                 if (!camera)
                     return cli::CommandFailure(globals.json_output, "session_configuration",
                                                camera.error().Description());
-                camera->observer_time_m = program.ObserverTime(frame->index, i);
+                camera->observer_time_m = times.observer_time_m;
                 timing.camera_samples.push_back(*camera);
-                if (info.scene_frame)
-                    timing.scene_samples.push_back(program.SceneFrame(frame->index, i));
+                if (info.scene_frame) timing.scene_samples.push_back(times.scene_frame);
+                if (info.camera_frame) timing.camera_source_samples.push_back(times.camera_frame);
             }
         }
     }
@@ -1100,6 +1106,8 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
                                                 {"budget_bytes", cache->Budget()}};
             const auto& info = frame->program.ShotAt(frame->index);
             if (info.scene_frame) j["sequence"]["scene_frame"] = *info.scene_frame;
+            if (info.camera_frame) j["sequence"]["camera_frame"] = *info.camera_frame;
+            if (info.grade_frame) j["sequence"]["grade_frame"] = *info.grade_frame;
             if (!info.name.empty())
                 j["sequence"]["shot"] = {{"name", info.name},
                                          {"first", info.first},

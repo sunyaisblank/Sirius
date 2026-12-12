@@ -8,6 +8,7 @@
 #include <limits>
 #include <numbers>
 #include <sstream>
+#include <string_view>
 
 namespace sirius::app::test {
 
@@ -318,6 +319,75 @@ TEST(CameraSequence, SceneClockRetimesEveryPhaseButLeavesSamplingOnPlaybackTime)
     tracks["sceneFrame"] = nlohmann::json::parse("[[0,99]]");
     program["diskSpot"]["timePerFrameM"] = 1e307;
     EXPECT_FALSE(read());
+}
+
+TEST(CameraSequence, IndependentCameraAndGradeClocksRespectScansAndCuts) {
+    std::istringstream input(R"({"fps":24,
+      "diskSpot":{"radiusM":8,"radialSigmaM":1,"angularSigmaDegrees":30,
+                  "initialAzimuthDegrees":90,"temperatureRatio":2,"timePerFrameM":4},
+      "shots":[{"name":"before","frames":99999994,"tracks":{"distance":[[0,25]]}},
+               {"name":"move","frames":4,"shutter":{"angle":180,"samples":2,
+                "readoutFrames":-0.5,"bands":2},"tracks":{
+                  "sceneFrame":[[0,6]],"cameraFrame":[[0,12],[3,0]],"gradeFrame":[[0,0],[3,6]],
+                  "diskFrame":[[0,0],[8,16]],"azimuth":[[0,0],[12,120]],
+                  "cameraRoll":[[0,0],[12,24]],"focusDistance":[[0,10],[12,22]],
+                  "skyGain":[[0,0],[12,6]],"diskTemperature":[[0,2000],[12,14000]],
+                  "contrast":[[0,0.25],[6,1]],"grain":[[0,0],[6,0.75]]}},
+               {"name":"end","frames":2,"tracks":{"distance":[[0,32]]}}]})");
+    const auto seq = CameraSequence::Read(input);
+    ASSERT_TRUE(seq) << seq.error();
+    constexpr int frame = 99999995;
+    const auto info = seq->ShotAt(frame);
+    EXPECT_EQ(info.scene_frame, 6);
+    EXPECT_EQ(info.camera_frame, 8);
+    EXPECT_EQ(info.grade_frame, 2);
+    const auto base = SiriusConfig::Defaults();
+    for (int i = 0; i < 4; ++i) {
+        CameraSequence::PoseTiming times;
+        auto pose = seq->SampleShutter(base, frame, i, &times);
+        const double camera = i == 1 ? 7 : i == 2 ? 9 : 8;
+        EXPECT_DOUBLE_EQ(times.camera_frame, camera);
+        EXPECT_EQ(times.scene_frame, 6);
+        EXPECT_EQ(times.observer_time_m, 48);
+        EXPECT_EQ(times.observer_time_m, seq->ObserverTime(frame, i));
+        EXPECT_DOUBLE_EQ(pose.observer.azimuth, 10 * camera);
+        EXPECT_DOUBLE_EQ(pose.observer.camera_roll, 2 * camera);
+        EXPECT_DOUBLE_EQ(pose.observer.focus_distance, camera + 10);
+        EXPECT_EQ(pose.observer.sky.gain, 3);
+        EXPECT_EQ(pose.metric.disk_temperature, 8000);
+        EXPECT_FLOAT_EQ(pose.postprocess.contrast, .5f);
+        EXPECT_EQ(pose.film.grain_intensity, .25f);
+    }
+    EXPECT_EQ(seq->SampleShutter(base, frame + 2, 1).observer.azimuth, 0);
+    EXPECT_FALSE(seq->ShotAt(frame + 3).camera_frame);
+    EXPECT_FALSE(seq->ShotAt(frame + 3).grade_frame);
+    EXPECT_EQ(seq->Sample(base, frame + 3).observer.distance, 32);
+}
+
+TEST(CameraSequence, OnlyRetimedGroupsMayUseExtendedSourceKeys) {
+    auto program = nlohmann::json::parse(R"({"frames":4,"fps":24,"tracks":{}})");
+    auto& tracks = program["tracks"];
+    const auto read = [&]() {
+        std::istringstream input(program.dump());
+        return CameraSequence::Read(input);
+    };
+    for (const auto* clock : {"cameraFrame", "gradeFrame"}) {
+        for (const auto* invalid :
+             {"[[0,-1]]", "[[0,100000000]]", "[[4,2]]", R"([[0,1,["bezier",2,-1]],[3,4]])"}) {
+            tracks[clock] = nlohmann::json::parse(invalid);
+            EXPECT_FALSE(read()) << clock << invalid;
+        }
+        tracks[clock] = nlohmann::json::parse("[[0,12],[3,0]]");
+        const bool camera = std::string_view(clock) == "cameraFrame";
+        tracks[camera ? "distance" : "exposure"] = {{0, 1}, {12, 2}};
+        ASSERT_TRUE(read());
+        for (const auto* other : {"skyYaw", "diskTemperature", camera ? "bloom" : "fov"}) {
+            tracks[other] = {{0, 1}, {12, 2}};
+            EXPECT_FALSE(read()) << other;
+            tracks.erase(other);
+        }
+        tracks.clear();
+    }
 }
 
 TEST(CameraSequence, RetimeDiskIndependentlyAtEachShutterSample) {

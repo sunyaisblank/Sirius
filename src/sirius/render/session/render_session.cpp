@@ -344,15 +344,17 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
             !std::isfinite(timing.readout_frames) || std::abs(timing.readout_frames) > 1 ||
             (timing.bands == 1) != (timing.readout_frames == 0) || (timing.bands > 1 && count == 0))
             return "invalid rolling shutter bands or readout duration";
-        if (timing.scene_frame) {
-            if (!core::ValidSceneFrame(*timing.scene_frame) ||
-                timing.scene_samples.size() != count ||
-                !std::all_of(timing.scene_samples.begin(), timing.scene_samples.end(),
-                             core::ValidSceneFrame))
-                return "invalid scene frame or mismatched source samples";
-        } else if (!timing.scene_samples.empty()) {
-            return "source samples require a scene frame";
-        }
+        const auto valid_clock = [count](const auto& centre, const auto& samples) {
+            if (!centre) return samples.empty();
+            return core::ValidSceneFrame(*centre) && samples.size() == count &&
+                   std::all_of(samples.begin(), samples.end(), core::ValidSceneFrame);
+        };
+        if (!valid_clock(timing.scene_frame, timing.scene_samples))
+            return "invalid scene frame or mismatched source samples";
+        if (!valid_clock(timing.camera_frame, timing.camera_source_samples))
+            return "invalid camera frame or mismatched source samples";
+        if (timing.grade_frame && !core::ValidSceneFrame(*timing.grade_frame))
+            return "invalid grade frame";
         if (!timing.shutter_profile.empty() &&
             (timing.shutter_profile.size() != timing.SamplesPerBand() ||
              !core::ValidShutterProfile(timing.shutter_profile)))

@@ -41,13 +41,17 @@ class CameraSequence {
         int first = 0;
         int frames = 0;
         Shutter shutter;
-        std::optional<double> scene_frame;
+        std::optional<double> scene_frame, camera_frame, grade_frame;
     };
     const ShotInfo* NamedShot(const std::string& name) const;
     // Includes the effective shutter for this frame. NamedShot gives shot defaults.
     ShotInfo ShotAt(int frame) const;
     SiriusConfig Sample(const SiriusConfig& base, double frame) const;
-    SiriusConfig SampleShutter(const SiriusConfig& base, int frame, int sample) const;
+    struct PoseTiming {
+        double scene_frame = 0, camera_frame = 0, observer_time_m = 0;
+    };
+    SiriusConfig SampleShutter(const SiriusConfig& base, int frame, int sample,
+                               PoseTiming* timing = nullptr) const;
 
   private:
     CameraSequence() = default;
@@ -71,14 +75,15 @@ class CameraSequence {
     struct Shot {
         ShotInfo info;
         std::string lens;
-        std::vector<Track> tracks;
-        std::optional<Keyframes> scene_frame;
+        std::vector<Track> tracks, camera_tracks, grade_tracks;
+        std::optional<Keyframes> scene_frame, camera_frame, grade_frame;
         double SceneFrame(double playback) const;
         std::optional<Keyframes> disk_frame, shutter_angle, shutter_samples, spatial_samples;
         Shutter ShutterAt(int local_frame) const;
-        SiriusConfig Evaluate(const SiriusConfig& base, double local_frame,
-                              double offset = 0) const;
+        SiriusConfig Evaluate(const SiriusConfig& base, double local_frame, double offset = 0,
+                              PoseTiming* timing = nullptr) const;
     };
+    double DiskTime(const Shot& shot, int frame, double offset, double scene) const;
     void ParseTracks(Shot& shot, const nlohmann::json& tracks);
     const Shot& FindShot(double frame) const;
     std::vector<Shot> shots_;

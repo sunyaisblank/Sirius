@@ -363,6 +363,8 @@ struct SessionConfig : SessionCamera {
         // Samples are band-major, ordered top to bottom even when time runs upward.
         int bands = 1;
         double readout_frames = 0;
+        std::optional<double> camera_frame{}, grade_frame{};
+        std::vector<double> camera_source_samples{};
         std::size_t SamplesPerBand() const { return camera_samples.size() / bands; }
         int FirstRow(int band, int height) const { return (band * height + bands - 1) / bands; }
         double PoseWeight(std::size_t first, std::size_t end) const {

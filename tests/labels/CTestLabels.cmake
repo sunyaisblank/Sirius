@@ -163,6 +163,8 @@ set_tests_properties(
     CameraSequence.EmissionRingsShareRetimedShutterClockAndInterpolateAfterTimeSampling
     CameraSequence.DiskSpotClockSpansCutsAndShutterSubframes
     CameraSequence.SceneClockRetimesEveryPhaseButLeavesSamplingOnPlaybackTime
+    CameraSequence.IndependentCameraAndGradeClocksRespectScansAndCuts
+    CameraSequence.OnlyRetimedGroupsMayUseExtendedSourceKeys
     CameraSequence.RetimeDiskIndependentlyAtEachShutterSample
     CameraSequence.DiskSpotsShareOneClockAndCombineOnlyExcessFlux
     CameraSequence.DiskSpotAdvectsAtLocalRateAndSamplesEmissionTimeKeys

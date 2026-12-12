@@ -177,6 +177,8 @@ std::string SequenceFrameJson(const SessionConfig& config) {
     }
     const auto& timing = *config.frame_timing;
     if (timing.scene_frame) frame["scene_frame"] = *timing.scene_frame;
+    if (timing.camera_frame) frame["camera_frame"] = *timing.camera_frame;
+    if (timing.grade_frame) frame["grade_frame"] = *timing.grade_frame;
     if (timing.shot) {
         const auto& shot = *timing.shot;
         frame["shot"] = {{"name", shot.name}, {"first", shot.first}, {"frames", shot.frames},
@@ -212,6 +214,8 @@ std::string SequenceFrameJson(const SessionConfig& config) {
             if (timing.bands > 1) shutter["poses"].back()["band"] = i / timing.SamplesPerBand();
             if (timing.scene_frame)
                 shutter["poses"].back()["scene_frame"] = timing.scene_samples.at(i);
+            if (timing.camera_frame)
+                shutter["poses"].back()["camera_frame"] = timing.camera_source_samples.at(i);
             RecordCameraControls(shutter["poses"].back(), pose);
             record_disk(shutter["poses"].back(), pose);
             if (config.HasDiskClock())
