@@ -1,0 +1,10 @@
+{
+  "fps": 24,
+  "clips": [
+    {"source": "../../renders/kerr-descent/preview.png", "frames": [0, 72]},
+    {"source": "../../renders/kerr-flyby/preview.png", "frames": [0, 72],
+     "transition": {"frames": 12, "curve": "smooth"}},
+    {"source": "../../renders/kerr-rings/preview.png", "frames": [0, 96],
+     "transition": {"frames": 24, "type": "wipe-left", "curve": "smooth", "feather": 0.3}}
+  ]
+}

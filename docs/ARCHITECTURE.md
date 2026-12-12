@@ -830,6 +830,23 @@ and one scanline-strip buffer per worker. The destination opens after
 every strip succeeds, and the writer checks the final close. A failed
 write can leave a partial file.
 
+An edit overlap advances two clip iterators together. Each stops before
+its outgoing overlap, so the assembler retains at most two active source
+streams regardless of transition length. A transition of N frames samples
+the incoming weight at i / (N + 1) for i from 1 through N. Smooth easing
+uses t²(3 − 2t). A wipe evaluates coverage at pixel centres with the
+feather extending behind the leading edge. The edge travels one image
+extent plus the feather width.
+
+The compositor inflates Sirius None or Sub scanlines in strips of up to
+65,536 pixels, reconstructing each Sub row independently. It inverts the
+sRGB transfer on RGB, multiplies by linear alpha and blends both terms.
+After division by the combined alpha, inverse sRGB half-code thresholds
+select the nearest display code. Fully transparent mixtures store zero
+colour. Untouched pixels on either side of a wipe retain the source bytes.
+This operation belongs to the display edit and leaves the ray sampling,
+shutter integral and HDR output of each exposure unchanged.
+
 Screen axes use the same least-aligned celestial tangent basis on host and
 device. Thin and volumetric disk contributions accumulate along accepted
 observer-to-scene segments before terminal horizon classification; captured

@@ -93,7 +93,8 @@ class RenderWorkflowTest(unittest.TestCase):
         args.chunk_size = 8
         pattern = "render/frame-{frame}.png"
         clips = [{"source": pattern, "frames": [10, 14], "reverse": True},
-                 {"source": pattern, "frames": [5, 7], "repeat": 3},
+                 {"source": pattern, "frames": [5, 7], "repeat": 3,
+                  "transition": {"frames": 3, "curve": "smooth"}},
                  {"source": pattern, "frames": [11, 13]},
                  {"source": "different.png", "frames": [20, 25]}]
         args.edit.write_text(json.dumps({"fps": 24, "clips": clips}))
@@ -120,6 +121,11 @@ class RenderWorkflowTest(unittest.TestCase):
                 self.assertEqual([c.args[1:3] for c in locks.call_args_list], calls)
                 self.assertEqual(sorted(calls), [(5, 7), (10, 11), (11, 14)])
             args.worker, args.worker_weights, args.balance = (0, 1), None, False
+            # Changing only the overlap preserves the original frame receipts.
+            clips[1]["transition"] = {"frames": 2, "type": "wipe-down"}
+            args.edit.write_text(json.dumps({"fps": 24, "clips": clips}))
+            recut = job.run(args)
+            self.assertEqual((recut["job"], recut["verified"]), (result["job"], 6))
             clips.append({"source": pattern, "frames": [6, 9]})
             args.edit.write_text(json.dumps({"fps": 24, "clips": clips}))
             changed = job.run(args)
@@ -174,6 +180,100 @@ class RenderWorkflowTest(unittest.TestCase):
         source.write_bytes(source.read_bytes()[:-1])
         self.assertNotEqual(RUN(command + ["-o", output], capture_output=True).returncode, 0)
         self.assertFalse(output.exists())
+
+    def test_transition_plan_and_reverse_repeats_preserve_unblended_payloads(self):
+        from sequence_edit import read_edit, edit_plan
+        spec = importlib.util.spec_from_file_location("assembler", ROOT / "scripts/assemble-sequence.py")
+        movie = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(movie)
+        rate = movie.frame_rate("24000/1001")
+        header = struct.pack(">II5B", 2, 1, 8, 6, 0, 0, 0)
+        # Sub filtering on the animation and None on the numbered still.
+        dark = zlib.compress(bytes([1, 0, 0, 0, 255, 255, 0, 0, 1]))
+        light = zlib.compress(bytes([0, 255, 255, 255, 255, 0, 0, 255, 255]))
+        movie.write_animation(self.root / "take.png", header, rate, [dark, light])
+        with (self.root / "frame-00000009.png").open("wb") as stream:
+            stream.write(movie.PNG)
+            for tag, data in [(b"IHDR", header), (b"IDAT", light), (b"IEND", b"")]:
+                movie.chunk(stream, tag, data)
+        edit = self.root / "cut.json"
+        clips = [{"source": "take.png", "frames": [0, 2], "reverse": True, "repeat": 2},
+                 {"source": "frame-{frame}.png", "frames": [9, 10], "repeat": 2,
+                  "transition": {"frames": 1}},
+                 {"source": "take.png", "frames": [0, 2],
+                  "transition": {"frames": 1, "type": "wipe-right"}}]
+        edit.write_text(json.dumps({"fps": str(rate), "clips": clips}))
+        program = read_edit(edit)
+        plan = edit_plan(*program)
+        self.assertEqual((plan["source_frames"], plan["frames"]), (3, 6))
+        self.assertEqual([t["frames"] for t in plan["transitions"]], [[3, 4], [4, 5]])
+        result = self.root / "edit.apng"
+        movie.assemble(None, result, None, None, [], None, None, program)
+        frames = list(movie.read_images(result, None))
+        self.assertEqual(len(frames), 6)
+        self.assertTrue(all(f[:2] == (header, rate) for f in frames))
+        self.assertEqual([frames[i][2] for i in (0, 1, 2, 5)], [light, dark, light, light])
+        # Half of white in linear light encodes to 188. Transparent red
+        # contributes no colour to the half-opaque blue.
+        self.assertEqual(zlib.decompress(frames[3][2]), bytes([0, 188, 188, 188, 255, 0, 0, 255, 128]))
+        self.assertEqual(zlib.decompress(frames[4][2]), bytes([0, 0, 0, 0, 255, 0, 0, 255, 255]))
+
+    def test_transition_directions_easing_and_strip_boundaries(self):
+        from sequence_edit import Transition
+        import sequence_transition as blend
+        for kind, expected in (("wipe-left", [0, 1]), ("wipe-right", [1, 0]),
+                               ("wipe-down", [1, 0]), ("wipe-up", [0, 1])):
+            values, vertical = blend.mask(Transition(1, kind), 1, 2, 2)
+            self.assertEqual(values, expected)
+            self.assertEqual(vertical, kind in ("wipe-down", "wipe-up"))
+        self.assertEqual(blend.mask(Transition(3, "dissolve", "smooth"), 1, 2, 2)[0], [0.15625])
+        self.assertEqual(blend.mask(Transition(1, "wipe-down", "linear", 1), 1, 2, 2)[0], [.75, .25])
+        w, h = 513, 129
+        header = struct.pack(">II5B", w, h, 8, 6, 0, 0, 0)
+        a = bytes([1, 10, 20, 255, 255]) + bytes([3, 7, 64, 0]) * (w - 1)
+        b = bytes([0]) + bytes([255, 215, 10, 95]) * w
+        before, after = [(header, 24, zlib.compress(row * h)) for row in (a, b)]
+        transition = Transition(3, "wipe-up", "smooth", .4)
+        result = blend.transition_image(before, after, transition, 2)
+        with patch.object(blend, "strip_processor", return_value=blend.scalar_strip):
+            self.assertEqual(result, blend.transition_image(before, after, transition, 2))
+        raw = zlib.decompress(result[2])
+        self.assertEqual(raw[:9], bytes([0, 10, 20, 255, 255, 13, 27, 63, 255]))
+        self.assertEqual(raw[-len(b):], b)
+
+    def test_transition_validation_and_atomic_output(self):
+        from sequence_edit import read_edit
+        spec = importlib.util.spec_from_file_location("assembler", ROOT / "scripts/assemble-sequence.py")
+        movie = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(movie)
+        edit, output = self.root / "cut.json", self.root / "cut.apng"
+        clip = {"source": "a.png", "frames": [0, 2]}
+        overlap = dict(clip, transition={"frames": 2})
+        for clips in [[overlap], [clip, overlap, overlap],
+                      [clip, dict(overlap, frames=[0, 1])], [dict(clip, frames=[0, 1]), overlap]]:
+            edit.write_text(json.dumps({"fps": 24, "clips": clips}))
+            with self.assertRaises(ValueError):
+                read_edit(edit)
+        for invalid in (None, {}, {"frames": True}, {"frames": 0}, {"frames": 1.5},
+                        {"frames": 1, "curve": "unknown"}, {"frames": 1, "feather": 0.5},
+                        {"frames": 1, "type": "wipe-down", "feather": 1.1},
+                        {"frames": 1, "type": "wipe-up", "feather": False},
+                        {"frames": 1, "type": "cross"}, {"frames": 1, "unknown": 1}):
+            edit.write_text(json.dumps({"fps": 24, "clips": [clip, dict(clip, transition=invalid)]}))
+            with self.assertRaises(ValueError):
+                read_edit(edit)
+        edit.write_text(json.dumps({"fps": 24, "clips": [clip, dict(clip, transition={"frames": 1})]}))
+        header = struct.pack(">II5B", 1, 1, 8, 6, 0, 0, 0)
+        valid = zlib.compress(bytes([0, 1, 2, 3, 255]))
+        for bad in (zlib.compress(bytes(4)), zlib.compress(bytes(6)), zlib.compress(bytes([2]*5)),
+                    valid[:-1], valid + valid, b"corrupt"):
+            source = self.root / "a.png"
+            source.unlink(missing_ok=True)
+            movie.write_animation(source, header, 24, [valid, bad])
+            with self.assertRaises(ValueError):
+                movie.assemble(None, output, None, None, [], None, None, read_edit(edit))
+            self.assertFalse(output.exists())
+            self.assertFalse(list(self.root.glob(".sirius-*")))
 
     def test_restartable_sequence_workers_verify_and_repartition(self):
         job, args = self.sequence_fixture()
@@ -704,23 +804,32 @@ with open(sys.argv[3], 'a+b', buffering=0) as stream:
         popen = subprocess.Popen
 
         def encoder(command, **kwargs):
-            self.assertEqual(command[command.index("-framerate") + 1], "24000/1001")
             self.assertIn("copy", command)
+            if "sha256" in command:
+                path = command[command.index("-i") + 1]
+                return popen([sys.executable, "-c",
+                              "import hashlib, pathlib, sys; print('SHA256=' + "
+                              "hashlib.sha256(pathlib.Path(sys.argv[1]).read_bytes()).hexdigest())",
+                              path], **kwargs)
+            self.assertEqual(command[command.index("-framerate") + 1], "24000/1001")
             return popen([sys.executable, str(fake), command[-1]], **kwargs)
 
         with patch.object(assembler.shutil, "which", return_value="ffmpeg"), patch.object(
                 assembler.subprocess, "Popen", side_effect=encoder):
-            for count in (1, 2):
+            for count, damage in [(1, False), (2, True), (None, True), (None, False), (2, False)]:
+                report = "progress=end" if count is None else f"frame={count}\nprogress=end"
                 fake.write_text("import pathlib, sys\n"
-                                "pathlib.Path(sys.argv[1]).write_bytes(sys.stdin.buffer.read())\n"
-                                f"print('frame={count}\\nprogress=end')\n", encoding="utf-8")
-                if count == 1:
+                                "data = sys.stdin.buffer.read()\n"
+                                f"pathlib.Path(sys.argv[1]).write_bytes(data[:-1] if {damage} else data)\n"
+                                f"print({report!r})\n", encoding="utf-8")
+                if count == 1 or damage:
                     with self.assertRaisesRegex(ValueError, "incomplete"):
                         assembler.assemble(source, target, None, None, [], None, None)
                     self.assertFalse(target.exists())
                 else:
                     assembler.assemble(source, target, None, None, [], None, None)
                     self.assertEqual(target.read_bytes().count(assembler.PNG), 2)
+                    target.unlink()
                 self.assertFalse(list(self.root.glob(".sirius-*")))
 
     def run_fake(self, body):

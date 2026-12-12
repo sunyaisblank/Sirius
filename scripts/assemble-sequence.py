@@ -3,8 +3,9 @@
 
 import argparse
 from array import array
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from fractions import Fraction
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -15,6 +16,7 @@ import tempfile
 import zlib
 
 from sequence_edit import edit_plan, read_edit
+from sequence_transition import transition_image
 
 
 PNG = b"\x89PNG\r\n\x1a\n"
@@ -83,35 +85,55 @@ def read_pixels(stream, index):
     return pixels
 
 
-def edited_images(rate, clips):
-    animations = {}
+def clip_images(rate, clip, animations):
+    source, first, end, reverse, repeat, _ = clip
     previous = None
-    for source, first, end, reverse, repeat in clips:
-        numbered = "{frame}" in source.name
-        if not numbered:
-            if source not in animations:
-                # Validate the complete stream once, including unused frames and IEND.
-                offsets = array("Q")
-                for header, fps, _ in read_images(source, None, offsets):
-                    if fps != rate:
-                        raise ValueError(f"{source}: frame rate changed")
-                animations[source] = header, offsets
-            header, offsets = animations[source]
-            if end > len(offsets):
-                raise ValueError(f"{source}: edit exceeds animation length")
-        indices = range(end - 1, first - 1, -1) if reverse else range(first, end)
-        with nullcontext() if numbered else source.open("rb") as stream:
-            for _ in range(repeat):
-                for index in indices:
-                    if previous != (source, index):
-                        if numbered:
-                            # Exhaust the reader so the final CRC and trailing data are checked.
-                            image, = sources(source, (index, index + 1), rate, [])
-                        else:
-                            stream.seek(offsets[index])
-                            image = header, rate, read_pixels(stream, index)
-                        previous = source, index
-                    yield image
+    numbered = "{frame}" in source.name
+    if not numbered:
+        if source not in animations:
+            # Validate the complete stream once, including unused frames and IEND.
+            offsets = array("Q")
+            for header, fps, _ in read_images(source, None, offsets):
+                if fps != rate:
+                    raise ValueError(f"{source}: frame rate changed")
+            animations[source] = header, offsets
+        header, offsets = animations[source]
+        if end > len(offsets):
+            raise ValueError(f"{source}: edit exceeds animation length")
+    indices = range(end - 1, first - 1, -1) if reverse else range(first, end)
+    with nullcontext() if numbered else source.open("rb") as stream:
+        for _ in range(repeat):
+            for index in indices:
+                if previous != (source, index):
+                    if numbered:
+                        # Exhaust the reader so the final CRC and trailing data are checked.
+                        image, = sources(source, (index, index + 1), rate, [])
+                    else:
+                        stream.seek(offsets[index])
+                        image = header, rate, read_pixels(stream, index)
+                    previous = source, index
+                yield image
+
+
+def edited_images(rate, clips):
+    # Stop at the start of each outgoing overlap. The next clip consumes
+    # that tail alongside its own head, without buffering the overlap.
+    animations = {}
+    current = None
+    try:
+        for i, clip in enumerate(clips):
+            previous, current = current, clip_images(rate, clip, animations)
+            incoming = clip.transition.frames
+            outgoing = clips[i + 1].transition.frames if i + 1 < len(clips) else 0
+            if previous is not None:
+                with closing(previous):
+                    for step in range(1, incoming + 1):
+                        yield transition_image(next(previous), next(current), clip.transition, step)
+            for _ in range(clip.duration - incoming - outgoing):
+                yield next(current)
+    finally:
+        if current is not None:
+            current.close()
 
 
 def sources(pattern, frames, fps, append):
@@ -156,6 +178,30 @@ def write_animation(path, header, fps, images):
         chunk(stream, b"acTL", struct.pack(">II", index + 1, 0))
 
 
+class PngStream:
+    """Hash exactly the concatenated PNG packets sent to the MOV muxer."""
+
+    def __init__(self, stream):
+        self.stream = stream
+        self.digest = hashlib.sha256()
+
+    def write(self, data):
+        self.stream.write(data)
+        self.digest.update(data)
+
+    def verify(self, executable, path):
+        # Stream copy may omit frame= entirely in FFmpeg's progress report.
+        # Demux without decoding. Each packet includes PNG framing and CRCs.
+        command = [executable, "-hide_banner", "-loglevel", "error", "-nostdin", "-xerror",
+                   "-i", str(path), "-map", "0:v:0", "-c:v", "copy",
+                   "-f", "hash", "-hash", "sha256", "pipe:1"]
+        result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        expected = b"SHA256=" + self.digest.hexdigest().encode("ascii")
+        if result.returncode or result.stdout.strip() != expected:
+            raise ValueError("incomplete FFmpeg export: MOV packet digest mismatch " +
+                             result.stderr[:2048].decode(errors="replace"))
+
+
 def write_video(path, header, fps, images, threads, crf):
     codec = ["-c:v", "copy"]
     if path.suffix == ".mp4":
@@ -182,7 +228,8 @@ def write_video(path, header, fps, images, threads, crf):
     with tempfile.TemporaryFile(dir=path.parent) as log, tempfile.TemporaryFile(dir=path.parent) as report:
         with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=report, stderr=log) as process:
             try:
-                with process.stdin as stream:
+                with process.stdin as pipe:
+                    stream = PngStream(pipe) if path.suffix == ".mov" else pipe
                     for count, pixels in enumerate(images, 1):
                         stream.write(PNG)
                         chunk(stream, b"IHDR", header)
@@ -198,9 +245,12 @@ def write_video(path, header, fps, images, threads, crf):
         log.seek(0)
         report.seek(0)
         progress = dict(line.strip().split(b"=", 1) for line in report if b"=" in line)
+        copied = isinstance(stream, PngStream)
         if (process.returncode or progress.get(b"progress") != b"end" or
-                int(progress.get(b"frame", -1)) != count):
+                ((not copied or b"frame" in progress) and int(progress.get(b"frame", -1)) != count)):
             raise ValueError("incomplete FFmpeg export: " + log.read(2048).decode(errors="replace"))
+        if copied:
+            stream.verify(executable, path)
 
 
 def assemble(pattern, output, frames, fps, append, threads, crf, edit=None):

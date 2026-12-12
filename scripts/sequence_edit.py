@@ -2,6 +2,47 @@
 
 from fractions import Fraction
 import json
+from pathlib import Path
+from typing import NamedTuple
+
+
+class Transition(NamedTuple):
+    frames: int
+    kind: str = "dissolve"
+    curve: str = "linear"
+    feather: float = 0
+
+
+class Clip(NamedTuple):
+    source: Path
+    first: int
+    end: int
+    reverse: bool
+    repeat: int
+    transition: Transition = Transition(0)
+
+    @property
+    def duration(self):
+        return (self.end - self.first) * self.repeat
+
+
+def read_transition(value):
+    if not isinstance(value, dict) or set(value) - {"frames", "type", "curve", "feather"}:
+        raise ValueError("expected a transition with frames and optional type, curve and feather")
+    frames = value.get("frames")
+    if type(frames) is not int or not 1 <= frames <= 100_000_000:
+        raise ValueError("transition requires a positive integer frame count")
+    kind = value.get("type", "dissolve")
+    if kind not in ("dissolve", "wipe-left", "wipe-right", "wipe-up", "wipe-down"):
+        raise ValueError("unknown transition type")
+    curve = value.get("curve", "linear")
+    if curve not in ("linear", "smooth"):
+        raise ValueError("transition curve must be linear or smooth")
+    feather = value.get("feather", 0)
+    if (type(feather) not in (int, float) or not 0 <= feather <= 1
+            or ("feather" in value and kind == "dissolve")):
+        raise ValueError("feather requires a wipe and a width in [0, 1]")
+    return Transition(frames, kind, curve, feather)
 
 
 def unique_fields(pairs):
@@ -30,8 +71,8 @@ def read_edit(path):
     clips = []
     total = 0
     for i, clip in enumerate(document["clips"]):
-        if not isinstance(clip, dict) or set(clip) - {"source", "frames", "reverse", "repeat"}:
-            raise ValueError(f"clip {i}: expected source, frames and optional reverse and repeat")
+        if not isinstance(clip, dict) or set(clip) - {"source", "frames", "reverse", "repeat", "transition"}:
+            raise ValueError(f"clip {i}: expected source, frames and optional reverse, repeat and transition")
         name, frames = clip.get("source"), clip.get("frames")
         reverse, repeat = clip.get("reverse", False), clip.get("repeat", 1)
         if not isinstance(name, str) or not name:
@@ -48,20 +89,33 @@ def read_edit(path):
         if type(reverse) is not bool or type(repeat) is not int or repeat < 1:
             raise ValueError(f"clip {i}: expected boolean reverse and positive integer repeat")
         first, end = frames
-        total += (end - first) * repeat
+        transition = read_transition(clip["transition"]) if "transition" in clip else Transition(0)
+        current = Clip(source, first, end, reverse, repeat, transition)
+        if transition.frames:
+            if not clips:
+                raise ValueError("first clip cannot have an incoming transition")
+            previous = clips[-1]
+            if (transition.frames > current.duration or
+                    previous.transition.frames + transition.frames > previous.duration):
+                raise ValueError(f"clip {i}: overlapping transitions or insufficient frames")
+        total += current.duration - transition.frames
         if total > 100_000_000:
             raise ValueError("edited duration exceeds 100000000 frames")
-        clips.append((source, first, end, reverse, repeat))
+        clips.append(current)
     return rate, clips
 
 
 def edit_plan(rate, clips):
     # Merge intervals without expanding repeats or allocating per output frame.
     ranges = {}
+    transitions = []
     total = 0
-    for source, first, end, _, repeat in clips:
-        ranges.setdefault(str(source), []).append((first, end))
-        total += (end - first) * repeat
+    for index, clip in enumerate(clips):
+        if clip.transition.frames:
+            transitions.append({"clip": index, "type": clip.transition.kind,
+                                "frames": [total - clip.transition.frames, total]})
+        ranges.setdefault(str(clip.source), []).append((clip.first, clip.end))
+        total += clip.duration - clip.transition.frames
     distinct = 0
     for source, intervals in ranges.items():
         merged = []
@@ -72,4 +126,7 @@ def edit_plan(rate, clips):
                 merged.append([first, end])
         ranges[source] = merged
         distinct += sum(end - first for first, end in merged)
-    return {"fps": str(rate), "frames": total, "source_frames": distinct, "ranges": ranges}
+    plan = {"fps": str(rate), "frames": total, "source_frames": distinct, "ranges": ranges}
+    if transitions:
+        plan["transitions"] = transitions
+    return plan

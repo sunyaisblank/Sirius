@@ -1048,7 +1048,7 @@ python3 scripts/assemble-sequence.py renders/timeline/preview.png \
 
 Both numbered frames and animations support these destinations.
 
-- `.png` or `.apng` preserves compressed RGBA frames using Python alone.
+- `.png` or `.apng` preserves compressed RGBA frames outside transitions using Python alone.
 - `.mov` copies the PNG frames into a QuickTime container with alpha intact.
 - `.mp4` encodes RGB without alpha as limited-range BT.709 YUV 4:2:0 with
   sRGB transfer and H.264 (libx264). Both dimensions must be even.
@@ -1056,7 +1056,9 @@ Both numbered frames and animations support these destinations.
   sets the filter and encoder pool sizes. These are the defaults.
 
 MOV and MP4 require FFmpeg on PATH or the optional Python package
-`imageio-ffmpeg`. Video encoding needs additional codec buffers.
+`imageio-ffmpeg`. Before publishing a MOV, the assembler reads its PNG
+packets back through FFmpeg and verifies their SHA-256 against the input
+stream. Video encoding needs additional codec buffers.
 Use the source frames for scientific comparisons.
 
 Use a top-level `fps`, optional `shutter`, and ordered `shots` array.
@@ -1116,6 +1118,43 @@ existing 1080p APNGs with newly rendered frames. All dimensions and rates
 must match. The assembler validates every APNG once and keeps eight bytes
 of seek offsets per source frame, plus working image buffers. Output can be
 APNG, MOV or MP4. The original numbered frames and linear EXRs stay intact.
+
+#### Dissolves and wipes
+
+Add a `transition` to the incoming clip to overlap its first frames with
+the end of the previous clip. The [Kerr light edit](scripts/edits/kerr-light.json)
+uses a 12-frame dissolve and a 24-frame soft wipe. Its three source shots
+total 240 frames and play for 204 frames (8.5 seconds at 24 fps).
+The [1080p edit](scripts/edits/kerr-light-hd.json) combines two animations
+and a numbered sequence. Both examples need the source renders listed in
+their edit files.
+
+```json
+{"source": "take.png", "frames": [0, 96],
+ "transition": {"frames": 24, "type": "wipe-left", "curve": "smooth", "feather": 0.3}}
+```
+
+- `type` defaults to `dissolve`. The wipes are `wipe-left`, `wipe-right`,
+  `wipe-up` and `wipe-down`, named for the direction of travel.
+- `curve` is `linear` by default. Use `smooth` for a gradual start and stop.
+- On wipes, `feather` ranges from 0 (a hard edge) to 1 (the whole width
+  or height). It defaults to 0.
+- `frames` is a positive integer. A transition applies once after clip
+  reversal and repetition. The first clip cannot have one. The two ends
+  of a clip must have enough frames for their combined overlaps.
+
+```bash
+python3 scripts/assemble-sequence.py --edit scripts/edits/kerr-light.json --plan
+python3 scripts/assemble-sequence.py --edit scripts/edits/kerr-light.json -o renders/light.png
+```
+
+The plan lists overlap ranges on the output timeline and retains all
+source frames needed by both sides. Only overlapping images are decoded
+and recompressed. The blend uses linear display light and premultiplied
+alpha after the original exposures have been tone mapped. Keep the
+scene-linear EXRs for scientific comparisons. NumPy is optional and
+accelerates large blends. The standard-library path uses the same transfer
+thresholds and weights.
 
 #### Camera motion blur
 

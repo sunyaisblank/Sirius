@@ -1,0 +1,10 @@
+{
+  "fps": 24,
+  "clips": [
+    {"source": "../../renders/kerr-atmosphere/atmosphere-1080p.png", "frames": [0, 96]},
+    {"source": "../../renders/kerr-edit-hd/frame-{frame}.png", "frames": [0, 44],
+     "transition": {"frames": 16, "curve": "smooth"}},
+    {"source": "../../renders/kerr-dynamics/temperature-1080p.png", "frames": [0, 96],
+     "transition": {"frames": 16, "type": "wipe-right", "curve": "smooth", "feather": 0.45}}
+  ]
+}
