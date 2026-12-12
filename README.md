@@ -400,7 +400,9 @@ sirius --json render --cpu -m Kerr -a 0.9 -w 1920 -h 1080 -s 4 \
 The plan counts adjacent identical shutter poses once per frame and
 predicts one map build and 183 hits for this orbit. Each `--frames` range
 or `--shot` selection starts cold unless you supply a compatible map.
-With the requested budget, the plan reports how many shutter frames can
+Without a budget the plan estimates a single resident map. With a budget,
+`peak_map_bytes_if_enabled` reports the peak combined size of resident
+sample arrays. The plan also reports how many shutter frames can
 run in a single pass (`batched_shutter_frames`) and the peak extra storage
 for a full-frame shutter accumulator (`shutter_accumulator_bytes`).
 Estimates assume one process and a stable backend and device. Frame
@@ -410,9 +412,9 @@ The first pose traces the full scene at azimuth zero. Each subsequent pose
 reuses the stationary disk radiance and transforms each escaped ray into
 the new local observer frame before filtering the sky texture. This
 preserves the individual spatial and shutter samples. Changing distance,
-optics, velocity, sampling, disk or metric settings requires a fresh map.
-Display exposure can vary freely. By default each process builds its own
-map.
+optics, velocity, sampling, disk or metric settings selects a different
+map. Returning to a previous configuration reuses its map if still resident.
+Display exposure can vary freely. Each process owns its own cache.
 
 Inclination can also vary on disk-free, zero-spin shots in the supported
 Kerr-Schild metrics. The [four-second arc](scripts/scenes/schwarzschild-arc.json) sweeps
@@ -515,7 +517,9 @@ holds. The near sky then dims as the camera moves. Each ray takes the
 gain of its endpoint before spatial sampling and shutter averaging, so
 the transition also works at pixels straddling the throat.
 
-`--orbit-cache-mib` limits the host memory for one map. At 40 bytes per
+`--orbit-cache-mib` limits the combined host storage for ray records.
+Sirius retains up to 32 maps and evicts the least recently used maps
+before allocating space for a new one. At 40 bytes per
 pixel per spatial sample, 1920 × 1080 at 4 spp needs 317 MiB, in addition
 to the render buffers and any shutter accumulator. The render declines
 before starting if the budget is insufficient. CLI JSON reports builds and
@@ -746,9 +750,12 @@ The frame centre sets the count for every shutter phase, including those
 before the key. Shots without the track use the configured `-s` value.
 
 The [sampling example](scripts/scenes/ellis-sampling.json) trades spatial
-samples for temporal samples during a camera roll. Changing the spatial
-count rebuilds the orbit map. The plan prices the largest map in the
-selected range and checks the budget before rendering. Select a range
+samples for temporal samples during a camera roll. Each spatial count
+uses its own map. At 256 × 144, the 16, 4 and 2 spp maps together need
+31 MiB rounded up. With 31 MiB, all three stay resident and require
+22 traced samples per pixel across the clip. With 23 MiB, the final
+16 spp map must be rebuilt and the total rises to 38. The plan checks
+that the largest individual map fits before rendering. Select a range
 with a constant count and compatible geometry to import or export one map.
 
 To vary motion blur within one shot, add either of these tracks to a

@@ -399,15 +399,22 @@ exposure by the total weight across all pose groups. Cache hits count
 distinct pose runs served without a trace. Progress and preview callbacks operate on finished exposure tiles.
 Other shutters use separate linear renders and a full-frame accumulator.
 
-Each process keeps one map keyed by the reference camera, scene, sample
+Each process keeps maps keyed by the reference camera, scene, sample
 count, dimensions and backend. The reference drops arrival time and
 azimuth and fixes inclination at π/2 for spherical maps only.
 The device key also binds the
 selected inventory, precision and spherical continuation policy. A fresh
 range uses the same zero-azimuth trace as a full run. An exclusive session
-owns the map while its workers fill disjoint sample slots. Only completion
-publishes a new key. Changing a key discards the old map before growing the
-buffer. Cancellation and failure cannot publish an incomplete map.
+owns the cache while its workers fill disjoint sample slots. The planner
+and renderer use the same least-recently-used order. Before allocating
+an exact-size sample array they evict enough entries to meet the combined
+record budget and a 32-map limit on metadata and lookup work. Plans only
+keep identities and byte counts. With no budget specified, a plan assumes
+one resident map. A hit promotes the existing array without copying it.
+Cancellation or failure removes a pending build before releasing the lease.
+Saving requires a successful selection, so it cannot accidentally export
+an older survivor of a failed build. Import replaces the cache with one
+locked map. Verification alone leaves the resident set unchanged.
 
 Map persistence uses the same normalized key as in-memory reuse.
 The v1 header encodes the requested key with exact hexadecimal floating

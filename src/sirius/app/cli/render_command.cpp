@@ -670,9 +670,11 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     std::shared_ptr<render::OrbitCache> orbit_cache;
     std::uint64_t map_bytes = 0, poses = 0, builds = 0, samples = 0;
     std::uint64_t map_samples = 0;
-    int last_map_spp = 0;
+    // Scene, dimensions and backend are fixed across this program. Use
+    // the renderer's eviction order without allocating any ray records.
+    struct Estimate {};
+    render::OrbitMapSet<std::pair<render::SessionCamera, int>, Estimate> maps(orbit_budget_);
     std::optional<std::string> cache_issue;
-    std::optional<render::SessionCamera> last_map;
     bool spherical = false;
     int shutter_frames = 0, batched_frames = 0;
     std::vector<std::pair<int, int>> pose_runs, spatial_runs;
@@ -720,13 +722,13 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         const auto errors = ConfigLoader::Validate(shot);
         if (!errors.empty()) return fail("frame " + std::to_string(index) + ": " + errors.front());
         const int spp = shot.render.samples_per_pixel;
+        const auto bytes =
+            render::OrbitCache::RequiredBytes(shot.render.width, shot.render.height, spp);
         if (orbit_budget_ || plan_sequence_) {
-            const auto bytes =
-                render::OrbitCache::RequiredBytes(shot.render.width, shot.render.height, spp);
             if (orbit_budget_ && bytes > orbit_budget_)
                 return fail("frame " + std::to_string(index) + ": orbit cache requires " +
                             std::to_string(bytes) + " bytes");
-            map_bytes = std::max(map_bytes, static_cast<std::uint64_t>(bytes));
+            map_bytes = std::max(map_bytes, bytes);
         }
         const auto& info = sequence->ShotAt(index);
 #ifdef SIRIUS_HAS_VULKAN_BACKEND
@@ -773,12 +775,10 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             // A different spatial pattern invalidates the ray map even at a fixed pose.
             const auto reference = render::OrbitCache::ReferenceCamera(*camera, spherical);
             if (shutter_reference != reference) shutter_reference.reset();
-            if (last_map != reference || last_map_spp != spp) {
+            if (!maps.Select({reference, spp}, bytes)) {
                 ++builds;
                 map_samples += spp;
             }
-            last_map_spp = spp;
-            last_map = reference;
         }
         // Count adjacent equal shutter poses just once. The full sequence
         // fits in 64 bits per pixel even with 4096 x 4096 samples per frame.
@@ -812,7 +812,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     if (load_map_) {
         auto session = MakeSessionConfig(sample(first));
         if (!session) return fail(session.error().Description());
-        static_cast<render::SessionCamera&>(*session) = *last_map;
+        static_cast<render::SessionCamera&>(*session) = maps.CurrentKey().first;
         session->disk_spots = sequence->DiskSpots();
         session->orbit_cache = orbit_cache;
         if (auto issue = orbit_cache->Load(*session, *map_path_, plan_sequence_))
@@ -833,6 +833,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             cache["symmetry"] = spherical ? "spherical" : "axial";
             cache["map_bytes"] = map_bytes;
             cache["minimum_mib"] = mib;
+            cache["peak_map_bytes_if_enabled"] = maps.PeakBytes();
             cache["builds_if_enabled"] = builds;
             cache["traced_samples_per_pixel_if_enabled"] = map_samples;
             cache["hits_if_enabled"] = poses - builds;
@@ -867,8 +868,9 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
                 std::cout << "Orbit cache unavailable. " << *cache_issue << '\n';
             else
                 std::cout << "Orbit cache " << (orbit_budget_ ? "enabled" : "optional") << ", "
-                          << mib << " MiB minimum, " << builds << " builds and " << poses - builds
-                          << " hits, " << map_samples << " traced samples per pixel if enabled\n";
+                          << mib << " MiB minimum, " << maps.PeakBytes() << " peak map bytes, "
+                          << builds << " builds and " << poses - builds << " hits, " << map_samples
+                          << " traced samples per pixel if enabled\n";
         }
         return 0;
     }

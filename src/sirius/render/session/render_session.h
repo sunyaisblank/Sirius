@@ -1,5 +1,6 @@
 #pragma once
 
+#include "sirius/base/contracts.h"
 #include "sirius/base/error.h"
 
 // FSM-based CPU render session: owns tile scheduling, progress tracking, the
@@ -40,14 +41,17 @@
 #include "sirius/core/spherical_sky_frame.h"
 #include "sirius/core/starfield.h"  // Starfield configuration.
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
 #include <functional>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <numbers>
 #include <optional>
+#include <span>
 #include <string>
 #include <thread>
 #include <utility>
@@ -134,8 +138,63 @@ struct SessionCamera {
 
 struct SessionConfig;
 
-// One sequence-local transfer map. Its exclusive owner writes disjoint
-// sample slots and only a completed render makes the map reusable.
+// The CLI prices the same variable-size LRU as the rendering worker, with
+// empty payloads. Bound metadata and lookup work even for tiny maps in long
+// programs. A zero planning budget estimates the single-map baseline.
+template <class Identity, class Storage>
+class OrbitMapSet {
+  public:
+    explicit OrbitMapSet(std::uint64_t budget) : budget_(budget) {}
+    bool Contains(const Identity& key) const {
+        return std::any_of(entries_.begin(), entries_.end(),
+                           [&](const Entry& e) { return e.key == key; });
+    }
+    // The caller checks that one map fits before selecting it. Evict before
+    // allocating the new payload, including on a transition to a larger map.
+    bool Select(const Identity& key, std::uint64_t bytes) {
+        SIRIUS_PRE(bytes > 0 && (!budget_ || bytes <= budget_));
+        for (auto it = entries_.begin(); it != entries_.end(); ++it) {
+            if (it->key == key) {
+                entries_.splice(entries_.begin(), entries_, it);
+                return true;
+            }
+        }
+        while (!entries_.empty() &&
+               (entries_.size() >= 32 || !budget_ || bytes > budget_ - used_)) {
+            used_ -= entries_.back().bytes;
+            entries_.pop_back();
+        }
+        entries_.emplace_front(key, bytes, Storage{});
+        used_ += bytes;
+        peak_ = std::max(peak_, used_);
+        return false;
+    }
+    void DiscardCurrent() {
+        used_ -= entries_.front().bytes;
+        entries_.pop_front();
+    }
+    void Clear() {
+        entries_.clear();
+        used_ = peak_ = 0;
+    }
+    bool Empty() const { return entries_.empty(); }
+    const Identity& CurrentKey() const { return entries_.front().key; }
+    Storage& Current() { return entries_.front().storage; }
+    std::uint64_t PeakBytes() const { return peak_; }
+
+  private:
+    struct Entry {
+        Identity key;
+        std::uint64_t bytes;
+        Storage storage;
+    };
+    const std::uint64_t budget_;
+    std::uint64_t used_ = 0, peak_ = 0;
+    std::list<Entry> entries_;
+};
+
+// The exclusive session lease covers selection, disjoint sample writes
+// and rollback of an unfinished map before another reader can observe it.
 class OrbitCache {
   public:
     static bool Spherical(const SessionConfig& config);
@@ -224,9 +283,10 @@ class OrbitCache {
     const std::size_t budget_;
     std::atomic_flag busy_{};
     std::atomic<std::uint64_t> hits_{0}, builds_{0};
-    std::optional<Key> key_;
+    OrbitMapSet<Key, std::unique_ptr<Sample[]>> maps_{budget_};
     bool imported_ = false;
-    std::vector<Sample> samples_;
+    bool pending_ = false;
+    bool exportable_ = false;
 };
 
 // Configuration consumed by the render session.
@@ -545,6 +605,7 @@ class RenderSession {
     std::optional<OrbitCache::Device> orbit_device_;
     std::optional<OrbitCache::Key> orbit_key_;
     OrbitCache* orbit_ = nullptr;
+    std::span<OrbitCache::Sample> orbit_samples_;
     bool reuse_orbit_ = false;
     bool replay_only_ = false;
     std::vector<double> spot_frequencies_;

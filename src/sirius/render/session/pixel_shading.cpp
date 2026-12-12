@@ -581,8 +581,7 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                     if (orbit_) {
                         const auto pixel =
                             static_cast<std::size_t>(py_coord) * config_.width + px_coord;
-                        slot =
-                            &orbit_->samples_[pixel * config_.samples_per_pixel + current_sample];
+                        slot = &orbit_samples_[pixel * config_.samples_per_pixel + current_sample];
                     }
                     const auto projection = camera_->ProjectFilmForObserver(
                         static_cast<double>(px_coord) + sample.image_u,
@@ -820,7 +819,7 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
                                 return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
                                                   "render cancelled");
                             PixelResult value;
-                            if (!ResolveOrbitSample(orbit_->samples_[slot + j], pose, value,
+                            if (!ResolveOrbitSample(orbit_samples_[slot + j], pose, value,
                                                     &colours[j % colours.size()]))
                                 return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
                                                   "invalid cached radiance");
@@ -837,7 +836,7 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
                         if (orbit_poses_.size() == 1) break;
                         // A hold in sky orientation only needs repeated work
                         // for pixels containing evolving disk events.
-                        const auto samples = std::span(orbit_->samples_).subspan(slot, spp);
+                        const auto samples = orbit_samples_.subspan(slot, spp);
                         if (std::ranges::none_of(samples, [&](const auto& event) {
                                 if (orbit_key_->metric == core::MetricId::MorrisThorne &&
                                     event.scale == OrbitCache::Sample::kOppositeSheet)

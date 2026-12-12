@@ -773,13 +773,13 @@ std::optional<std::string> OrbitCache::Load(const SessionConfig& config, const s
         return "incompatible orbit map header";
     base::detail::Sha256Accumulator hash;
     hash.Update({reinterpret_cast<const std::uint8_t*>(header.data()), header.size()});
-    std::vector<Sample> loaded;
+    std::unique_ptr<Sample[]> loaded;
     if (!verify_only) {
-        key_.reset();
+        maps_.Clear();
+        exportable_ = false;
         imported_ = false;
-        std::vector<Sample>().swap(samples_);
         try {
-            loaded.resize(count);
+            loaded = std::make_unique<Sample[]>(count);
         } catch (const std::bad_alloc&) {
             return "insufficient host memory for orbit map";
         }
@@ -805,9 +805,10 @@ std::optional<std::string> OrbitCache::Load(const SessionConfig& config, const s
         digest != hash.Finalize() || in.peek() != std::char_traits<char>::eof() || in.bad())
         return "invalid orbit map checksum or trailing data";
     if (!verify_only) {
-        samples_.swap(loaded);
-        key_ = key;
+        maps_.Select(key, count * sizeof(Sample));
+        maps_.Current() = std::move(loaded);
         imported_ = true;
+        exportable_ = true;
     }
     return {};
 }
@@ -815,24 +816,27 @@ std::optional<std::string> OrbitCache::Load(const SessionConfig& config, const s
 std::optional<std::string> OrbitCache::Save(const std::string& path) {
     if (busy_.test_and_set()) return "orbit cache already in use";
     OrbitLease lease{busy_};
-    if (!key_) return "saving requires a complete orbit map";
-    if (key_->device && !key_->device->unique_identity)
+    if (!exportable_ || maps_.Empty()) return "saving requires a complete orbit map";
+    const auto& key = maps_.CurrentKey();
+    const auto samples = std::span(maps_.Current().get(),
+                                   static_cast<std::size_t>(key.width) * key.height * key.spp);
+    if (key.device && !key.device->unique_identity)
         return "saving requires an unambiguous Vulkan device and driver";
     const auto temporary = path + ".partial";
     std::ofstream out(temporary, std::ios::binary | std::ios::noreplace);
     if (!out) return "cannot create orbit map staging file";
     MapStagingFile cleanup{temporary, out};
-    const auto header = MapHeader(*key_);
+    const auto header = MapHeader(key);
     base::detail::Sha256Accumulator hash;
     out.write(header.data(), header.size());
     hash.Update({reinterpret_cast<const std::uint8_t*>(header.data()), header.size()});
     RecordBatch batch;
-    for (std::size_t i = 0; i < samples_.size();) {
-        const auto n = std::min(batch.size(), samples_.size() - i);
+    for (std::size_t i = 0; i < samples.size();) {
+        const auto n = std::min(batch.size(), samples.size() - i);
         const auto bytes = n * sizeof(Record);
         for (std::size_t j = 0; j < n; ++j) {
             batch[j] = {};  // Clear unused wire fields on each reuse.
-            if (!TransferRecord(samples_[i + j], batch[j], false, *key_))
+            if (!TransferRecord(samples[i + j], batch[j], false, key))
                 return "invalid orbit map sample";
         }
         hash.Update({reinterpret_cast<const std::uint8_t*>(&batch), bytes});
@@ -881,7 +885,7 @@ OrbitCache::Key OrbitCache::MakeKey(const SessionConfig& config, std::optional<D
 bool OrbitCache::CanReplay(const SessionConfig& config, const Device& device) {
     if (busy_.test_and_set()) return false;
     OrbitLease lease{busy_};
-    return key_ == MakeKey(config, device);
+    return maps_.Contains(MakeKey(config, device));
 }
 
 base::Expected<void> RenderSession::PrepareOrbit() {
@@ -893,6 +897,9 @@ base::Expected<void> RenderSession::PrepareOrbit() {
         return base::Fail(base::ErrorDomain::kConfiguration, "prepare orbit cache",
                           "cache already in use by another render");
     orbit_ = &cache;
+    // An unsuccessful request must not make Save export a different,
+    // older map that happened to survive eviction.
+    cache.exportable_ = false;
     orbit_key_ = OrbitCache::MakeKey(config_, orbit_device_);
     const auto append_pose = [&](const SessionCamera& camera, double weight) {
         const auto phi = camera.observer_azimuth;
@@ -929,21 +936,18 @@ base::Expected<void> RenderSession::PrepareOrbit() {
     } else {
         append_pose(config_, 1);
     }
-    reuse_orbit_ = cache.key_ == orbit_key_;
-    if (!reuse_orbit_) {
-        // Recheck under the worker lease. A replay-only owner skipped kernel
-        // preparation, and an explicit import must never silently retrace.
-        if (replay_only_ || cache.imported_)
-            return base::Fail(base::ErrorDomain::kConfiguration, "prepare orbit cache",
-                              "orbit map no longer matches the requested scene or backend");
-        cache.key_.reset();
-        const auto count =
-            static_cast<std::size_t>(config_.width) * config_.height * config_.samples_per_pixel;
-        // Release the old map before growing to respect the requested limit.
-        if (count > cache.samples_.capacity())
-            std::vector<OrbitCache::Sample>().swap(cache.samples_);
-        cache.samples_.assign(count, {});
-    }
+    // A replay-only owner skipped kernel preparation. An explicit import
+    // must never silently trace a different key or fall back to another map.
+    if ((replay_only_ || cache.imported_) && !cache.maps_.Contains(*orbit_key_))
+        return base::Fail(base::ErrorDomain::kConfiguration, "prepare orbit cache",
+                          "orbit map no longer matches the requested scene or backend");
+    const auto count =
+        static_cast<std::size_t>(config_.width) * config_.height * config_.samples_per_pixel;
+    reuse_orbit_ = cache.maps_.Select(*orbit_key_, count * sizeof(OrbitCache::Sample));
+    cache.pending_ = !reuse_orbit_;
+    auto& storage = cache.maps_.Current();
+    if (!reuse_orbit_) storage = std::make_unique<OrbitCache::Sample[]>(count);
+    orbit_samples_ = {storage.get(), count};
     std::clog << "[Session] Orbit cache " << (reuse_orbit_ ? "hit" : "build") << " at azimuth "
               << config_.observer_azimuth << " rad" << std::endl;
     return {};
@@ -1698,12 +1702,14 @@ void RenderSession::RecordFailure(const base::Error& error) {
 void RenderSession::OnSessionEnd(SessionState state) {
     if (orbit_) {
         if (state == SessionState::Complete) {
+            orbit_->exportable_ = true;
             orbit_->hits_ += orbit_poses_.size() - (reuse_orbit_ ? 0 : 1);
-            if (!reuse_orbit_) {
-                orbit_->key_ = std::move(orbit_key_);
-                ++orbit_->builds_;
-            }
+            if (!reuse_orbit_) ++orbit_->builds_;
+        } else if (orbit_->pending_) {
+            orbit_->maps_.DiscardCurrent();
         }
+        orbit_samples_ = {};
+        orbit_->pending_ = false;
         orbit_->busy_.clear();
         orbit_ = nullptr;
     }

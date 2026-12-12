@@ -1592,7 +1592,7 @@ TEST(VulkanRenderSession, OrbitCacheSeparatesDeviceTransportFromCpuAndReusesEsca
     config.height = 2;
     config.samples_per_pixel = 1;
     config.write_output = false;
-    const auto cache = std::make_shared<OrbitCache>(OrbitCache::RequiredBytes(3, 2, 1));
+    const auto cache = std::make_shared<OrbitCache>(OrbitCache::RequiredBytes(3, 2, 2));
     config.orbit_cache = cache;
     auto texture = std::make_shared<StarfieldTexture>();
     RenderSession cpu(texture);
@@ -1607,10 +1607,20 @@ TEST(VulkanRenderSession, OrbitCacheSeparatesDeviceTransportFromCpuAndReusesEsca
     EXPECT_GT(initial->camera_batches, 0u);
     EXPECT_EQ(cache->Builds(), 2u);
     const auto first = display.SnapshotFloatData();
+    // Promote the older CPU map, then request the device map again.
+    auto host = config;
+    host.backend = RenderBackend::Cpu;
+    RenderSession revisit(texture);
+    ASSERT_TRUE(revisit.Configure(host));
+    ASSERT_EQ(revisit.Execute(), SessionState::Complete);
+    EXPECT_EQ(revisit.GetDisplayBuffer().SnapshotFloatData(),
+              cpu.GetDisplayBuffer().SnapshotFloatData());
+    EXPECT_EQ(cache->Hits(), 1u);
+    EXPECT_EQ(cache->Builds(), 2u);
     config.observer_azimuth = 0.43;
     const auto reused = RenderVulkanToDisplay(config, display, {}, {}, {}, texture);
     ASSERT_TRUE(reused) << reused.error().Description();
-    EXPECT_EQ(cache->Hits(), 1u);
+    EXPECT_EQ(cache->Hits(), 2u);
     EXPECT_EQ(reused->camera_batches, 0u);
     EXPECT_EQ(reused->accepted_intervals, 0u);
     EXPECT_EQ(reused->initialization_dispatches, 0);

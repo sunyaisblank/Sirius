@@ -628,6 +628,16 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     EXPECT_EQ(varying.at("orbit_cache").at("builds_if_enabled"), 3);
     EXPECT_EQ(varying.at("orbit_cache").at("traced_samples_per_pixel_if_enabled"), 6);
     EXPECT_EQ(varying.at("orbit_cache").at("hits_if_enabled"), 5);
+    EXPECT_EQ(varying.at("orbit_cache").at("peak_map_bytes_if_enabled"), 331776000);
+    const auto roomy = plan({"--orbit-cache-mib", "396"});
+    EXPECT_EQ(roomy.at("orbit_cache").at("minimum_mib"), 317);
+    EXPECT_EQ(roomy.at("orbit_cache").at("peak_map_bytes_if_enabled"), 414720000);
+    EXPECT_EQ(roomy.at("orbit_cache").at("builds_if_enabled"), 2);
+    EXPECT_EQ(roomy.at("orbit_cache").at("hits_if_enabled"), 6);
+    EXPECT_EQ(roomy.at("orbit_cache").at("traced_samples_per_pixel_if_enabled"), 5);
+    EXPECT_EQ(plan({"--orbit-cache-mib", "395"}).at("orbit_cache").at("builds_if_enabled"), 3);
+    EXPECT_FALSE(
+        plan({"--orbit-cache-mib", "396", "--orbit-map-out", file}).at("success").get<bool>());
     EXPECT_EQ(varying.at("orbit_cache").at("minimum_mib"), 317);
     EXPECT_FALSE(plan({"--orbit-cache-mib", "80"}).at("success").get<bool>());
     EXPECT_FALSE(

@@ -2529,6 +2529,86 @@ TEST(RenderSessionProbe, OrbitCacheFileVerifiesAndReplaysLinearDiskAndSky) {
     }
 }
 
+TEST(RenderSessionProbe, OrbitCacheBoundsPlanMetadataAndPromotesRecentViews) {
+    sirius::render::OrbitMapSet<int, int> views(1000);
+    for (int key = 0; key < 32; ++key) {
+        EXPECT_FALSE(views.Select(key, 1));
+        views.Current() = key;
+    }
+    EXPECT_TRUE(views.Select(0, 1));
+    EXPECT_FALSE(views.Select(32, 1));
+    EXPECT_FALSE(views.Contains(1));
+    EXPECT_TRUE(views.Select(0, 1));
+    EXPECT_EQ(views.Current(), 0);
+    EXPECT_EQ(views.PeakBytes(), 32u);
+    EXPECT_FALSE(views.Select(33, 1000));
+    EXPECT_EQ(views.PeakBytes(), 1000u);
+    EXPECT_FALSE(views.Contains(0));
+    views.DiscardCurrent();
+    EXPECT_TRUE(views.Empty());
+}
+
+TEST(RenderSessionProbe, OrbitCacheRevisitsViewsAndEvictsByBytesInAccessOrder) {
+    using namespace sirius::render;
+    const ScopedTemporaryDirectory directory("sirius-orbit-residency");
+    auto texture = std::make_shared<StarfieldTexture>();
+    SessionConfig scene;
+    scene.metric_id = sirius::core::MetricId::MorrisThorne;
+    scene.black_hole_mass = 0;
+    scene.enable_disk = false;
+    scene.width = scene.height = 3;
+    scene.tile_size = 1;
+    scene.samples_per_pixel = 1;
+    scene.enable_parallel_rendering = false;
+    scene.write_output = false;
+    const auto unit = OrbitCache::RequiredBytes(3, 3, 1);
+    const auto cache = std::make_shared<OrbitCache>(3 * unit);
+    scene.orbit_cache = cache;
+    auto render = [&](float fov, int spp, bool cancel = false) {
+        scene.camera_fov = fov;
+        scene.samples_per_pixel = spp;
+        RenderSession session(texture);
+        EXPECT_TRUE(session.Configure(scene));
+        if (cancel)
+            session.SetProgressCallback([&](float, int, int, double) { (void)session.Cancel(); });
+        EXPECT_EQ(session.Execute(), cancel ? SessionState::Cancelled : SessionState::Complete)
+            << session.GetErrorMessage();
+        return session.GetDisplayBuffer().SnapshotFloatData();
+    };
+    const auto a = render(40, 1);
+    const auto b = render(45, 1);
+    EXPECT_NE(a, b);
+    EXPECT_EQ(render(40, 1), a);
+    const auto c = render(40, 2);  // Evicts B, leaving A resident.
+    EXPECT_NE(a, c);
+    EXPECT_EQ(render(40, 1), a);
+    EXPECT_EQ(cache->Builds(), 3u);
+    EXPECT_EQ(cache->Hits(), 2u);
+    EXPECT_EQ(render(45, 1), b);  // Evicts the two-sample map.
+    EXPECT_EQ(cache->Builds(), 4u);
+    render(50, 1, true);
+    EXPECT_TRUE(cache->Save((directory.path() / "cancelled.map").string()));
+    EXPECT_EQ(render(40, 1), a);
+    EXPECT_EQ(cache->Hits(), 3u);
+    render(50, 1);
+    EXPECT_EQ(cache->Builds(), 5u);
+    EXPECT_EQ(render(45, 1), b);
+    const auto file = (directory.path() / "current.map").string();
+    ASSERT_FALSE(cache->Save(file));
+    ASSERT_FALSE(cache->Load(scene, file, true));
+    EXPECT_EQ(render(40, 1), a);
+    EXPECT_EQ(cache->Hits(), 5u);
+    scene.camera_fov = 45;
+    ASSERT_FALSE(cache->Load(scene, file));
+    scene.camera_fov = 40;
+    RenderSession mismatch(texture);
+    ASSERT_TRUE(mismatch.Configure(scene));
+    EXPECT_EQ(mismatch.Execute(), SessionState::Failed);
+    EXPECT_EQ(render(45, 1), b);
+    EXPECT_EQ(cache->Hits(), 6u);
+    EXPECT_EQ(cache->Builds(), 5u);
+}
+
 TEST(RenderSessionProbe, OrbitCacheRejectsUnsupportedScenesAndDiscardsCancelledMap) {
     using sirius::render::OrbitCache;
     SessionConfig config;
