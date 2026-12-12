@@ -1103,6 +1103,7 @@ set_tests_properties(
     Sha256Tests.EmptyStringMatchesNistKnownAnswer
     Sha256Tests.AbcMatchesNistKnownAnswer
     Sha256Tests.MultiBlockPaddingMatchesNistKnownAnswer
+    Sha256Tests.CompleteBlocksMatchFragmentedUnalignedStreams
     Sha256Tests.FileStreamingMatchesTheSameKnownAnswer
     Sha256Tests.MillionByteFileMatchesNistKnownAnswerAcrossReadChunks
     PROPERTIES LABELS "Mandatory;Correctness"

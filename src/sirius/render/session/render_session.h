@@ -208,6 +208,8 @@ class OrbitCache {
         bool operator==(const Key&) const = default;
     };
     using Record = std::array<std::uint8_t, 40>;
+    using RecordBatch = std::array<Record, 1024>;
+    static_assert(sizeof(RecordBatch) == 40 * 1024);
     static bool TransferRecord(Sample&, Record&, bool reading, const Key& key);
     static Key MakeKey(const SessionConfig& config, std::optional<Device> device = {});
     static std::string MapHeader(const Key& key);

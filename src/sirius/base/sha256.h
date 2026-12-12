@@ -1,9 +1,11 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <filesystem>
 #include <fstream>
@@ -11,6 +13,12 @@
 #include <span>
 #include <string>
 #include <string_view>
+
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(_MSC_VER)
+#include <cpuid.h>
+#include <immintrin.h>
+#define SIRIUS_X86_SHA256 1
+#endif
 
 namespace sirius::base {
 namespace detail {
@@ -22,12 +30,24 @@ class Sha256Accumulator {
             return false;
         }
         total_bytes_ += input.size();
-        for (const std::uint8_t value : input) {
-            buffer_[buffer_size_++] = value;
-            if (buffer_size_ == buffer_.size()) {
-                Transform(buffer_);
-                buffer_size_ = 0;
-            }
+        if (input.empty()) return true;
+        if (buffer_size_) {
+            const auto prefix = std::min(input.size(), buffer_.size() - buffer_size_);
+            std::memcpy(buffer_.data() + buffer_size_, input.data(), prefix);
+            buffer_size_ += prefix;
+            if (buffer_size_ != buffer_.size()) return true;
+            Transform(buffer_);
+            buffer_size_ = 0;
+            input = input.subspan(prefix);
+        }
+        const auto whole = input.size() - input.size() % buffer_.size();
+        if (whole) {
+            Compress(input.first(whole));
+            input = input.subspan(whole);
+        }
+        if (!input.empty()) {
+            std::memcpy(buffer_.data(), input.data(), input.size());
+            buffer_size_ = input.size();
         }
         return true;
     }
@@ -71,7 +91,67 @@ class Sha256Accumulator {
         0xc67178f2U,
     };
 
-    void Transform(const std::array<std::uint8_t, 64>& block) {
+#ifdef SIRIUS_X86_SHA256
+    static bool SupportsSha() {
+        unsigned a, b, c, d;
+        if (!__get_cpuid(1, &a, &b, &c, &d) || !(c & bit_SSSE3) || !(c & bit_SSE4_1)) return false;
+        return __get_cpuid_count(7, 0, &a, &b, &c, &d) && (b & bit_SHA);
+    }
+
+    // Keep the chaining state in SHA256RNDS2 order across a run of complete
+    // blocks. All loads may be unaligned, including after a partial prefix.
+    __attribute__((target("sha,ssse3,sse4.1"))) void CompressSha(
+        std::span<const std::uint8_t> blocks) {
+        const auto swap = _mm_setr_epi8(3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
+        auto* first = reinterpret_cast<__m128i*>(state_.data());
+        auto* second = reinterpret_cast<__m128i*>(state_.data() + 4);
+        const auto abcd = _mm_shuffle_epi32(_mm_loadu_si128(first), 0xb1);
+        const auto efgh = _mm_shuffle_epi32(_mm_loadu_si128(second), 0x1b);
+        auto abef = _mm_alignr_epi8(abcd, efgh, 8);
+        auto cdgh = _mm_blend_epi16(efgh, abcd, 0xf0);
+        for (std::size_t i = 0; i < blocks.size(); i += 64) {
+            const auto saved_abef = abef;
+            const auto saved_cdgh = cdgh;
+            __m128i words[4]{};
+            for (int group = 0; group < 16; ++group) {
+                const int slot = group % 4;
+                if (group < 4) {
+                    const auto* bytes = blocks.data() + i + 16 * group;
+                    words[slot] = _mm_shuffle_epi8(
+                        _mm_loadu_si128(reinterpret_cast<const __m128i*>(bytes)), swap);
+                } else {
+                    // Four rolling vectors hold the last sixteen schedule words.
+                    const auto prev = words[(slot + 3) % 4];
+                    const auto w7 = _mm_alignr_epi8(prev, words[(slot + 2) % 4], 4);
+                    const auto partial = _mm_sha256msg1_epu32(words[slot], words[(slot + 1) % 4]);
+                    words[slot] = _mm_sha256msg2_epu32(_mm_add_epi32(partial, w7), prev);
+                }
+                const auto* k = kRoundConstants.data() + 4 * group;
+                const auto wk = _mm_add_epi32(words[slot],
+                                              _mm_loadu_si128(reinterpret_cast<const __m128i*>(k)));
+                cdgh = _mm_sha256rnds2_epu32(cdgh, abef, wk);
+                abef = _mm_sha256rnds2_epu32(abef, cdgh, _mm_shuffle_epi32(wk, 0x0e));
+            }
+            abef = _mm_add_epi32(abef, saved_abef);
+            cdgh = _mm_add_epi32(cdgh, saved_cdgh);
+        }
+        const auto a = _mm_shuffle_epi32(abef, 0x1b);
+        const auto b = _mm_shuffle_epi32(cdgh, 0xb1);
+        _mm_storeu_si128(first, _mm_blend_epi16(a, b, 0xf0));
+        _mm_storeu_si128(second, _mm_alignr_epi8(b, a, 8));
+    }
+#endif
+
+    void Compress(std::span<const std::uint8_t> blocks) {
+#ifdef SIRIUS_X86_SHA256
+        static const bool accelerated = SupportsSha();
+        if (accelerated) return CompressSha(blocks);
+#endif
+        for (std::size_t i = 0; i < blocks.size(); i += 64)
+            Transform(std::span<const std::uint8_t, 64>(blocks.data() + i, 64));
+    }
+
+    void Transform(std::span<const std::uint8_t, 64> block) {
         std::array<std::uint32_t, 64> words{};
         for (std::size_t index = 0; index < 16U; ++index) {
             const std::size_t offset = index * 4U;
@@ -131,6 +211,10 @@ class Sha256Accumulator {
     std::size_t buffer_size_ = 0;
     std::uint64_t total_bytes_ = 0;
 };
+
+#ifdef SIRIUS_X86_SHA256
+#undef SIRIUS_X86_SHA256
+#endif
 
 inline std::string Hex(const std::array<std::uint8_t, 32>& digest) {
     constexpr std::string_view kDigits = "0123456789abcdef";

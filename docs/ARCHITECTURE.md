@@ -374,6 +374,12 @@ sheet and precedes three binary64 unit direction components. The opposite
 sheet is valid only for traversing maps. Zero carries three binary32 radiance channels. Minus one carries
 two binary64 event coordinates and three binary32 disk quantities.
 Unused bytes are zero. A SHA-256 digest covers header and records.
+Loading, verification and saving stage at most 1,024 wire records
+(40 KiB) at a time. The final batch contributes exactly its occupied
+bytes. Every sample undergoes the same semantic checks during planning
+and loading. On x86-64 GCC and Clang builds, runtime CPU feature checks
+select SHA instructions for complete input blocks on supported machines.
+Partial blocks and padding use the portable implementation.
 The reader derives the record count from the validated scene and only
 publishes the key after checking the entire stream. Increment the format
 version whenever the wire layout, key interpretation, sampling, transport

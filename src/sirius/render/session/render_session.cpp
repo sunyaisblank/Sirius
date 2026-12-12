@@ -782,13 +782,21 @@ std::optional<std::string> OrbitCache::Load(const SessionConfig& config, const s
             return "insufficient host memory for orbit map";
         }
     }
-    for (std::size_t i = 0; i < count; ++i) {
-        Record record;
-        Sample scratch;
-        if (!in.read(reinterpret_cast<char*>(record.data()), record.size()) ||
-            !TransferRecord(verify_only ? scratch : loaded[i], record, true, key))
+    // Transfer bounded blocks of wire records. Validate every record even
+    // during plan-only verification and never retain pointers into the block.
+    RecordBatch batch;
+    for (std::size_t i = 0; i < count;) {
+        const auto n = std::min(batch.size(), count - i);
+        const auto bytes = n * sizeof(Record);
+        if (!in.read(reinterpret_cast<char*>(&batch), static_cast<std::streamsize>(bytes)))
             return "invalid orbit map sample";
-        hash.Update(record);
+        for (std::size_t j = 0; j < n; ++j) {
+            Sample scratch;
+            if (!TransferRecord(verify_only ? scratch : loaded[i + j], batch[j], true, key))
+                return "invalid orbit map sample";
+        }
+        hash.Update({reinterpret_cast<const std::uint8_t*>(&batch), bytes});
+        i += n;
     }
     std::array<std::uint8_t, 32> digest;
     if (!in.read(reinterpret_cast<char*>(digest.data()), digest.size()) ||
@@ -816,12 +824,19 @@ std::optional<std::string> OrbitCache::Save(const std::string& path) {
     base::detail::Sha256Accumulator hash;
     out.write(header.data(), header.size());
     hash.Update({reinterpret_cast<const std::uint8_t*>(header.data()), header.size()});
-    for (auto& sample : samples_) {
-        Record record{};
-        if (!TransferRecord(sample, record, false, *key_)) return "invalid orbit map sample";
-        hash.Update(record);
-        if (!out.write(reinterpret_cast<const char*>(record.data()), record.size()))
+    RecordBatch batch;
+    for (std::size_t i = 0; i < samples_.size();) {
+        const auto n = std::min(batch.size(), samples_.size() - i);
+        const auto bytes = n * sizeof(Record);
+        for (std::size_t j = 0; j < n; ++j) {
+            batch[j] = {};  // Clear unused wire fields on each reuse.
+            if (!TransferRecord(samples_[i + j], batch[j], false, *key_))
+                return "invalid orbit map sample";
+        }
+        hash.Update({reinterpret_cast<const std::uint8_t*>(&batch), bytes});
+        if (!out.write(reinterpret_cast<const char*>(&batch), static_cast<std::streamsize>(bytes)))
             return "cannot write orbit map";
+        i += n;
     }
     const auto digest = hash.Finalize();
     out.write(reinterpret_cast<const char*>(digest.data()), digest.size());
