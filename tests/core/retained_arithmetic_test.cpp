@@ -65,6 +65,36 @@ TEST(RetainedArithmetic, SmallTermsSurviveLargeSumsProductsAndDivision) {
     EXPECT_TRUE(std::isnan(invalid.lo));
 }
 
+TEST(RetainedArithmetic, ProductsCrossGuardedScaleWithoutDroppingLimbs) {
+    // Exact dyadic products on either side of both fast-path boundaries.
+    // The leading term survives even when the trailing term is subnormal.
+    for (const int exponent : {-1022, -901, -900, -899, 899, 900, 901, 1023}) {
+        const double scale = std::ldexp(1.0, exponent);
+        const double tail = std::ldexp(1.0, exponent - 54);
+        for (double sign : {-1.0, 1.0}) {
+            const Twofold a(sign * scale);
+            const Twofold b(1, 0x1p-54);
+            for (const auto product : {a * b, b * a}) {
+                EXPECT_EQ(product.hi, sign * scale) << exponent;
+                EXPECT_EQ(product.lo, sign * tail) << exponent;
+            }
+        }
+    }
+    const double tiny = std::numeric_limits<double>::denorm_min();
+    EXPECT_EQ((Twofold(0x1p-1022) * Twofold(0x1p-52)).Rounded(), tiny);
+    EXPECT_EQ((Twofold(tiny) * Twofold(0.5)).Rounded(), 0);
+    for (double zero : {0.0, -0.0}) {
+        const auto product = Twofold(zero) * Twofold(-1.0);
+        EXPECT_EQ(product.hi, 0);
+        EXPECT_FALSE(std::signbit(product.hi));
+        EXPECT_FALSE(std::signbit(product.lo));
+        EXPECT_FALSE(std::isfinite(
+            (Twofold(zero) * Twofold(std::numeric_limits<double>::infinity())).Rounded()));
+    }
+    EXPECT_FALSE(
+        std::isfinite((Twofold(std::numeric_limits<double>::max()) * Twofold(2.0)).Rounded()));
+}
+
 TEST(RetainedArithmetic, CartesianGradientMatchesIndependentRationalValues) {
     using Jet = FirstOrder3<Twofold>;
     const auto x = Jet::Variable(3, 0);

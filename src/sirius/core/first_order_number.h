@@ -3,6 +3,14 @@
 #include <array>
 #include <cmath>
 
+// Specialize the explicit fused residuals in retained Cartesian jets on
+// capable CPUs. Keep the ordinary expression contraction policy unchanged.
+#if defined(__GNUC__) && !defined(__clang__) && defined(__linux__) && defined(__x86_64__)
+#define SIRIUS_JET_FMA __attribute__((target_clones("fma", "default"), optimize("fp-contract=off")))
+#else
+#define SIRIUS_JET_FMA
+#endif
+
 namespace sirius::core {
 
 // Differentiate three Cartesian coordinates while retaining the arithmetic
@@ -28,19 +36,19 @@ struct FirstOrder3 {
         for (int i = 0; i < 3; ++i) result.gradient[i] = a.gradient[i] - b.gradient[i];
         return result;
     }
-    friend FirstOrder3 operator*(const FirstOrder3& a, const FirstOrder3& b) {
+    friend SIRIUS_JET_FMA FirstOrder3 operator*(const FirstOrder3& a, const FirstOrder3& b) {
         FirstOrder3 result(a.value * b.value);
         for (int i = 0; i < 3; ++i)
             result.gradient[i] = a.gradient[i] * b.value + a.value * b.gradient[i];
         return result;
     }
-    friend FirstOrder3 operator/(const FirstOrder3& a, const FirstOrder3& b) {
+    friend SIRIUS_JET_FMA FirstOrder3 operator/(const FirstOrder3& a, const FirstOrder3& b) {
         FirstOrder3 result(a.value / b.value);
         for (int i = 0; i < 3; ++i)
             result.gradient[i] = (a.gradient[i] - result.value * b.gradient[i]) / b.value;
         return result;
     }
-    friend FirstOrder3 sqrt(const FirstOrder3& a) {
+    friend SIRIUS_JET_FMA FirstOrder3 sqrt(const FirstOrder3& a) {
         using std::sqrt;
         FirstOrder3 result(sqrt(a.value));
         for (int i = 0; i < 3; ++i) result.gradient[i] = a.gradient[i] / (result.value * Scalar(2));
@@ -49,3 +57,5 @@ struct FirstOrder3 {
 };
 
 }  // namespace sirius::core
+
+#undef SIRIUS_JET_FMA

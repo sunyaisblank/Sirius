@@ -1016,6 +1016,7 @@ set_tests_properties(
 
 set_tests_properties(
     RetainedArithmetic.SmallTermsSurviveLargeSumsProductsAndDivision
+    RetainedArithmetic.ProductsCrossGuardedScaleWithoutDroppingLimbs
     RetainedArithmetic.CartesianGradientMatchesIndependentRationalValues
     RetainedArithmetic.CompleteCriticalMetricMatchesIndependentPrecisionWitnesses
     PROPERTIES LABELS "Mandatory;Correctness"

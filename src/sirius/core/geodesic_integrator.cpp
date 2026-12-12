@@ -730,9 +730,14 @@ bool EvaluateVariationStage(IMetric& metric, const Vec4& position, const WideVec
                         // rows and columns. Test the actual entry so moving
                         // metrics keep every represented time derivative.
                         const double entry = second[axis][mu][a][b];
-                        if (entry != 0.0)
-                            second_contraction[mu][axis] +=
-                                Twofold(entry) * 0.5 * tangent(a) * tangent(b);
+                        if (entry == 0.0) continue;
+                        // Scale the binary64 coefficient directly only where
+                        // halving is exact. Outside the normal range retain
+                        // the full product and its underflow handling.
+                        const auto half = std::abs(entry) >= 0x1p-1021 && std::isfinite(entry)
+                                              ? Twofold(entry * 0.5)
+                                              : Twofold(entry) * 0.5;
+                        second_contraction[mu][axis] += half * tangent(a) * tangent(b);
                     }
                 }
     }

@@ -279,8 +279,16 @@ Hessians. The metric evaluation counter records these 43 calls. Metrics
 requiring a finite-difference Hessian count the actual stencil samples.
 Independent public segment queries obtain their own geometry.
 
-The CPU reference uses twofold working Hamiltonian arithmetic. Both renderer
-paths share the 20,000-attempt render ceiling and the same host trace-domain,
+The CPU reference uses twofold working Hamiltonian arithmetic. A leading
+product in the guarded normal range proves both leading limbs finite and
+nonzero. Its residual comes from an explicit fused multiply-add. Extreme
+products retain all four separate limb products. On Linux x86-64, GCC
+dispatches the first-order metric arithmetic and RK45 contractions to FMA
+implementations on capable processors. Ordinary expression contraction
+remains disabled. The Hessian contraction halves a binary64 coefficient
+directly only when the scaled result is guaranteed normal.
+
+Both renderer paths share the 20,000-attempt render ceiling and the same host trace-domain,
 event and source owners. Uncharged, zero-cosmological-constant Kerr-family point
 scenes use the actual smooth camera and fixed pupil through adaptive detector
 subdivision and image-root refinement, retaining each image's frequency and

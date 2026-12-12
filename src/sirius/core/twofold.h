@@ -55,6 +55,13 @@ struct Twofold {
     // overflow and underflow. Extreme products retain the general fallback.
     static bool ProductRange(double p) { return std::abs(p) >= 0x1p-900 && std::abs(p) <= 0x1p900; }
 
+    // Keep the exceptional four-product path out of the inlined stage
+    // contractions. Its independently rounded terms cover extreme scales.
+    static Twofold ExtendedProduct(Twofold a, Twofold b) {
+        return (Product(a.hi, b.hi) + Product(a.hi, b.lo)) +
+               (Product(a.lo, b.hi) + Product(a.lo, b.lo));
+    }
+
   public:
     // Accurate double-word addition: Joldes, Muller and Popescu (2017),
     // Algorithm 5. Renormalize both the high and low error-free sums.
@@ -68,9 +75,11 @@ struct Twofold {
     friend SIRIUS_TWOFOLD_INLINE Twofold operator-(Twofold a) { return Raw(-a.hi, -a.lo); }
     friend SIRIUS_TWOFOLD_INLINE Twofold operator-(Twofold a, Twofold b) { return a + -b; }
     friend SIRIUS_TWOFOLD_INLINE Twofold operator*(Twofold a, Twofold b) {
-        if ((a.hi == 0 || b.hi == 0) && std::isfinite(a.hi) && std::isfinite(b.hi)) return {};
-        const auto leading = Product(a.hi, b.hi);
-        if (ProductRange(leading.hi)) {
+        const double high = a.hi * b.hi;
+        if (ProductRange(high)) {
+            // A nonzero normal product proves both factors finite and
+            // nonzero. Only the fallback needs the signed-zero checks.
+            const auto leading = Raw(high, std::fma(a.hi, b.hi, -high));
             if (a.lo == 0 && b.lo == 0) return leading;
             if (a.lo == 0) return FastSum(leading.hi, std::fma(a.hi, b.lo, leading.lo));
             if (b.lo == 0) return FastSum(leading.hi, std::fma(a.lo, b.hi, leading.lo));
@@ -79,8 +88,8 @@ struct Twofold {
             const double cross = a.hi * b.lo + a.lo * b.hi;
             return FastSum(leading.hi, std::fma(a.lo, b.lo, leading.lo + cross));
         }
-        return (Product(a.hi, b.hi) + Product(a.hi, b.lo)) +
-               (Product(a.lo, b.hi) + Product(a.lo, b.lo));
+        if (high == 0 && (a.hi == 0 || b.hi == 0)) return {};
+        return ExtendedProduct(a, b);
     }
     friend SIRIUS_TWOFOLD_INLINE Twofold operator*(Twofold a, double b) {
         if ((a.hi == 0 || b == 0) && std::isfinite(a.hi) && std::isfinite(b)) return {};
