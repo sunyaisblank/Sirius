@@ -17,6 +17,7 @@ import tempfile
 
 from operator_process import operator_interrupts, run_command
 from render import ROOT, preset_binary
+from sequence_edit import edit_plan, read_edit
 
 
 def digest(path):
@@ -272,12 +273,70 @@ class SharedMaps:
         self.loaded += 1
 
 
-def schedule(root, first, end, args, process, cuts=None):
+class EditRanges:
+    """Schedule selected frames contiguously but lock and publish absolute indices."""
+
+    def __init__(self, intervals):
+        self.starts = [0]
+        self.offsets = []
+        self.absolute = []
+        for first, end in intervals:
+            self.offsets.append(first - self.starts[-1])
+            self.absolute.append(first)
+            self.starts.append(self.starts[-1] + end - first)
+
+    def expand(self, chunks):
+        for low, high in chunks:
+            index = bisect_right(self.starts, low) - 1
+            while low < high:
+                stop = min(high, self.starts[index + 1])
+                offset = self.offsets[index]
+                yield low + offset, stop + offset
+                low = stop
+                index += 1
+
+    def offset(self, frame):
+        return self.offsets[bisect_right(self.absolute, frame) - 1]
+
+
+def plan_edit(path, root, request, weights, shared):
+    rate, clips = read_edit(path)
+    selected = edit_plan(rate, clips)["ranges"].get(str(root / "frame-{frame}.png"))
+    if not selected:
+        raise ValueError("edit does not reference frame-{frame}.png in this job directory")
+    # Preflight every requested span before publishing even the job manifest.
+    layout = EditRanges(selected)
+    plan = {"first": 0, "end": layout.starts[-1], "state": "Planned"}
+    for first, end in selected:
+        part = request((first, end))
+        if (part.get("state") != "Planned" or type(part.get("first")) is not int
+                or type(part.get("end")) is not int or (part["first"], part["end"]) != (first, end)
+                or type(part.get("fps")) not in (int, float) or part["fps"] != float(rate)):
+            raise ValueError("edit frame range or rate disagrees with the sequence plan")
+        plan["fps"] = part["fps"]
+        if weights:
+            # Validate each response independently before combining run lengths.
+            if "spatial_runs" not in part or "total_samples_per_pixel" not in part:
+                raise ValueError("edit allocation requires spatial sample runs")
+            pose_boundaries(part, [1])
+            for name in ("pose_runs", "spatial_runs"):
+                plan.setdefault(name, []).extend(part[name])
+            for name in ("camera_poses", "total_samples_per_pixel"):
+                plan[name] = plan.get(name, 0) + part[name]
+        if shared:
+            SharedMaps(root, part, 0)
+            plan.setdefault("map_runs", []).extend(part["map_runs"])
+    return plan, layout
+
+
+def schedule(root, first, end, args, process, cuts=None, layout=None):
     """Try independent work before waiting on any busy range."""
     size = args.chunk_size
     index, _ = args.worker
     primary = (ranges(first, end, size, args.worker) if cuts is None else
                ranges(cuts[index][0], cuts[index + 1][0], size, (0, 1)))
+    if layout:
+        primary = layout.expand(primary)
     busy = []
     if not args.balance:
         for low, high in primary:
@@ -319,7 +378,8 @@ def schedule(root, first, end, args, process, cuts=None):
     for low, high in primary:
         attempt(low, high, False)
     # Work backwards to stay ahead of peers traversing their own ranges.
-    for low, high in peer_ranges(first, end, size, args.worker, cuts):
+    peers = peer_ranges(first, end, size, args.worker, cuts)
+    for low, high in (layout.expand(peers) if layout else peers):
         attempt(low, high, True)
     for low, high, other in busy:
         attempt(low, high, other, wait=True)
@@ -352,6 +412,9 @@ def run(args):
     binary = (args.binary or preset_binary(args.preset, args.config)).resolve(strict=True)
     root = args.output.resolve()
     index, count = args.worker
+    edit = getattr(args, "edit", None)
+    if edit and (args.frames or args.format != "png"):
+        raise ValueError("--edit selects PNG ranges and excludes --frames")
     if args.balance and args.verify_only:
         raise ValueError("balance is for rendering, omit it when verifying")
     if args.chunk_size < 1 or not 0 <= index < count:
@@ -397,21 +460,33 @@ def run(args):
         if "map" in inputs:
             command += ["--orbit-map-in", str(inputs["map"])]
 
+        watched = dict(inputs)
+        if edit:
+            watched["edit"] = edit
+
         def snapshot():
             stats = {}
-            for name, path in inputs.items():
+            for name, path in watched.items():
                 info = path.stat()
                 stats[name] = (info.st_size, info.st_mtime_ns, info.st_ino)
             return stats
 
         before = snapshot()
         hashes = {name: digest(path) for name, path in inputs.items()}
-        selection = ["--frames", *map(str, args.frames)] if args.frames else []
-        if weights:
-            selection.append("--pose-runs")
-        if args.shared_map_mib:
-            selection.append("--map-runs")
-        plan = invoke([*command, "--plan-sequence", *selection], env)
+
+        def request(interval):
+            selection = ["--frames", *map(str, interval)] if interval else []
+            if weights:
+                selection.append("--pose-runs")
+            if args.shared_map_mib:
+                selection.append("--map-runs")
+            return invoke([*command, "--plan-sequence", *selection], env)
+
+        layout = None
+        if edit:
+            plan, layout = plan_edit(edit, root, request, weights, args.shared_map_mib)
+        else:
+            plan = request(args.frames)
         if (plan.get("state") != "Planned" or not isinstance(plan.get("first"), int)
                 or not isinstance(plan.get("end"), int) or not 0 <= plan["first"] < plan["end"]
                 or "fps" not in plan or (args.frames and list(args.frames) != [plan["first"], plan["end"]])):
@@ -420,6 +495,10 @@ def run(args):
         cuts = pose_boundaries(plan, weights) if weights else None
         spec = {"version": 1, "inputs": hashes, "backend": args.backend, "options": flags,
                 "format": args.format, "first": first, "end": end, "fps": plan["fps"]}
+        if layout:
+            # Absolute frame receipts remain valid when a later edit changes the selection.
+            del spec["first"], spec["end"]
+            spec["version"] = 2
         shared = None
         if args.shared_map_mib:
             shared = SharedMaps(root, plan, args.shared_map_mib * 1024 * 1024)
@@ -479,16 +558,17 @@ def run(args):
                 if args.verify_only:
                     raise ValueError(f"missing frame {start}")
                 if shared:
-                    for segment in shared.segments(start, stop):
+                    offset = layout.offset(start) if layout else 0
+                    for a, b, key in shared.segments(start - offset, stop - offset):
                         # Only defer before this chunk publishes any work.
                         # Replaying a partial chunk would double count it.
-                        render_range(*segment, wait or rendered != initial)
+                        render_range(a + offset, b + offset, key, wait or rendered != initial)
                 else:
                     render_range(start, stop, None, wait)
             assigned += high - low
             return rendered - initial
 
-        assisted = schedule(root, first, end, args, process, cuts)
+        assisted = schedule(root, first, end, args, process, cuts, layout)
         if snapshot() != before:
             raise ValueError("inputs changed during the job")
         result = {"job": job, "assigned": assigned, "rendered": rendered,
@@ -499,7 +579,11 @@ def run(args):
         if cuts:
             start, before_poses = cuts[index]
             stop, after_poses = cuts[index + 1]
-            result["primary"] = {"first": start, "end": stop, "poses": after_poses - before_poses}
+            if layout:
+                result["primary"] = {"ranges": list(layout.expand([(start, stop)])),
+                                     "poses": after_poses - before_poses}
+            else:
+                result["primary"] = {"first": start, "end": stop, "poses": after_poses - before_poses}
         if args.balance:
             result["assisted"] = assisted
         return result
@@ -517,6 +601,7 @@ def main():
     parser.add_argument("--backend", choices=["cpu", "vulkan"], default="cpu")
     parser.add_argument("--format", choices=["png", "exr"], default="png")
     parser.add_argument("--frames", type=int, nargs=2, metavar=("FIRST", "END"))
+    parser.add_argument("--edit", type=Path, help="render just this job's PNG ranges used by an edit list")
     parser.add_argument("--orbit-map-in", type=Path)
     parser.add_argument("--shared-map-mib", type=int,
                         help="disk budget for sharing reusable orbit maps between chunks and workers")

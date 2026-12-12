@@ -953,6 +953,49 @@ or `--frames`. In this example, `--shot close` selects global frames 36
 through 59, equivalent to `--frames 36 60`. In EXR and the final CLI JSON
 record, `shot.frame` is local and the enclosing `frame` remains global.
 
+#### Editing completed exposures
+
+Use an [edit list](scripts/edits/kerr-return.json) to cut, hold, repeat or
+reverse completed images. For the return shot, render frames 0 through 42
+once, hold frame 43 for ten output frames and play 42 through 0 backwards.
+This produces 96 frames from 44 exposures. Use `sceneFrame` instead when
+changing the physical time sampled *inside* the shutter. Replaying an image
+keeps the original motion blur, even with an asymmetric shutter.
+
+```bash
+python3 scripts/assemble-sequence.py --edit scripts/edits/kerr-return.json --plan
+python3 scripts/render-sequence.py --sequence scripts/scenes/kerr-return.json \
+  --edit scripts/edits/kerr-return.json -o renders/kerr-edit --chunk-size 48 \
+  -- -m Kerr -a 0.9 -w 640 -h 360 -s 4 --orbit-cache-mib 36
+python3 scripts/assemble-sequence.py --edit scripts/edits/kerr-return.json \
+  -o renders/kerr-edit/result.png
+```
+
+An edit has an integer or rational-string `fps` and a nonempty `clips` array.
+Clips play in listed order. Each `source` is relative to the edit file.
+Use `frames: [first, end]` with an exclusive end, absolute numbers for a
+PNG pattern or zero-based positions in a Sirius APNG. Set `reverse` to
+`true` to visit the selected frames backwards. Set `repeat` to a positive
+integer to play the entire clip that many times. A one-frame range with
+`repeat` holds a single exposure. The output limit is 100 million frames.
+
+`--plan` merges overlapping and adjacent ranges per source without reading
+the images. For each job directory referenced by `frame-{frame}.png`, run
+the launcher with that directory as `-o` and supply its scene and settings.
+The launcher checks the scene rate, preflights all selected ranges and
+partitions only their combined work. It keeps absolute frame numbers for
+sampling, locks and checksums. Use the same edit across workers. Omit
+`--frames`. Repeat the launcher command with `--verify-only` before the
+`--` separator to check the selection. Recutting can reuse verified frames
+in an edit job if the render inputs, options and shared map selection stay
+the same. Use a fresh directory when those change.
+
+The [three-shot example](scripts/edits/kerr-passages.json) mixes two
+existing 1080p APNGs with newly rendered frames. All dimensions and rates
+must match. The assembler validates every APNG once and keeps eight bytes
+of seek offsets per source frame, plus working image buffers. Output can be
+APNG, MOV or MP4. The original numbered frames and linear EXRs stay intact.
+
 #### Camera motion blur
 
 Frames are instantaneous by default. To integrate camera motion, add

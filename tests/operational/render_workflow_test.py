@@ -84,6 +84,96 @@ class RenderWorkflowTest(unittest.TestCase):
 
         return calls, render
 
+    def test_edit_workers_lock_absolute_frames_and_reuse_changed_selections(self):
+        job, args = self.sequence_fixture()
+        args.frames, args.format = None, "png"
+        args.edit = self.root / "edit.json"
+        args.worker_weights, args.balance = [1, 1], True
+        args.chunk_size = 8
+        pattern = "render/frame-{frame}.png"
+        clips = [{"source": pattern, "frames": [10, 14], "reverse": True},
+                 {"source": pattern, "frames": [5, 7], "repeat": 3},
+                 {"source": pattern, "frames": [11, 13]},
+                 {"source": "different.png", "frames": [20, 25]}]
+        args.edit.write_text(json.dumps({"fps": 24, "clips": clips}))
+        calls, render = self.sequence_renderer()
+        plans = []
+
+        def invoke(command, env):
+            if "--plan-sequence" not in command:
+                return render(command, env)
+            i = command.index("--frames")
+            low, high = map(int, command[i + 1:i + 3])
+            plans.append((low, high))
+            return dict(state="Planned", first=low, end=high, fps=24, camera_poses=high-low,
+                        total_samples_per_pixel=high-low, pose_runs=[[high-low, 1]],
+                        spatial_runs=[[high-low, 1]])
+
+        with patch.object(job, "invoke", invoke):
+            with patch.object(job, "lock_frames", return_value=True) as locks:
+                result = job.run(args)
+                self.assertEqual(plans, [(5, 7), (10, 14)])
+                self.assertEqual(result["primary"], {"ranges": [(11, 14)], "poses": 3})
+                self.assertEqual(result["assisted"], 3)
+                self.assertEqual(result["rendered"], 6)
+                self.assertEqual([c.args[1:3] for c in locks.call_args_list], calls)
+                self.assertEqual(sorted(calls), [(5, 7), (10, 11), (11, 14)])
+            args.worker, args.worker_weights, args.balance = (0, 1), None, False
+            clips.append({"source": pattern, "frames": [6, 9]})
+            args.edit.write_text(json.dumps({"fps": 24, "clips": clips}))
+            changed = job.run(args)
+            self.assertEqual(changed["job"], result["job"])
+            self.assertEqual((changed["rendered"], changed["verified"]), (2, 6))
+            self.assertEqual(calls[-1], (7, 9))
+            self.assertFalse(job.frame_paths(args.output, 9, "png")[0].exists())
+            args.verify_only = True
+            self.assertEqual(job.run(args)["verified"], 8)
+            args.edit.write_text(json.dumps({"fps": 25, "clips": clips}))
+            with self.assertRaisesRegex(ValueError, "rate"):
+                job.run(args)
+            args.edit.write_text(json.dumps({"fps": 24, "clips": [clips[3]]}))
+            with self.assertRaisesRegex(ValueError, "does not reference"):
+                job.run(args)
+
+    def test_edit_list_mixes_indexed_animations_and_numbered_exposures(self):
+        spec = importlib.util.spec_from_file_location("assembler", ROOT / "scripts/assemble-sequence.py")
+        assembler = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(assembler)
+        header = struct.pack(">II5B", 2, 2, 8, 6, 0, 0, 0)
+        pixels = [zlib.compress(bytes([0] + [n, 0, 0, 255]*2)*2) for n in range(6)]
+        rate = assembler.frame_rate("24000/1001")
+        source = self.root / "take.png"
+        assembler.write_animation(source, header, rate, pixels)
+        with (self.root / "still-00000009.png").open("wb") as stream:
+            stream.write(assembler.PNG)
+            for tag, data in [(b"IHDR", header), (b"IDAT", pixels[5]), (b"IEND", b"")]:
+                assembler.chunk(stream, tag, data)
+        edit = self.root / "cut.json"
+        output = self.root / "final.apng"
+        clips = [{"source": "take.png", "frames": [1, 4], "reverse": True, "repeat": 2},
+                 {"source": "still-{frame}.png", "frames": [9, 10], "repeat": 2},
+                 {"source": "take.png", "frames": [0, 2]}]
+        edit.write_text(json.dumps({"fps": str(rate), "clips": clips}))
+        command = [sys.executable, str(ROOT / "scripts/assemble-sequence.py"), "--edit", edit]
+        plan = json.loads(RUN(command + ["--plan"], capture_output=True, check=True).stdout)
+        self.assertEqual((plan["source_frames"], plan["frames"]), (5, 10))
+        self.assertEqual(plan["ranges"][str(source.resolve())], [[0, 4]])
+        RUN(command + ["-o", output], check=True)
+        expected = [3, 2, 1, 3, 2, 1, 5, 5, 0, 1]
+        self.assertEqual(list(assembler.read_images(output, None)), [(header, rate, pixels[i]) for i in expected])
+        output.unlink()
+        for invalid in ({"reverse": 1}, {"repeat": False}, {"repeat": 100000001},
+                        {"frames": [0, 7]}, {"frames": [-1, 1]}, {"frames": [1, 1]},
+                        {"frames": [True, 2]}, {"source": "missing"}, {"speed": 0}):
+            edit.write_text(json.dumps({"fps": str(rate), "clips": clips + [{**clips[0], **invalid}]}))
+            self.assertNotEqual(RUN(command + ["-o", output], capture_output=True).returncode, 0)
+            self.assertFalse(output.exists())
+            self.assertFalse(list(self.root.glob(".sirius-*")))
+        edit.write_text(json.dumps({"fps": str(rate), "clips": clips}))
+        source.write_bytes(source.read_bytes()[:-1])
+        self.assertNotEqual(RUN(command + ["-o", output], capture_output=True).returncode, 0)
+        self.assertFalse(output.exists())
+
     def test_restartable_sequence_workers_verify_and_repartition(self):
         job, args = self.sequence_fixture()
         output = args.output

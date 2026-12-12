@@ -2,7 +2,10 @@
 """Assemble Sirius frames or looping APNG shots into APNG, PNG-in-MOV or H.264 MP4."""
 
 import argparse
+from array import array
+from contextlib import nullcontext
 from fractions import Fraction
+import json
 import os
 from pathlib import Path
 import shutil
@@ -10,6 +13,8 @@ import struct
 import subprocess
 import tempfile
 import zlib
+
+from sequence_edit import edit_plan, read_edit
 
 
 PNG = b"\x89PNG\r\n\x1a\n"
@@ -34,7 +39,7 @@ def read_chunk(stream, tag, length=None):
     return data
 
 
-def read_images(path, fps):
+def read_images(path, fps, offsets=None):
     # Accept the exact single-IDAT Sirius layout and full-frame APNGs we write.
     with path.open("rb") as stream:
         if stream.read(8) != PNG:
@@ -57,19 +62,56 @@ def read_images(path, fps):
                 if not delay or not scale or control != expected:
                     raise ValueError(f"{path}: invalid frame control at {index}")
                 fps = Fraction(scale, delay)
-            if index:
-                data = read_chunk(stream, b"fdAT")
-                if data[:4] != struct.pack(">I", 2 * index):
-                    raise ValueError(f"{path}: invalid frame sequence at {index}")
-                pixels = data[4:]
-            else:
-                pixels = read_chunk(stream, b"IDAT")
-            if not pixels:
-                raise ValueError(f"{path}: empty image")
-            yield header, fps, pixels
+            if offsets is not None:
+                offsets.append(stream.tell())
+            yield header, fps, read_pixels(stream, index)
         read_chunk(stream, b"IEND", 0)
         if stream.read(1):
             raise ValueError(f"{path}: unexpected trailing data")
+
+
+def read_pixels(stream, index):
+    if index:
+        data = read_chunk(stream, b"fdAT")
+        if data[:4] != struct.pack(">I", 2 * index):
+            raise ValueError(f"{stream.name}: invalid frame sequence at {index}")
+        pixels = data[4:]
+    else:
+        pixels = read_chunk(stream, b"IDAT")
+    if not pixels:
+        raise ValueError(f"{stream.name}: empty image")
+    return pixels
+
+
+def edited_images(rate, clips):
+    animations = {}
+    previous = None
+    for source, first, end, reverse, repeat in clips:
+        numbered = "{frame}" in source.name
+        if not numbered:
+            if source not in animations:
+                # Validate the complete stream once, including unused frames and IEND.
+                offsets = array("Q")
+                for header, fps, _ in read_images(source, None, offsets):
+                    if fps != rate:
+                        raise ValueError(f"{source}: frame rate changed")
+                animations[source] = header, offsets
+            header, offsets = animations[source]
+            if end > len(offsets):
+                raise ValueError(f"{source}: edit exceeds animation length")
+        indices = range(end - 1, first - 1, -1) if reverse else range(first, end)
+        with nullcontext() if numbered else source.open("rb") as stream:
+            for _ in range(repeat):
+                for index in indices:
+                    if previous != (source, index):
+                        if numbered:
+                            # Exhaust the reader so the final CRC and trailing data are checked.
+                            image, = sources(source, (index, index + 1), rate, [])
+                        else:
+                            stream.seek(offsets[index])
+                            image = header, rate, read_pixels(stream, index)
+                        previous = source, index
+                    yield image
 
 
 def sources(pattern, frames, fps, append):
@@ -161,7 +203,7 @@ def write_video(path, header, fps, images, threads, crf):
             raise ValueError("incomplete FFmpeg export: " + log.read(2048).decode(errors="replace"))
 
 
-def assemble(pattern, output, frames, fps, append, threads, crf):
+def assemble(pattern, output, frames, fps, append, threads, crf, edit=None):
     suffix = output.suffix.lower()
     if suffix not in (".png", ".apng", ".mov", ".mp4"):
         raise ValueError("use a .png, .apng, .mov or .mp4 destination")
@@ -171,7 +213,7 @@ def assemble(pattern, output, frames, fps, append, threads, crf):
         raise ValueError("--threads and --crf apply only to MP4")
     if threads is not None and threads < 1 or crf is not None and not 0 <= crf <= 51:
         raise ValueError("expected positive threads and CRF in [0, 51]")
-    inputs = sources(pattern, frames, fps, append)
+    inputs = edited_images(*edit) if edit else sources(pattern, frames, fps, append)
     header, rate, first = next(inputs)
 
     def images():
@@ -199,18 +241,30 @@ def frame_rate(value):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("pattern", type=Path, help="Sirius APNG or input pattern containing {frame}")
+    parser.add_argument("pattern", nargs="?", type=Path, help="Sirius APNG or input pattern containing {frame}")
+    parser.add_argument("--edit", type=Path, help="JSON edit list of numbered frames and/or APNG shots")
+    parser.add_argument("--plan", action="store_true", help="list required source ranges without reading images")
     parser.add_argument("--frames", type=int, nargs=2, metavar=("FIRST", "END"),
                         help="absolute frame range, excluding END")
     parser.add_argument("--fps", type=frame_rate, help="playback rate, e.g. 24 or 24000/1001")
-    parser.add_argument("-o", "--output", type=Path, required=True)
+    parser.add_argument("-o", "--output", type=Path)
     parser.add_argument("--append", action="append", type=Path, default=[], help="add another Sirius APNG")
     parser.add_argument("--threads", type=int, help="MP4 encoder and filter threads per pool (default 4)")
     parser.add_argument("--crf", type=int, help="MP4 quality, lower is better (default 16)")
     args = parser.parse_args()
     try:
-        assemble(args.pattern, args.output, args.frames, args.fps, args.append, args.threads, args.crf)
-    except (OSError, ValueError) as error:
+        if args.edit and (args.pattern or args.frames or args.fps is not None or args.append):
+            parser.error("--edit supplies its own sources, frames and fps")
+        edit = read_edit(args.edit) if args.edit else None
+        if args.plan:
+            if not edit or args.output or args.threads is not None or args.crf is not None:
+                parser.error("--plan requires --edit without output options")
+            print(json.dumps(edit_plan(*edit), indent=2))
+            return
+        if not args.output or not (args.pattern or edit):
+            parser.error("supply input or --edit and -o OUTPUT")
+        assemble(args.pattern, args.output, args.frames, args.fps, args.append, args.threads, args.crf, edit)
+    except (OSError, ValueError, argparse.ArgumentTypeError) as error:
         parser.error(str(error))
 
 

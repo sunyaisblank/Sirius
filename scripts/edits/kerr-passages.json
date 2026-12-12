@@ -1,0 +1,10 @@
+{
+  "fps": 24,
+  "clips": [
+    {"source": "../../renders/kerr-atmosphere/atmosphere-1080p.png", "frames": [0, 96]},
+    {"source": "../../renders/kerr-edit-hd/frame-{frame}.png", "frames": [0, 43]},
+    {"source": "../../renders/kerr-edit-hd/frame-{frame}.png", "frames": [43, 44], "repeat": 10},
+    {"source": "../../renders/kerr-edit-hd/frame-{frame}.png", "frames": [0, 43], "reverse": true},
+    {"source": "../../renders/kerr-dynamics/temperature-1080p.png", "frames": [0, 96]}
+  ]
+}
