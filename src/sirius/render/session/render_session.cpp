@@ -118,14 +118,22 @@ base::Expected<void> RenderSession::Configure(const SessionConfig& config) {
     if (const auto issue = SessionConfigIssue(config); issue.has_value()) {
         return base::Fail(base::ErrorDomain::kConfiguration, "configure render session", *issue);
     }
+    // A shutter which changes only arrival time and azimuth can resolve
+    // every pose from the same per-pixel events, even on a cold map.
+    const bool exposure = config.frame_timing && !config.frame_timing->camera_samples.empty();
+    const bool separate =
+        exposure &&
+        (!config.orbit_cache ||
+         !std::ranges::all_of(config.frame_timing->camera_samples, [&](const auto& camera) {
+             return OrbitCache::ReferenceCamera(camera) == OrbitCache::ReferenceCamera(config);
+         }));
     if (external_step_executor_ &&
-        (config.backend != RenderBackend::Vulkan ||
-         (config.frame_timing && !config.frame_timing->camera_samples.empty()) ||
-         device_workers_ < 1 || device_workers_ > 256 || device_tile_edge_ < 1 ||
-         device_tile_edge_ > 4096))
+        (config.backend != RenderBackend::Vulkan || separate || device_workers_ < 1 ||
+         device_workers_ > 256 || device_tile_edge_ < 1 || device_tile_edge_ > 4096))
         return base::Fail(base::ErrorDomain::kConfiguration, "configure device workers",
                           "invalid execution backend or worker bounds");
     config_ = config;
+    separate_exposure_ = separate;
     return {};
 }
 
@@ -804,8 +812,23 @@ base::Expected<void> RenderSession::PrepareOrbit() {
                           "cache already in use by another render");
     orbit_ = &cache;
     orbit_key_ = OrbitCache::MakeKey(config_, orbit_device_);
-    orbit_cos_ = std::cos(config_.observer_azimuth);
-    orbit_sin_ = std::sin(config_.observer_azimuth);
+    const auto append_pose = [&](const SessionCamera& camera, std::size_t count) {
+        const auto phi = camera.observer_azimuth;
+        if (!orbit_poses_.empty() && phi != orbit_poses_.front().azimuth) stationary_sky_ = false;
+        orbit_poses_.push_back({phi, camera.observer_time_m, std::cos(phi), std::sin(phi),
+                                static_cast<double>(count)});
+    };
+    if (config_.frame_timing && !config_.frame_timing->camera_samples.empty()) {
+        const auto& poses = config_.frame_timing->camera_samples;
+        for (std::size_t start = 0; start < poses.size();) {
+            auto end = start + 1;
+            while (end < poses.size() && poses[start] == poses[end]) ++end;
+            append_pose(poses[start], end - start);
+            start = end;
+        }
+    } else {
+        append_pose(config_, 1);
+    }
     reuse_orbit_ = cache.key_ == orbit_key_;
     if (!reuse_orbit_) {
         // Recheck under the worker lease. A replay-only owner skipped kernel
@@ -842,7 +865,7 @@ base::Expected<void> RenderSession::Initialise() {
         std::clog << "  Tile size:  " << config_.tile_size << std::endl;
     }
 
-    if (config_.frame_timing && !config_.frame_timing->camera_samples.empty()) {
+    if (separate_exposure_) {
         if (!starfield_) starfield_ = std::make_shared<StarfieldTexture>();
         progress_.Start();
         progress_.SetTotals(static_cast<int>(config_.frame_timing->camera_samples.size()), 1);
@@ -1254,7 +1277,7 @@ void RenderSession::ScheduleNextTile() {
         return;
     }
 
-    if (config_.frame_timing && !config_.frame_timing->camera_samples.empty()) {
+    if (separate_exposure_) {
         RenderExposure();
         return;
     }
@@ -1551,9 +1574,8 @@ void RenderSession::RecordFailure(const base::Error& error) {
 void RenderSession::OnSessionEnd(SessionState state) {
     if (orbit_) {
         if (state == SessionState::Complete) {
-            if (reuse_orbit_) {
-                ++orbit_->hits_;
-            } else {
+            orbit_->hits_ += orbit_poses_.size() - (reuse_orbit_ ? 0 : 1);
+            if (!reuse_orbit_) {
                 orbit_->key_ = std::move(orbit_key_);
                 ++orbit_->builds_;
             }

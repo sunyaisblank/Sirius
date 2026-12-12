@@ -13,8 +13,10 @@
 #include "sirius/core/xyz_srgb.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
+#include <utility>
 
 namespace sirius::core::spectral {
 
@@ -88,15 +90,22 @@ inline std::optional<Rgb> BlackbodyBandRgb(double T) {
     constexpr double kDLambda =
         (constants::spectral::kLambdaMax - constants::spectral::kLambdaMin) / kNSamples;
 
-    for (int i = 0; i < kNSamples; i++) {
-        double lambda = constants::spectral::kLambdaMin + (i + 0.5) * kDLambda;
-        double lambda_nm = lambda * 1e9;
-
-        const std::optional<double> radiance = TryPlanckSpectralRadiancePerMetre(lambda, T);
-        if (!radiance.has_value()) return std::nullopt;
-        Xyz sample = WavelengthToXyz(lambda_nm);
-
-        xyz += sample * static_cast<float>(*radiance * kDLambda);
+    // The quadrature nodes and CIE matching functions are temperature
+    // independent. Each temperature still gets all 32 Planck evaluations.
+    struct Node {
+        detail::PlanckWavelength wavelength;
+        Xyz matching;
+        explicit Node(double metres)
+            : wavelength(metres), matching(WavelengthToXyz(metres * 1e9)) {}
+    };
+    static const auto nodes = []<std::size_t... I>(std::index_sequence<I...>) {
+        return std::array{Node(constants::spectral::kLambdaMin + (I + 0.5) * kDLambda)...};
+    }(std::make_index_sequence<kNSamples>{});
+    const detail::PlanckTemperature temperature(T);
+    for (const auto& node : nodes) {
+        const auto radiance = TryPlanckSpectralRadiancePerMetre(node.wavelength, temperature);
+        if (!radiance) return std::nullopt;
+        xyz += node.matching * static_cast<float>(*radiance * kDLambda);
     }
 
     // Convert to RGB.

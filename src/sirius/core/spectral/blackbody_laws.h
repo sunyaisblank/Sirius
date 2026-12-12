@@ -35,15 +35,37 @@ template <typename Number>
            Number(constants::physical::kPlanckC2);
 }
 
-[[nodiscard]] inline std::optional<double> TryPlanckSpectralRadiancePerMetre(
-    double wavelength_metres, double temperature_kelvin) {
-    if (!std::isfinite(wavelength_metres) || !(wavelength_metres > 0.0) ||
-        !std::isfinite(temperature_kelvin) || !(temperature_kelvin > 0.0)) {
-        return std::nullopt;
-    }
+namespace detail {
+// Separate wavelength-only factors for repeated quadrature. Keep the
+// denominator product and all overflow handling in one Planck evaluator.
+struct PlanckWavelength {
+    explicit PlanckWavelength(double wavelength)
+        : metres(wavelength),
+          logarithm(std::log(wavelength)),
+          fifth_power(std::pow(wavelength, 5.0)) {}
+    const double metres;
+    const double logarithm;
+    const double fifth_power;
+};
 
-    const double log_wavelength = std::log(wavelength_metres);
-    const double log_temperature = std::log(temperature_kelvin);
+struct PlanckTemperature {
+    explicit PlanckTemperature(double temperature)
+        : kelvin(temperature), logarithm(std::log(temperature)) {}
+    const double kelvin;
+    const double logarithm;
+};
+}  // namespace detail
+
+// Prepared nodes share the scalar law and its range handling. Construct
+// factors only after checking that the inputs are positive and finite.
+[[nodiscard]] inline std::optional<double> TryPlanckSpectralRadiancePerMetre(
+    const detail::PlanckWavelength& wavelength, const detail::PlanckTemperature& temperature) {
+    if (!std::isfinite(wavelength.metres) || !(wavelength.metres > 0.0) ||
+        !std::isfinite(temperature.kelvin) || !(temperature.kelvin > 0.0))
+        return std::nullopt;
+    const double log_temperature = temperature.logarithm;
+    const double temperature_kelvin = temperature.kelvin;
+    const double log_wavelength = wavelength.logarithm;
     const double log_exponent =
         std::log(constants::physical::kPlanckC2) - log_wavelength - log_temperature;
     const double log_maximum = std::log(std::numeric_limits<double>::max());
@@ -52,7 +74,7 @@ template <typename Number>
     // its exponential dominates every representable lambda^-5 numerator.
     if (log_exponent > log_maximum) return 0.0;
 
-    const double wavelength_temperature = wavelength_metres * temperature_kelvin;
+    const double wavelength_temperature = wavelength.metres * temperature_kelvin;
     const double exponent = std::isfinite(wavelength_temperature) && wavelength_temperature > 0.0
                                 ? PlanckExponentFromWavelengthTemperature(wavelength_temperature)
                                 : std::exp(log_exponent);
@@ -62,7 +84,7 @@ template <typename Number>
 
     // Preserve the direct expression in its stable range. This also keeps the
     // common physical domain as close as possible to the defining equation.
-    const double denominator = std::pow(wavelength_metres, 5.0) * exponential_minus_one;
+    const double denominator = wavelength.fifth_power * exponential_minus_one;
     if (std::isfinite(denominator) && denominator > 0.0) {
         const double radiance = constants::physical::kPlanckC1 / denominator;
         if (std::isfinite(radiance) && radiance >= 0.0) return radiance;
@@ -85,6 +107,17 @@ template <typename Number>
     const double radiance = std::exp(log_radiance);
     if (!std::isfinite(radiance) || radiance < 0.0) return std::nullopt;
     return radiance;
+}
+
+[[nodiscard]] inline std::optional<double> TryPlanckSpectralRadiancePerMetre(
+    double wavelength_metres, double temperature_kelvin) {
+    if (!std::isfinite(wavelength_metres) || !(wavelength_metres > 0.0) ||
+        !std::isfinite(temperature_kelvin) || !(temperature_kelvin > 0.0)) {
+        return std::nullopt;
+    }
+
+    return TryPlanckSpectralRadiancePerMetre(detail::PlanckWavelength(wavelength_metres),
+                                             detail::PlanckTemperature(temperature_kelvin));
 }
 
 [[nodiscard]] inline std::optional<double> TryWienPeakWavelength(double temperature_kelvin) {

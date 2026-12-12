@@ -1506,6 +1506,7 @@ set_tests_properties(
     SpectralEmissionTest.BlackbodyColourDirection
     SpectralEmissionTest.BolometricDiskAuthorityAppliesExactlyOneGFourthFactor
     SpectralEmissionTest.DopplerShiftDirection
+    SpectralEmissionTest.FixedNodesMatchDirectVisibleBandIntegrationExactly
     SpectralEmissionTest.MotionBlurAveragesNonlinearTemporalRadiance
     SpectralEmissionTest.SpinDisplayFormat
     SpectralEmissionTest.TrueColorAppliesExactlyOneGFourthIntensityFactor
@@ -1629,6 +1630,7 @@ set_tests_properties(
     RenderSessionProbe.OrbitCacheFileVerifiesAndReplaysLinearDiskAndSky
     RenderSessionProbe.OrbitCacheMatchesIndependentRotatedKerrCameraAndShutter
     RenderSessionProbe.OrbitCacheRejectsUnsupportedScenesAndDiscardsCancelledMap
+    RenderSessionProbe.OrbitCacheShutterMatchesOrderedSpatialMeansOnBuildAndReplay
     RenderSessionProbe.OrbitCacheSkyFrameMatchesFullEulerianProjection
     RenderSessionProbe.PhysicalPointBlocksPreservePartialEdgesAndNonSquareSamples
     RenderSessionProbe.PhysicalPointDetectorCompletesAMovingThinLensKerrFrame

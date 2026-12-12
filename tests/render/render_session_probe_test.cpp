@@ -504,6 +504,22 @@ TEST(RenderSessionProbe, DiskSpotVulkanRetainsEmissionTimeOnMapHits) {
         EXPECT_EQ(previous, display.SnapshotFloatData());
         EXPECT_EQ(config.orbit_cache->Hits(), 1u);
         EXPECT_EQ(config.orbit_cache->Builds(), 0u);
+        auto earlier = config;
+        earlier.observer_time_m -= 28;
+        earlier.observer_azimuth -= .4;
+        ASSERT_TRUE(RenderVulkanToDisplay(earlier, display, {}, {}, {}, texture));
+        const auto before = display.SnapshotFloatData();
+        ASSERT_NE(previous, before);
+        config.frame_timing = {2, 24, 180, {earlier, earlier, config}};
+        const auto shutter = RenderVulkanToDisplay(config, display, {}, {}, {}, texture);
+        ASSERT_TRUE(shutter) << shutter.error().Description();
+        EXPECT_EQ(shutter->queue_submissions, 0u);
+        EXPECT_EQ(shutter->initialization_dispatches, 0);
+        EXPECT_EQ(config.orbit_cache->Hits(), 4u);
+        const auto mean = display.SnapshotFloatData();
+        ASSERT_EQ(mean.size(), previous.size());
+        for (std::size_t i = 0; i < mean.size(); ++i)
+            EXPECT_EQ(mean[i], static_cast<float>((2. * before[i] + previous[i]) / 3.)) << i;
     }
 
 #else
@@ -1788,6 +1804,72 @@ TEST(RenderSessionProbe, OrbitCacheMatchesIndependentRotatedKerrCameraAndShutter
     EXPECT_NE(render(config, "changed.exr"), rotated);
     EXPECT_EQ(cache->Builds(), 2u);
     EXPECT_EQ(cache->Hits(), 3u);
+}
+
+TEST(RenderSessionProbe, OrbitCacheShutterMatchesOrderedSpatialMeansOnBuildAndReplay) {
+    using namespace sirius::render;
+    auto config = DiskCompositionConfig(.7);
+    config.width = 5;
+    config.height = 4;
+    config.samples_per_pixel = 3;
+    config.tile_size = 2;
+    config.enable_parallel_rendering = true;
+    config.thread_count = 3;
+    config.disk_spot = sirius::core::OrbitingSpot{11, 5, 1.3, 1.8, 1.6, 2};
+    SetShearingSpot(config);
+    auto texture = std::make_shared<StarfieldTexture>();
+    const auto fresh = [&] {
+        return std::make_shared<OrbitCache>(
+            OrbitCache::RequiredBytes(config.width, config.height, config.samples_per_pixel));
+    };
+    const ScopedTemporaryDirectory directory("sirius-orbit-shutter");
+    int sequence = 0;
+    const auto render = [&](SessionConfig scene) {
+        scene.write_output = true;
+        scene.output_path = (directory.path() / (std::to_string(sequence++) + ".exr")).string();
+        RenderSession session(texture);
+        EXPECT_TRUE(session.Configure(scene));
+        EXPECT_EQ(session.Execute(), SessionState::Complete) << session.GetErrorMessage();
+        return session.GetDisplayBuffer().SnapshotFloatData();
+    };
+    auto left = config;
+    left.orbit_cache = fresh();
+    left.observer_time_m = 8;
+    left.observer_azimuth = -.22;
+    auto right = left;
+    right.observer_time_m = 70;
+    right.observer_azimuth = .7;
+    const auto first = render(left);
+    const auto second = render(right);
+    ASSERT_NE(first, second);
+    ASSERT_EQ(first.size(), 80u);
+    ASSERT_EQ(first.size(), second.size());
+    auto expected = first;
+    for (std::size_t i = 0; i < first.size(); ++i)
+        expected[i] = static_cast<float>((2. * first[i] + 3. * second[i] + first[i]) / 6.);
+    config.orbit_cache = fresh();
+    config.frame_timing = {1, 24, 180, {left, left, right, right, right, left}};
+    EXPECT_EQ(render(config), expected);
+    EXPECT_EQ(config.orbit_cache->Builds(), 1u);
+    EXPECT_EQ(config.orbit_cache->Hits(), 2u);
+    config.thread_count = 1;
+    config.tile_size = 4;
+    EXPECT_EQ(render(config), expected);
+    EXPECT_EQ(config.orbit_cache->Hits(), 5u);
+    config.frame_timing->camera_samples.assign(4096, right);
+    EXPECT_EQ(render(config), second);
+    EXPECT_EQ(config.orbit_cache->Hits(), 6u);
+
+    // Changing the projection still requires a fresh integration.
+    right.camera_fov += 6;
+    const auto changed = render(right);
+    for (std::size_t i = 0; i < first.size(); ++i)
+        expected[i] = static_cast<float>((static_cast<double>(second[i]) + changed[i]) / 2.);
+    config.frame_timing->camera_samples.resize(2);
+    config.frame_timing->camera_samples.back() = right;
+    EXPECT_EQ(render(config), expected);
+    EXPECT_EQ(config.orbit_cache->Builds(), 2u);
+    EXPECT_EQ(config.orbit_cache->Hits(), 7u);
 }
 
 TEST(RenderSessionProbe, OrbitCacheFileVerifiesAndReplaysLinearDiskAndSky) {

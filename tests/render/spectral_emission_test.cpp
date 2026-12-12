@@ -19,6 +19,29 @@
 // Blackbody colour direction tests.
 // =========================================================================
 
+TEST(SpectralEmissionTest, FixedNodesMatchDirectVisibleBandIntegrationExactly) {
+    using namespace sirius::core;
+    using namespace sirius::core::spectral;
+    constexpr double step =
+        (constants::spectral::kLambdaMax - constants::spectral::kLambdaMin) / 32;
+    for (int index = 0; index <= 512; ++index) {
+        const double temperature = std::exp2(-6. + index / 16.);
+        Xyz integral;
+        for (int i = 0; i < 32; ++i) {
+            const double wavelength = constants::spectral::kLambdaMin + (i + .5) * step;
+            const auto intensity = TryPlanckSpectralRadiancePerMetre(wavelength, temperature);
+            ASSERT_TRUE(intensity);
+            integral += WavelengthToXyz(wavelength * 1e9) * static_cast<float>(*intensity * step);
+        }
+        const auto reference = XyzToLinearRgb(integral);
+        const auto result = BlackbodyBandRgb(temperature);
+        ASSERT_TRUE(result);
+        EXPECT_EQ(result->r, std::max(reference.r, 0.f)) << temperature;
+        EXPECT_EQ(result->g, std::max(reference.g, 0.f)) << temperature;
+        EXPECT_EQ(result->b, std::max(reference.b, 0.f)) << temperature;
+    }
+}
+
 TEST(SpectralEmissionTest, BlackbodyColourDirection) {
     using namespace sirius::core::spectral;
 

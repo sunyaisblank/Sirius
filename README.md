@@ -269,9 +269,12 @@ sirius --json render --cpu -m Kerr -a 0.9 -w 1920 -h 1080 -s 4 \
 
 The plan counts adjacent identical shutter poses once per frame and
 predicts one map build and 183 hits for this orbit. Each `--frames` range
-or `--shot` selection starts cold. Estimates assume one process and a
-stable backend and device. They cover map storage only. Frame buffers,
-texture memory, device resources and output space are additional.
+or `--shot` selection starts cold unless you supply a compatible map.
+With the requested budget, the plan reports how many shutter frames can
+run in a single pass (`batched_shutter_frames`) and the peak extra storage
+for a full-frame shutter accumulator (`shutter_accumulator_bytes`).
+Estimates assume one process and a stable backend and device. Frame
+buffers, texture memory, device resources and output space are additional.
 
 The first pose traces the full scene at azimuth zero. Each subsequent pose
 reuses the stationary disk radiance and transforms each escaped ray into
@@ -452,16 +455,19 @@ of playback time. Sirius samples the midpoints of 2 to 4096 equal intervals
 centered as a group on the absolute frame index. A shutter spanning a
 `hold` jump sees both poses. Use separate shots for a clean cut.
 
-Each pose renders the stationary scene at the requested spatial samples
-per pixel. Four distinct shutter poses at 4 spp cost 16 primary samples
-per pixel. Consecutive identical poses share a render and keep their
-combined weight in the exposure.
-Sirius processes one pose at a time and averages linear RGB in double
-precision before the frame's display exposure, bloom and grading. The
-accumulator uses 24 bytes per pixel (about 190 MiB at 3840 × 2160) in
-addition to the current render. EXR records the shutter and sampled poses
-in `siriusSequenceFrame`. Use TrueColor for this mode. Playback time does
-not evolve the disk or change the geodesic integration time.
+Sirius averages linear RGB in double precision before display exposure,
+bloom and grading. Consecutive identical poses keep their combined weight.
+With the orbit cache enabled, shutter poses that share the frame centre's
+geometry resolve together in one pass. For example, four azimuths at
+4 spp use four traced rays per pixel on a cold map and reuse those events
+for every pose. Pixels containing only fixed radiance or a stationary sky
+need just one evaluation.
+
+Without a map, or when distance, inclination, lens or velocity changes
+within the shutter, Sirius renders poses separately. The extra accumulator
+then uses 24 bytes per pixel (about 190 MiB at 3840 × 2160). EXR records
+the shutter and sampled poses in `siriusSequenceFrame`. Use TrueColor for
+this mode. The physical disk clock is independent of playback fps.
 
 ## Testing
 

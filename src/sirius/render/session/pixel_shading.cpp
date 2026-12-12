@@ -111,12 +111,12 @@ RenderSession::PixelResult RenderSession::ShadeDiskHit(const TraceResult& result
 }
 
 std::optional<RenderSession::PixelResult> RenderSession::ShadeSpot(
-    const OrbitCache::DiskEvent& event) const {
+    const OrbitCache::DiskEvent& event, const OrbitPose& pose) const {
     const double mass = config_.black_hole_mass;
-    const double phi = event.azimuth + (orbit_ ? config_.observer_azimuth : 0);
-    const double factor = config_.disk_spot->TemperatureFactor(
-        spot_frequency_, config_.black_hole_spin, config_.observer_time_m, event.time / mass,
-        event.radius / mass, phi);
+    const double phi = event.azimuth + pose.azimuth;
+    const double factor =
+        config_.disk_spot->TemperatureFactor(spot_frequency_, config_.black_hole_spin, pose.time,
+                                             event.time / mass, event.radius / mass, phi);
     const double emitted = event.temperature * factor;
     if (!std::isfinite(emitted) || emitted < 0 || emitted > std::numeric_limits<float>::max())
         return std::nullopt;
@@ -132,11 +132,11 @@ std::optional<RenderSession::PixelResult> RenderSession::ShadeSpot(
 }
 
 std::optional<RenderSession::PixelResult> RenderSession::ResolveOrbitSample(
-    const OrbitCache::Sample& sample) const {
-    if (sample.scale == OrbitCache::Sample::kDisk) return ShadeSpot(sample.disk);
+    const OrbitCache::Sample& sample, const OrbitPose& pose) const {
+    if (sample.scale == OrbitCache::Sample::kDisk) return ShadeSpot(sample.disk, pose);
     if (sample.scale == 0) return PixelResult{sample.rgb[0], sample.rgb[1], sample.rgb[2]};
     const core::relativity::AxialSkyFrame frame{sample.sky.shear, sample.scale};
-    const auto direction = frame.Rotate(sample.sky.direction, orbit_cos_, orbit_sin_);
+    const auto direction = frame.Rotate(sample.sky.direction, pose.cosine, pose.sine);
     if (!direction) return std::nullopt;
     PixelResult pixel;
     SampleStarfield(*direction, pixel.r, pixel.g, pixel.b);
@@ -611,7 +611,9 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                                 const OrbitCache::DiskEvent event{x(0), std::atan2(x(2), x(1)),
                                                                   hit.r, hit.temperature,
                                                                   hit.redshift};
-                                const auto value = ShadeSpot(event);
+                                const auto value = ShadeSpot(
+                                    event, orbit_ ? orbit_poses_.front()
+                                                  : OrbitPose{0, config_.observer_time_m, 1, 0, 1});
                                 if (!value) return fail_sample("invalid diskSpot radiance");
                                 if (slot) {
                                     slot->scale = OrbitCache::Sample::kDisk;
@@ -646,7 +648,8 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                                     const auto& d = trace_result.final_direction;
                                     slot->scale = frame->scale;
                                     slot->sky = {{d(1), d(2), d(3)}, frame->shear};
-                                    const auto value = ResolveOrbitSample(*slot);
+                                    const auto value =
+                                        ResolveOrbitSample(*slot, orbit_poses_.front());
                                     if (!value) return fail_sample("invalid orbit sky projection");
                                     esc = *value;
                                 } else {
@@ -725,34 +728,76 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
                                                             GeodesicTracer* tracer,
                                                             PixelBlock& cache) const {
     std::vector<float> pixels(static_cast<std::size_t>(tile.width) * tile.height * 4, 0);
-    if (reuse_orbit_) {
-        // The map already contains every camera and pupil sample in order.
-        // Skip pattern generation and the full trace worker's scratch state.
+    if (reuse_orbit_ || orbit_poses_.size() > 1) {
+        // Cold workers trace the first pose into their own map slots. Resolve
+        // the remaining poses before advancing to the next pixel so no other
+        // worker needs to wait on a partial map or read its neighbour's slots.
         const int spp = config_.samples_per_pixel;
         const float inverse = 1.0f / static_cast<float>(spp);
+        const auto intervals =
+            orbit_poses_.size() > 1
+                ? static_cast<double>(config_.frame_timing->camera_samples.size())
+                : 1.0;
         std::size_t output = 0;
         for (int y = tile.y; y < tile.y + tile.height; ++y) {
             auto slot = (static_cast<std::size_t>(y) * config_.width + tile.x) * spp;
-            for (int x = 0; x < tile.width; ++x) {
-                PixelResult sum{};
-                for (int j = 0; j < spp; ++j) {
-                    if (IsStopping())
-                        return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
-                                          "render cancelled");
-                    const auto value = ResolveOrbitSample(orbit_->samples_[slot++]);
-                    if (!value)
-                        return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
-                                          "invalid cached sky projection");
-                    sum.r += value->r;
-                    sum.g += value->g;
-                    sum.b += value->b;
-                }
-                if (!std::isfinite(sum.r) || !std::isfinite(sum.g) || !std::isfinite(sum.b))
+            for (int x = tile.x; x < tile.x + tile.width; ++x, slot += spp) {
+                if (IsStopping())
                     return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
-                                      "non-finite accumulated radiance");
-                pixels[output++] = sum.r * inverse;
-                pixels[output++] = sum.g * inverse;
-                pixels[output++] = sum.b * inverse;
+                                      "render cancelled");
+                if (!reuse_orbit_) {
+                    auto block = ShadeBlock(x, y, 1, 1, tracer, cache);
+                    if (!block) return std::unexpected(block.error());
+                }
+                PixelResult mean{};
+                std::array<double, 3> exposure{};
+                for (std::size_t i = 0; i < orbit_poses_.size(); ++i) {
+                    const auto& pose = orbit_poses_[i];
+                    if (i == 0 && !reuse_orbit_) {
+                        mean = cache.pixels[0];
+                    } else {
+                        PixelResult sum{};
+                        for (int j = 0; j < spp; ++j) {
+                            if (IsStopping())
+                                return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
+                                                  "render cancelled");
+                            const auto value = ResolveOrbitSample(orbit_->samples_[slot + j], pose);
+                            if (!value)
+                                return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
+                                                  "invalid cached radiance");
+                            sum.r += value->r;
+                            sum.g += value->g;
+                            sum.b += value->b;
+                        }
+                        if (!std::isfinite(sum.r) || !std::isfinite(sum.g) || !std::isfinite(sum.b))
+                            return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
+                                              "non-finite accumulated radiance");
+                        mean = {sum.r * inverse, sum.g * inverse, sum.b * inverse};
+                    }
+                    if (i == 0) {
+                        if (orbit_poses_.size() == 1) break;
+                        // A hold in sky orientation only needs repeated work
+                        // for pixels containing evolving disk events.
+                        const auto samples = std::span(orbit_->samples_).subspan(slot, spp);
+                        if (std::ranges::none_of(samples, [&](const auto& event) {
+                                return event.scale == OrbitCache::Sample::kDisk ||
+                                       (event.scale > 0 && !stationary_sky_);
+                            }))
+                            break;
+                    }
+                    // Match RenderExposure: round the spatial mean to float
+                    // before accumulating weighted temporal samples in double.
+                    exposure[0] += pose.weight * mean.r;
+                    exposure[1] += pose.weight * mean.g;
+                    exposure[2] += pose.weight * mean.b;
+                    if (i + 1 == orbit_poses_.size())
+                        mean = {static_cast<float>(exposure[0] / intervals),
+                                static_cast<float>(exposure[1] / intervals),
+                                static_cast<float>(exposure[2] / intervals)};
+                }
+                pixels[output++] = mean.r;
+                pixels[output++] = mean.g;
+                pixels[output++] = mean.b;
                 pixels[output++] = 1;
             }
         }

@@ -279,6 +279,21 @@ Observer time participates in pose equality during shutter integration,
 and drops out of the geometry key. Both render backends use this host
 shader on the event returned by the selected transport.
 
+The visible-band blackbody integral shares immutable wavelength factors
+and CIE matching values across temperatures. The same 32 midpoints use
+the scalar Planck evaluator with one temperature logarithm per integral.
+The float XYZ sum follows wavelength order.
+
+When shutter samples share the centre's normalized camera key, one
+session owns the map for the whole exposure. On a cold map each worker
+traces the first pose at the reference meridian and resolves subsequent
+poses directly from its own completed pixel. CPU and Vulkan retain the
+same spatial sample order and round each spatial mean to binary32 before
+the weighted binary64 temporal sum. Repeated adjacent poses retain their
+interval counts. Cache hits count distinct pose runs served without a
+trace. Progress and preview callbacks operate on finished exposure tiles.
+Other shutters use separate linear renders and a full-frame accumulator.
+
 Each process keeps one map keyed by camera parameters other than azimuth and arrival time,
 scene, sample count, dimensions and backend. The device key also binds the
 selected inventory, precision and spherical continuation policy. A fresh

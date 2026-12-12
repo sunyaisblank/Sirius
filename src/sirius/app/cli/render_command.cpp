@@ -636,6 +636,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     std::uint64_t map_bytes = 0, poses = 0, builds = 0;
     std::optional<std::string> cache_issue;
     std::optional<render::SessionCamera> last_map;
+    int shutter_frames = 0, batched_frames = 0;
     std::optional<std::filesystem::path> destination;
     if (map_path_ && !load_map_) {
         std::error_code ec;
@@ -688,6 +689,15 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         if (info.shutter.samples > 1 && shot.color_mode != "TrueColor")
             return fail("camera shutter requires TrueColor radiance");
         std::optional<render::SessionCamera> previous;
+        std::optional<render::SessionCamera> shutter_reference;
+        if (plan_sequence_ && info.shutter.samples > 1) {
+            ++shutter_frames;
+            if (orbit_budget_) {
+                auto centre = MakeSessionCamera(shot);
+                if (!centre) return fail(centre.error().Description());
+                shutter_reference = render::OrbitCache::ReferenceCamera(*centre);
+            }
+        }
         for (int i = 0; i < info.shutter.samples; ++i) {
             if (info.shutter.samples == 1 && !plan_sequence_ && !map_path_) break;
             const auto pose =
@@ -708,9 +718,11 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             ++poses;
             // Scene, dimensions and sampling are fixed across the program.
             const auto reference = render::OrbitCache::ReferenceCamera(*camera);
+            if (shutter_reference != reference) shutter_reference.reset();
             if (last_map != reference) ++builds;
             last_map = reference;
         }
+        if (shutter_reference) ++batched_frames;
         std::error_code ec;
         if (destination) {
             const auto output = std::filesystem::weakly_canonical(
@@ -743,6 +755,10 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     }
     if (plan_sequence_) {
         const auto mib = (map_bytes + 1048575) / 1048576;
+        const auto accumulator_bytes = shutter_frames > batched_frames
+                                           ? static_cast<std::uint64_t>(config.render.width) *
+                                                 config.render.height * 3 * sizeof(double)
+                                           : 0;
         nlohmann::json cache = {{"enabled", orbit_budget_ != 0}, {"eligible", !cache_issue}};
         if (cache_issue) {
             cache["reason"] = *cache_issue;
@@ -753,14 +769,25 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             cache["hits_if_enabled"] = poses - builds;
         }
         if (globals.json_output) {
-            const nlohmann::json plan = {{"success", true},       {"state", "Planned"},
-                                         {"first", first},        {"end", end},
-                                         {"frames", end - first}, {"fps", sequence->Fps()},
-                                         {"camera_poses", poses}, {"orbit_cache", cache}};
+            const nlohmann::json plan = {{"success", true},
+                                         {"state", "Planned"},
+                                         {"first", first},
+                                         {"end", end},
+                                         {"frames", end - first},
+                                         {"fps", sequence->Fps()},
+                                         {"camera_poses", poses},
+                                         {"orbit_cache", cache},
+                                         {"shutter_frames", shutter_frames},
+                                         {"batched_shutter_frames", batched_frames},
+                                         {"shutter_accumulator_bytes", accumulator_bytes}};
             std::cout << plan.dump(2) << '\n';
         } else {
             std::cout << "Planned frames [" << first << ", " << end << ") at " << sequence->Fps()
                       << " fps, " << poses << " camera poses\n";
+            if (shutter_frames)
+                std::cout << "Batched " << batched_frames << " of " << shutter_frames
+                          << " shutter frames, " << accumulator_bytes
+                          << " bytes of full-frame shutter accumulation\n";
             if (cache_issue)
                 std::cout << "Orbit cache unavailable. " << *cache_issue << '\n';
             else

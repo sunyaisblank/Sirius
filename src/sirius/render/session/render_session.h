@@ -503,10 +503,17 @@ class RenderSession {
     bool reuse_orbit_ = false;
     bool replay_only_ = false;
     double spot_frequency_ = 0;
-    double orbit_cos_ = 1, orbit_sin_ = 0;
+    struct OrbitPose {
+        double azimuth, time, cosine, sine, weight;
+    };
+    std::vector<OrbitPose> orbit_poses_;
+    bool separate_exposure_ = false;
+    bool stationary_sky_ = true;
     [[nodiscard]] base::Expected<void> PrepareOrbit();
-    std::optional<PixelResult> ShadeSpot(const OrbitCache::DiskEvent& event) const;
-    std::optional<PixelResult> ResolveOrbitSample(const OrbitCache::Sample& sample) const;
+    std::optional<PixelResult> ShadeSpot(const OrbitCache::DiskEvent& event,
+                                         const OrbitPose& pose) const;
+    std::optional<PixelResult> ResolveOrbitSample(const OrbitCache::Sample& sample,
+                                                  const OrbitPose& pose) const;
     PixelBlock pixel_block_;
 
     // Starfield background texture (equirectangular RGBA).

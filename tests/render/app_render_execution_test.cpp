@@ -542,6 +542,9 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     const auto full = plan({});
     EXPECT_EQ(full.at("state"), "Planned");
     EXPECT_EQ(full.at("camera_poses"), 12);
+    EXPECT_EQ(full.at("shutter_frames"), 3);
+    EXPECT_EQ(full.at("batched_shutter_frames"), 0);
+    EXPECT_EQ(full.at("shutter_accumulator_bytes"), 49766400);
     const auto& cache = full.at("orbit_cache");
     EXPECT_EQ(cache.at("minimum_mib"), 317);
     EXPECT_EQ(cache.at("map_bytes"), 331776000);
@@ -551,6 +554,8 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     EXPECT_EQ(plan({"--orbit-cache-mib", "316"}).at("success"), false);
     const auto one = plan({"--orbit-cache-mib", "317", "--frames", "1", "2"});
     EXPECT_EQ(one.at("camera_poses"), 4);
+    EXPECT_EQ(one.at("batched_shutter_frames"), 1);
+    EXPECT_EQ(one.at("shutter_accumulator_bytes"), 0);
     EXPECT_EQ(one.at("orbit_cache").at("hits_if_enabled"), 3);
     EXPECT_EQ(one.at("orbit_cache").at("enabled"), true);
     const auto file = (dir.path() / "test.map").string();
@@ -589,6 +594,12 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     const auto cut = plan({"--shot", "cut"});
     EXPECT_EQ(cut.at("camera_poses"), 2);
     EXPECT_EQ(cut.at("orbit_cache").at("builds_if_enabled"), 1);
+
+    std::ofstream(program) << R"({"fps":24,"frames":3,"shutter":{"angle":180,"samples":4},
+        "tracks":{"fov":[[0,40],[2,65]]}})";
+    const auto zoom = plan({"--orbit-cache-mib", "317"});
+    EXPECT_EQ(zoom.at("batched_shutter_frames"), 0);
+    EXPECT_EQ(zoom.at("shutter_accumulator_bytes"), 49766400);
 
     std::ofstream(program) << R"({"fps":24,"frames":8,
         "diskSpot":{"radiusM":6,"radialSigmaM":1,"angularSigmaDegrees":15,
