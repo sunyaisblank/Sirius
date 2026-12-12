@@ -1481,6 +1481,7 @@ set_tests_properties(
     KernelBeam.BeamFlagWiresDeviationWithoutMovingDefault
     KerrFiniteImage.DeclinesInvalidOrCoplanarDiskInputs
     KerrFiniteImage.DensePhotonOrbitSurvivesStepRetryAndClockChanges
+    KerrFiniteImage.RadialClockMatchesExactTravelAcrossLargeRadiusRatios
     KerrFiniteImage.RotatingLaunchesMatchIndependentSeparatedTransport
     MorrisThorneTracerTest.CentralRayTerminatesAtExplicitThroatBoundary
     MorrisThorneTracerTest.DeflectionFallsQuadraticallyWithImpactParameter

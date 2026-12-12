@@ -1038,6 +1038,31 @@ TEST(EllisFiniteSky, CriticalAndInvalidLaunchesReturnToTheCartesianTracer) {
     EXPECT_FALSE(relativity::EllisFiniteSky(x, v, 1, 200));
 }
 
+TEST(KerrFiniteImage, RadialClockMatchesExactTravelAcrossLargeRadiusRatios) {
+    namespace image = relativity::kerr_image_detail;
+    // Schwarzschild radial null rays have constant w = ±1. Along the
+    // inward past ray, t - r - 4 log(r - 2) is constant. Along the
+    // outward past ray the conserved combination is t + r.
+    const image::Constants constants{};
+    image::Segment segment;
+    for (double w : {-1., 1.}) {
+        const double u = w < 0 ? 1. / 1024 : 1. / 32;
+        const image::State launch{u, w, {1., 0., 0.}, {}, 0., 11.};
+        constexpr double step = 31. / 1024;
+        ASSERT_TRUE(segment.Prepare(launch, constants, step, true));
+        for (double phase : {0., .125, .5, .875, 1.}) {
+            const auto point = segment.At(phase);
+            const double r = 1 / (u - phase * step * w);
+            double expected = launch.time - w * (r - 1 / u);
+            if (w < 0) expected += 4 * std::log((r - 2) / (1 / u - 2));
+            EXPECT_NEAR(point.time, expected, 2e-12);
+            if (phase == 1) {
+                EXPECT_EQ(point.time, segment.End().time);
+            }
+        }
+    }
+}
+
 TEST(KerrFiniteImage, DensePhotonOrbitSurvivesStepRetryAndClockChanges) {
     namespace image = relativity::kerr_image_detail;
     // At the Schwarzschild photon sphere, u = 1/3, K = B = 27 and

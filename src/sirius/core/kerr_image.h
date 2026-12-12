@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <optional>
 #include <type_traits>
 #include <utility>
@@ -110,8 +111,23 @@ inline std::array<double, 2> Bounds(const Series& p, double lo, double hi) {
 struct Segment {
     Series u{}, x{}, y{}, z{}, twist{}, time{};
     double h;
+    // Sign of the radial velocity at the start of a timed segment.
+    // Zero leaves sky, stationary disks and volume integration clock-free.
+    int branch = 0;
+    double initial_w = 0;
+    double PhysicalTime(double integral, double inv_r, double velocity) const {
+        if (!branch) return integral;
+        // A proposed step can extend beyond the sky through u=0. Only
+        // positive-u disk crossings and interior endpoints consume time.
+        if (!(inv_r > 0)) return std::numeric_limits<double>::quiet_NaN();
+        double change = initial_w / u[0] - velocity / inv_r;
+        if (branch < 0) change -= 4 * std::log(inv_r / u[0]);
+        return integral + change;
+    }
     bool Prepare(const State& s, const Constants& c, double step, bool clock) {
         h = step;
+        initial_w = s.w;
+        branch = clock ? (s.w < 0 ? -1 : 1) : 0;
         u[0] = s.u;
         u[1] = -s.w * h;
         x[0] = s.n[0];
@@ -121,7 +137,7 @@ struct Segment {
         y[1] = s.v[1] * h;
         z[1] = s.v[2] * h;
         // Each recurrence reads only its already-computed prefix.
-        Series square, latitude, force, delta, ratio, clock_rate;
+        Series square, cube, latitude, force, delta, ratio, radial, quotient;
         constexpr std::make_integer_sequence<int, order> indices{};
         const double aa = c.a * c.a;
         const auto position = [&]<int i>() {
@@ -130,8 +146,8 @@ struct Segment {
             force[i] = -2 * aa * latitude[i] - (i == 0 ? c.B : 0.);
             if constexpr (i < order - 1) {
                 const double f = h * h / ((i + 1) * (i + 2));
-                u[i + 2] =
-                    f * (c.c2 * u[i] + 3 * c.K * square[i] + 2 * c.c4 * Product<i>(square, u));
+                cube[i] = Product<i>(square, u);
+                u[i + 2] = f * (c.c2 * u[i] + 3 * c.K * square[i] + 2 * c.c4 * cube[i]);
                 x[i + 2] = f * Product<i>(force, x);
                 y[i + 2] = f * Product<i>(force, y);
                 z[i + 2] = f * (Product<i>(force, z) + aa * z[i]);
@@ -145,21 +161,32 @@ struct Segment {
         const double spatial_tail = tail(x) + tail(y) + tail(z) + tail(u);
         if (!(spatial_tail < 2e-14)) return false;
         // F=(P+w)/Delta in ingoing KS coordinates. twist'=a(F+1),
-        // t'=-1/u²-a² n_z²+2F/u. Use series division for both.
+        // t'=-1/u²-a² n_z²+2F/u. Remove the poles at u=0 analytically:
+        // (w/u)' = 1/u² - K u - c4 u². For d = branch, define
+        // Q = (d w - 1)/u = u(c2 + 2 K u + c4 u²)/(1 + d w).
+        // Then (w-1)/u = Q - (1-d)(log u)' and
+        // F/u = (w-1)/u + (2-a²u)F - a(a+L)u.
+        // Only the smooth remainder needs Taylor coefficients.
         twist[0] = s.twist;
         time[0] = s.time;
         const auto transport = [&]<int i>() {
             delta[i] = (i == 0 ? 1. : 0.) - 2 * u[i] + aa * square[i];
-            double p = -(i == 0 ? 1. : 0.) - c.a * (c.a + c.L) * square[i] - (i + 1) * u[i + 1] / h;
+            const double w = -(i + 1) * u[i + 1] / h;
+            double p = -(i == 0 ? 1. : 0.) - c.a * (c.a + c.L) * square[i] + w;
             for (int j = 1; j <= i; ++j) p -= delta[j] * ratio[i - j];
             ratio[i] = p / delta[0];
             twist[i + 1] = h * c.a * (ratio[i] + (i == 0 ? 1. : 0.)) / (i + 1);
             time[i + 1] = 0;
             if (clock) {
-                double t = 2 * Product<i>(u, ratio) - (i == 0 ? 1. : 0.);
-                for (int j = 1; j <= i; ++j) t -= square[j] * clock_rate[i - j];
-                clock_rate[i] = t / square[0];
-                time[i + 1] = h * (clock_rate[i] - aa * latitude[i]) / (i + 1);
+                if constexpr (i == order - 1) cube[i] = Product<i>(square, u);
+                radial[i] = branch * w;
+                double q = c.c2 * u[i] + 2 * c.K * square[i] + c.c4 * cube[i];
+                for (int j = 1; j <= i; ++j) q -= radial[j] * quotient[i - j];
+                quotient[i] = q / (1 + radial[0]);
+                const double rate = 2 * quotient[i] + 4 * ratio[i] - 2 * aa * Product<i>(u, ratio) -
+                                    (c.K + 2 * c.a * (c.a + c.L)) * u[i] - c.c4 * square[i] -
+                                    aa * latitude[i];
+                time[i + 1] = h * rate / (i + 1);
             }
         };
         ForCoefficients(transport, indices);
@@ -167,12 +194,13 @@ struct Segment {
     }
 
     State At(double f) const {
-        return {Value(u, f),
-                -Derivative(u, f) / h,
+        const double inv_r = Value(u, f), w = -Derivative(u, f) / h;
+        return {inv_r,
+                w,
                 {Value(x, f), Value(y, f), Value(z, f)},
                 {Derivative(x, f) / h, Derivative(y, f) / h, Derivative(z, f) / h},
                 Value(twist, f),
-                Value(time, f)};
+                PhysicalTime(Value(time, f), inv_r, w)};
     }
     // Every accepted step needs the endpoint. At f = 1 the Horner
     // multiplications are identities. Accumulate all channels together
@@ -204,6 +232,7 @@ struct Segment {
         for (auto& velocity : end.v) velocity /= h;
         end.twist += twist[0];
         end.time += time[0];
+        end.time = PhysicalTime(end.time, end.u, end.w);
         return end;
     }
     // The caller brackets a single crossing on this step.
@@ -322,7 +351,6 @@ template <class Visitor = std::nullptr_t>
         double h = .45 / rate;
         const bool clock = disk && timing == KerrDiskTime::Retarded &&
                            !(s.w > 0 && s.u < mass / outer && s.u < .04);
-        if (clock) h = std::min(h, .14 * s.u);
         if (s.w < 0) h = std::min(h, .45 * (horizon - s.u));
         if (!(h > 0)) return {};
         State next{};

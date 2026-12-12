@@ -333,6 +333,17 @@ the CPU skips its integration and step bound, marking disk hits as
 thermal events retain the ingoing emission time. Stationary disk maps
 have a separate solver identifier because the accepted step sizes can differ.
 
+For a timed ray the clock has poles at u=0 even when the spatial
+trajectory is smooth. The radial quartic gives (w/u)′ = 1/u² − K u − c₄ u².
+Choose d = −1 for an initially inward step and +1 otherwise. Rationalise
+Q = (d w − 1)/u as u(c₂ + 2 K u + c₄ u²)/(1 + d w), so its denominator
+at the expansion point is at least one. Then
+F/u = Q − (1 − d)(log u)′ + (2 − a²u)F − a(a + L)u.
+Integrate the smooth remainder by Taylor series and restore the change in
+−w/u − 2(1 − d)log u at each endpoint or fractional crossing. Rechoose d
+on the next step, keeping the full physical time continuous through turns.
+Timed CPU Kerr maps use a distinct solver version for these steps.
+
 Degree-18 local Taylor expansions supply dense positions and derivatives.
 Each convolution has a compile-time extent and sums products in ascending
 coefficient order. The angular force and ingoing clock share the coefficients
