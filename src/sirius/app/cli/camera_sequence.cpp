@@ -29,6 +29,8 @@ const std::map<std::string, Setter> kChannels = {
     {"distance", SetObserver<&ObserverConfig::distance>},
     {"inclination", SetObserver<&ObserverConfig::inclination>},
     {"azimuth", SetObserver<&ObserverConfig::azimuth>},
+    {"skyGain", [](SiriusConfig& c, double v) { c.observer.sky.gain = v; }},
+    {"oppositeSkyGain", [](SiriusConfig& c, double v) { c.observer.opposite_sky.gain = v; }},
     {"skyYaw", [](SiriusConfig& c, double v) { c.observer.sky.yaw = v; }},
     {"skyPitch", [](SiriusConfig& c, double v) { c.observer.sky.pitch = v; }},
     {"skyRoll", [](SiriusConfig& c, double v) { c.observer.sky.roll = v; }},
@@ -299,7 +301,7 @@ void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) const {
             shot.disk_frame = std::move(track);
         } else {
             if (name.starts_with("sky") || name.starts_with("oppositeSky"))
-                shot.info.rotates_sky = true;
+                shot.info.animates_sky = true;
             shot.tracks.push_back({channel->second, std::move(track)});
         }
     }

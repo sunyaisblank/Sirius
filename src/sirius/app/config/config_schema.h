@@ -49,7 +49,7 @@ struct MetricConfig {
 };
 
 struct ObserverConfig {
-    core::SkyAngles sky, opposite_sky;
+    core::SkySettings sky, opposite_sky;
     double distance = 50.0;  // Coordinate radius r, not the dimensionless ratio r/M.
     double inclination = 90.0;
     double azimuth = 0.0;
@@ -241,6 +241,8 @@ inline void to_json(nlohmann::json& json, const ObserverConfig& config) {
     json = {{"distance", config.distance},
             {"inclination", config.inclination},
             {"azimuth", config.azimuth},
+            {"skyGain", config.sky.gain},
+            {"oppositeSkyGain", config.opposite_sky.gain},
             {"skyYaw", config.sky.yaw},
             {"skyPitch", config.sky.pitch},
             {"skyRoll", config.sky.roll},
@@ -262,6 +264,8 @@ inline void from_json(const nlohmann::json& json, ObserverConfig& config) {
     detail::Read(json, "distance", config.distance);
     detail::Read(json, "inclination", config.inclination);
     detail::Read(json, "azimuth", config.azimuth);
+    detail::Read(json, "skyGain", config.sky.gain);
+    detail::Read(json, "oppositeSkyGain", config.opposite_sky.gain);
     detail::Read(json, "skyYaw", config.sky.yaw);
     detail::Read(json, "skyPitch", config.sky.pitch);
     detail::Read(json, "skyRoll", config.sky.roll);

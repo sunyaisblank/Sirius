@@ -29,11 +29,13 @@ void ReportTilePreviewFailure(TilePreviewFailure failure) {
 }
 
 static void RecordSky(nlohmann::json& json, const SessionCamera& camera) {
-    const auto angles = [](core::SkyAngles a) {
+    const auto angles = [](core::SkySettings a) {
         return nlohmann::json::array({a.yaw, a.pitch, a.roll});
     };
-    if (camera.sky.Active()) json["sky_yaw_pitch_roll_degrees"] = angles(camera.sky);
-    if (camera.opposite_sky.Active())
+    if (camera.sky.gain != 1) json["sky_gain"] = camera.sky.gain;
+    if (camera.opposite_sky.gain != 1) json["opposite_sky_gain"] = camera.opposite_sky.gain;
+    if (camera.sky.Rotated()) json["sky_yaw_pitch_roll_degrees"] = angles(camera.sky);
+    if (camera.opposite_sky.Rotated())
         json["opposite_sky_yaw_pitch_roll_degrees"] = angles(camera.opposite_sky);
 }
 

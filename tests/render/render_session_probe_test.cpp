@@ -1984,6 +1984,35 @@ TEST(RenderSessionProbe, OrbitCacheSkyRotationsAreSheetLocalAndIntegrateBeforeDi
     }
     EXPECT_EQ(cache->Builds(), 1u);
     EXPECT_EQ(cache->Hits(), 3u);
+
+    auto fade = scene;
+    fade.sky.gain = 2;
+    fade.opposite_sky.gain = 0;
+    const auto bright = render(fade);
+    ASSERT_EQ(bright.size(), baseline.size());
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_EQ(bright[i], 2 * baseline[i]);
+        EXPECT_EQ(bright[48 + i], 0);
+    }
+    auto gain_only = scene;
+    gain_only.orbit_cache = cache;
+    gain_only.frame_timing = {1, 24, 180, {scene, fade}};
+    gain_only.frame_timing->shutter_profile = {{.25, 1}, {.75, 3}};
+    const auto integrated = render(gain_only);
+    ASSERT_EQ(integrated.size(), baseline.size());
+    for (std::size_t i = 0; i < baseline.size(); ++i)
+        EXPECT_NEAR(integrated[i], (baseline[i] + 3. * bright[i]) / 4, 1e-5);
+    EXPECT_EQ(cache->Builds(), 1u);
+    EXPECT_EQ(cache->Hits(), 5u);  // Both shutter poses reuse the same map.
+    const auto timing = nlohmann::json::parse(SequenceFrameJson(gain_only));
+    const auto& last = timing.at("shutter").at("poses").at(1);
+    EXPECT_EQ(last.at("sky_gain"), 2);
+    EXPECT_EQ(last.at("opposite_sky_gain"), 0);
+    EXPECT_FALSE(last.contains("sky_yaw_pitch_roll_degrees"));
+    for (double invalid : {-1., 65505., std::numeric_limits<double>::quiet_NaN()}) {
+        fade.sky.gain = invalid;
+        EXPECT_TRUE(SessionConfigIssue(fade));
+    }
     far.wormhole_topology = WormholeTopology::OneSheetCapture;
     EXPECT_TRUE(SessionConfigIssue(far));
     near.sky.roll = std::numeric_limits<double>::infinity();

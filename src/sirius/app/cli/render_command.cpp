@@ -80,6 +80,8 @@ Sequence Options:
   --shot <name>             Render one named shot using global frame numbers
   --frames <first> <end>    Zero-based range with exclusive end (default: whole sequence)
   --azimuth <deg>           Observer azimuth (-360 to 360)
+  --sky-gain N              Linear brightness of the observer sky (default 1)
+  --opposite-sky-gain N     Linear brightness of the opposite sky (default 1)
   --sky-rotation Y P R      Texture sky yaw, pitch and roll in degrees
   --opposite-sky-rotation Y P R  Far-side texture orientation for a two-sheet wormhole
 
@@ -294,12 +296,18 @@ std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std:
                 frame_range_ = std::pair{first, ParseInteger(args[++i])};
             } else if (arg == "--azimuth" && i + 1 < args.size()) {
                 config.observer.azimuth = ParseDouble(args[++i]);
+            } else if (arg == "--sky-gain" || arg == "--opposite-sky-gain") {
+                if (i + 1 >= args.size()) return std::unexpected(arg + " requires a gain");
+                auto& sky =
+                    arg == "--sky-gain" ? config.observer.sky : config.observer.opposite_sky;
+                sky.gain = ParseDouble(args[++i]);
             } else if (arg == "--sky-rotation" || arg == "--opposite-sky-rotation") {
                 if (i + 3 >= args.size()) return std::unexpected(arg + " requires yaw pitch roll");
                 auto& angles =
                     arg == "--sky-rotation" ? config.observer.sky : config.observer.opposite_sky;
-                angles = {ParseDouble(args[i + 1]), ParseDouble(args[i + 2]),
-                          ParseDouble(args[i + 3])};
+                angles.yaw = ParseDouble(args[i + 1]);
+                angles.pitch = ParseDouble(args[i + 2]);
+                angles.roll = ParseDouble(args[i + 3]);
                 i += 3;
             } else if ((arg == "-w" || arg == "--width") && i + 1 < args.size()) {
                 config.render.width = ParseInteger(args[++i]);
@@ -643,9 +651,9 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         auto shot = sequence->Sample(config, index);
         // Direct shaders return shaded pixels. Keep a whole animated shot on
         // the host even if the centre happens to cross zero during a shutter.
-        if (shot.backend.preferred == "auto" && sequence->ShotAt(index).rotates_sky) {
+        if (shot.backend.preferred == "auto" && sequence->ShotAt(index).animates_sky) {
             if (auto id = core::ParseMetricName(shot.metric.name);
-                id && core::SkyRotationNeedsCpu(*id))
+                id && core::SkySettingsNeedCpu(*id))
                 shot.backend.preferred = "cpu";
         }
         std::ostringstream number;

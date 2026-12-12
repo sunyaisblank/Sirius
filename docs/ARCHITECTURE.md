@@ -272,9 +272,13 @@ Sky orientation acts on the texture in fixed Cartesian axes as
 Rz(yaw) Ry(pitch) Rx(roll). The CPU and retained Vulkan host shading
 paths apply the inverse to the terminal direction after camera replay.
 The endpoint sheet selects the orientation at each shutter phase.
-Neither orientation affects geodesics, disk events or map identity.
+The same sheet selects a linear gain applied to the bilinear texture
+sample before spatial and temporal integration. Changing gain alone
+invalidates the stationary-sky shortcut on that sheet. Sky controls leave
+geodesics, disk events and map identity unchanged.
 EXR sequence metadata records active angles in degrees at the frame
-centre and shutter poses. Omitted angles default to zero.
+centre and shutter poses. Omitted angles default to zero. The `sky_gain` and
+`opposite_sky_gain` fields default to one when absent.
 
 In the isotropic Ellis chart the spatial metric is conformally Cartesian.
 Both sky directions rotate with the camera. At the opposite end the tracer

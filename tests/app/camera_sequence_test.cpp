@@ -13,6 +13,7 @@ namespace sirius::app::test {
 TEST(CameraSequence, IndependentSkyTracksKeepTurnsAndResetAtCuts) {
     std::istringstream input(R"({"fps":24,"shutter":{"angle":360,"samples":2},"shots":[
         {"name":"turn","frames":3,"tracks":{"skyYaw":[[0,0],[2,720]],
+          "skyGain":[[0,0],[2,4]],"oppositeSkyGain":[[0,2],[2,0]],
           "skyPitch":[[0,-15]],"skyRoll":[[0,30]],
           "oppositeSkyYaw":[[0,90],[2,0]],"oppositeSkyPitch":[[0,60]],"oppositeSkyRoll":[[0,45]]}},
         {"name":"reset","frames":1,"tracks":{"azimuth":[[0,60]]}}]})");
@@ -21,8 +22,8 @@ TEST(CameraSequence, IndependentSkyTracksKeepTurnsAndResetAtCuts) {
     auto base = SiriusConfig::Defaults();
     base.observer.sky.yaw = -10;
     const auto sample = seq->SampleShutter(base, 1, 0);
-    EXPECT_EQ(sample.observer.sky, (core::SkyAngles{270, -15, 30}));
-    EXPECT_EQ(sample.observer.opposite_sky, (core::SkyAngles{56.25, 60, 45}));
+    EXPECT_EQ(sample.observer.sky, (core::SkySettings{270, -15, 30, 1.5}));
+    EXPECT_EQ(sample.observer.opposite_sky, (core::SkySettings{56.25, 60, 45, 1.25}));
     EXPECT_EQ(seq->SampleShutter(base, 1, 1).observer.sky.yaw, 450);
     EXPECT_EQ(seq->Sample(base, 3).observer.sky, base.observer.sky);
     EXPECT_FALSE(seq->Sample(base, 3).observer.opposite_sky.Active());

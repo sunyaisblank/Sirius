@@ -111,7 +111,7 @@ enum class DiskTemperatureModel : std::uint8_t {
 struct SessionCamera {
     bool operator==(const SessionCamera&) const = default;
 
-    core::SkyAngles sky, opposite_sky;
+    core::SkySettings sky, opposite_sky;
     double observer_time_m = 0;            // Central arrival time in units of M.
     double observer_distance = 50.0;       // Coordinate radius r, not the ratio r/M.
     double observer_inclination = 1.5708;  // 90 degrees.
@@ -550,7 +550,8 @@ class RenderSession {
     std::shared_ptr<StarfieldTexture> starfield_;
 
     bool LoadStarfieldTexture(const std::string& path);
-    void SampleStarfield(const core::Vec4& direction, float& r, float& g, float& b) const;
+    void SampleStarfield(const core::SkyOrientation& sky, const core::Vec4& ray, float& r, float& g,
+                         float& b) const;
 
     // Filtered point-source star field (P3): accumulate catalogue stars through
     // the per-ray beam footprint (ray bundles on) or a pinhole sigma (bundles

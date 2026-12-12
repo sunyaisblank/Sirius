@@ -33,7 +33,7 @@ class CameraSequence {
         int first = 0;
         int frames = 0;
         Shutter shutter;
-        bool rotates_sky = false;
+        bool animates_sky = false;
     };
     const ShotInfo* NamedShot(const std::string& name) const;
     const ShotInfo& ShotAt(int frame) const;

@@ -12,28 +12,36 @@ namespace sirius::core {
 
 // Unwrapped degrees allow multi-turn animation. Orient the texture in the
 // fixed Cartesian sky frame by Rz(yaw) Ry(pitch) Rx(roll).
-struct SkyAngles {
+struct SkySettings {
     double yaw = 0, pitch = 0, roll = 0;
-    bool operator==(const SkyAngles&) const = default;
-    bool Active() const { return *this != SkyAngles{}; }
-    bool Valid() const { return std::isfinite(yaw) && std::isfinite(pitch) && std::isfinite(roll); }
+    double gain = 1;
+    bool operator==(const SkySettings&) const = default;
+    bool Active() const { return *this != SkySettings{}; }
+    bool Rotated() const { return yaw != 0 || pitch != 0 || roll != 0; }
+    bool ValidAngles() const {
+        return std::isfinite(yaw) && std::isfinite(pitch) && std::isfinite(roll);
+    }
 };
 
-inline bool SkyRotationNeedsCpu(MetricId metric) {
+inline bool SkySettingsNeedCpu(MetricId metric) {
     return metric == MetricId::MorrisThorne || metric == MetricId::Alcubierre;
 }
 
-inline std::optional<std::string_view> SkyRotationIssue(const SkyAngles& sky,
-                                                        const SkyAngles& opposite, MetricId metric,
-                                                        bool two_sheet, bool texture_radiance,
-                                                        bool vulkan) {
-    if (!sky.Valid() || !opposite.Valid()) return "non-finite sky orientation";
+inline std::optional<std::string_view> SkySettingsIssue(const SkySettings& sky,
+                                                        const SkySettings& opposite,
+                                                        MetricId metric, bool two_sheet,
+                                                        bool texture_radiance, bool vulkan) {
+    // Allow darkness through the largest finite half-float radiance.
+    const auto valid_gain = [](double gain) { return gain >= 0 && gain <= 65504; };
+    if (!valid_gain(sky.gain) || !valid_gain(opposite.gain))
+        return "sky gain must be between 0 and 65504";
+    if (!sky.ValidAngles() || !opposite.ValidAngles()) return "non-finite sky orientation";
     if (opposite.Active() && (metric != MetricId::MorrisThorne || !two_sheet))
-        return "opposite sky rotation requires a two-sheet Morris-Thorne scene";
+        return "opposite sky adjustment requires a two-sheet Morris-Thorne scene";
     if (sky.Active() || opposite.Active()) {
-        if (!texture_radiance) return "sky rotation requires a TrueColor texture sky";
-        if (vulkan && SkyRotationNeedsCpu(metric))
-            return "sky rotation for this metric requires the CPU tracer";
+        if (!texture_radiance) return "sky adjustment requires a TrueColor texture sky";
+        if (vulkan && SkySettingsNeedCpu(metric))
+            return "sky adjustment for this metric requires the CPU tracer";
     }
     return std::nullopt;
 }
@@ -41,8 +49,12 @@ inline std::optional<std::string_view> SkyRotationIssue(const SkyAngles& sky,
 class SkyOrientation {
   public:
     SkyOrientation() = default;
-    explicit SkyOrientation(SkyAngles angles)
-        : yaw_(angles.yaw), pitch_(angles.pitch), roll_(angles.roll) {}
+    explicit SkyOrientation(SkySettings angles)
+        : yaw_(angles.yaw),
+          pitch_(angles.pitch),
+          roll_(angles.roll),
+          gain_(static_cast<float>(angles.gain)) {}
+    float Gain() const { return gain_; }
 
     bool operator==(const SkyOrientation&) const = default;
 
@@ -73,6 +85,7 @@ class SkyOrientation {
         }
     };
     Axis yaw_, pitch_, roll_;
+    float gain_ = 1;
 };
 
 }  // namespace sirius::core

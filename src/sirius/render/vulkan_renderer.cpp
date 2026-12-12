@@ -980,10 +980,10 @@ Expected<void> ValidateVulkanRenderConfig(const SessionConfig& config) {
     if (const auto issue = SessionConfigIssue(config); issue.has_value()) {
         return Fail(ErrorDomain::kConfiguration, "validate Vulkan render configuration", *issue);
     }
-    if (core::SkyRotationNeedsCpu(config.metric_id) &&
+    if (core::SkySettingsNeedCpu(config.metric_id) &&
         (config.sky.Active() || config.opposite_sky.Active()))
         return Fail(ErrorDomain::kConfiguration, "validate Vulkan render configuration",
-                    "sky rotation for this metric requires the CPU tracer");
+                    "sky adjustment for this metric requires the CPU tracer");
     // Direct dispatch returns shaded pixels and cannot populate a host sky map.
     if (config.orbit_cache && config.metric_id == core::MetricId::MorrisThorne)
         return Fail(ErrorDomain::kConfiguration, "validate Vulkan render configuration",

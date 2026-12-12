@@ -116,10 +116,10 @@ void RequireKnownConfigShape(const nlohmann::json& source) {
     }
     if (source.contains("observer")) {
         RequireKnownKeys(source.at("observer"), "observer",
-                         {"distance", "inclination", "azimuth", "fov", "skyYaw", "skyPitch",
-                          "skyRoll", "oppositeSkyYaw", "oppositeSkyPitch", "oppositeSkyRoll",
-                          "cameraBetaForward", "cameraBetaUp", "cameraBetaRight", "lensModel",
-                          "focalLength", "aperture", "focusDistance"});
+                         {"distance", "inclination", "azimuth", "fov", "skyGain", "oppositeSkyGain",
+                          "skyYaw", "skyPitch", "skyRoll", "oppositeSkyYaw", "oppositeSkyPitch",
+                          "oppositeSkyRoll", "cameraBetaForward", "cameraBetaUp", "cameraBetaRight",
+                          "lensModel", "focalLength", "aperture", "focusDistance"});
     }
     if (source.contains("postprocess")) {
         RequireKnownKeys(source.at("postprocess"), "postprocess",
@@ -566,7 +566,7 @@ std::vector<std::string> ConfigLoader::Validate(const SiriusConfig& config) {
 
     if (metric_id) {
         if (auto issue =
-                core::SkyRotationIssue(config.observer.sky, config.observer.opposite_sky,
+                core::SkySettingsIssue(config.observer.sky, config.observer.opposite_sky,
                                        *metric_id, config.metric.wormhole_topology == "TwoSheet",
                                        !config.point_starfield && config.color_mode == "TrueColor",
                                        config.backend.preferred == "vulkan"))

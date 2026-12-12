@@ -250,7 +250,7 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
     if (config.samples_per_pixel < 1 || config.samples_per_pixel > 4096) {
         return "samples per pixel must be between 1 and 4096";
     }
-    if (auto issue = core::SkyRotationIssue(
+    if (auto issue = core::SkySettingsIssue(
             config.sky, config.opposite_sky, config.metric_id,
             config.wormhole_topology == WormholeTopology::TwoSheet,
             !config.point_starfield && config.color_mode == core::color_modes::Mode::TrueColor,

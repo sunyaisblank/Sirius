@@ -226,6 +226,11 @@ its endpoints, so the renderer checks sampled values during preflight.
   Angles interpolate as written, so 0 to 720 makes two turns. The same
   fields work under `observer` in JSON. For stills, use
   `--sky-rotation Y P R` and `--opposite-sky-rotation Y P R`.
+- `skyGain` and `oppositeSkyGain` set independent linear brightness
+  multipliers on those textures. Use 0 for black, 1 for the original sky
+  and 2 for one stop brighter. The range is 0 through 65504. Set the
+  same fields under `observer` or pass `--sky-gain` and
+  `--opposite-sky-gain`. These controls leave disk emission unchanged.
 - `cameraBetaForward`, `cameraBetaUp` and `cameraBetaRight` specify local
   aberration independently of the camera path. Sirius does not infer a
   physical worldline or emission time from playback speed.
@@ -344,7 +349,7 @@ the map above. Only the opposite sky moves for the first two seconds.
 Then the camera orbits and the near sky rolls. Each exposure samples
 four weighted shutter phases. Sky motion follows playback time and
 does not model source travel time. Morris-Thorne and Alcubierre sky
-rotation requires CPU rendering.
+rotation and gain require CPU rendering.
 
 ```sh
 mkdir -p renders/ellis-skies
@@ -355,6 +360,13 @@ sirius render --cpu -m Morris-Thorne --no-disk --wormhole-topology TwoSheet \
 python3 scripts/assemble-sequence.py 'renders/ellis-skies/arc-{frame}.png' \
   --frames 0 144 --fps 24 -o renders/ellis-skies/preview.png
 ```
+
+For a [fade through the throat](scripts/scenes/ellis-fade.json), use
+`scripts/scenes/ellis-fade.json` in the same commands with a separate
+output directory. The far side starts black and brightens while the camera
+holds. The near sky then dims as the camera moves. Each ray takes the
+gain of its endpoint before spatial sampling and shutter averaging, so
+the transition also works at pixels straddling the throat.
 
 `--orbit-cache-mib` limits the host memory for one map. At 40 bytes per
 pixel per spatial sample, 1920 × 1080 at 4 spp needs 317 MiB, in addition

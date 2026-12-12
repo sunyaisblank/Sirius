@@ -199,7 +199,7 @@ std::optional<RenderSession::PixelResult> RenderSession::ResolveOrbitSample(
     const bool opposite = orbit_key_->metric == core::MetricId::MorrisThorne &&
                           sample.scale == OrbitCache::Sample::kOppositeSheet;
     const auto& sky = opposite ? pose.opposite_sky : pose.sky;
-    SampleStarfield(sky.TextureDirection(*direction), pixel.r, pixel.g, pixel.b);
+    SampleStarfield(sky, *direction, pixel.r, pixel.g, pixel.b);
     return pixel;
 }
 
@@ -211,7 +211,7 @@ RenderSession::PixelResult RenderSession::ShadeEscaped(const TraceResult& result
         const auto& sky = result.asymptotic_sheet == TraceResult::AsymptoticSheet::Opposite
                               ? opposite_sky_
                               : sky_;
-        SampleStarfield(sky.TextureDirection(result.final_direction), px.r, px.g, px.b);
+        SampleStarfield(sky, result.final_direction, px.r, px.g, px.b);
     }
 
     return px;
@@ -891,13 +891,20 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
 // =============================================================================
 // Starfield background sampling (equirectangular projection).
 // =============================================================================
-void RenderSession::SampleStarfield(const Vec4& direction, float& r, float& g, float& b) const {
+void RenderSession::SampleStarfield(const core::SkyOrientation& sky, const Vec4& ray, float& r,
+                                    float& g, float& b) const {
     if (!starfield_ || !starfield_->pixels_) {
         SIRIUS_ASSERT(starfield_ && starfield_->pixels_);
         r = g = b = 0.0f;
         return;
     }
 
+    const float gain = sky.Gain();
+    if (gain == 0) {
+        r = g = b = 0;
+        return;
+    }
+    const auto direction = sky.TextureDirection(ray);
     // Direction is Cartesian (x, y, z) from the geodesic tracer.
     double dx = direction(1);
     double dy = direction(2);
@@ -933,10 +940,16 @@ void RenderSession::SampleStarfield(const Vec4& direction, float& r, float& g, f
     double fx = px - x0;
     double fy = py - y0;
 
+    // Preserve the original float division rounding for every byte.
+    static constexpr auto normalized = [] {
+        std::array<float, 256> table{};
+        for (std::size_t i = 0; i < table.size(); ++i) table[i] = static_cast<float>(i) / 255.0f;
+        return table;
+    }();
     auto sample = [this](int x, int y) -> std::array<float, 3> {
         int idx = (y * starfield_->width_ + x) * 4;  // 4 bytes per pixel (RGBA).
-        return {starfield_->pixels_[idx + 0] / 255.0f, starfield_->pixels_[idx + 1] / 255.0f,
-                starfield_->pixels_[idx + 2] / 255.0f};
+        return {normalized[starfield_->pixels_[idx]], normalized[starfield_->pixels_[idx + 1]],
+                normalized[starfield_->pixels_[idx + 2]]};
     };
 
     auto c00 = sample(x0, y0);
@@ -952,6 +965,9 @@ void RenderSession::SampleStarfield(const Vec4& direction, float& r, float& g, f
     r = c00[0] * w00 + c10[0] * w10 + c01[0] * w01 + c11[0] * w11;
     g = c00[1] * w00 + c10[1] * w10 + c01[1] * w01 + c11[1] * w11;
     b = c00[2] * w00 + c10[2] * w10 + c01[2] * w01 + c11[2] * w11;
+    r *= gain;
+    g *= gain;
+    b *= gain;
 }
 
 // =============================================================================
