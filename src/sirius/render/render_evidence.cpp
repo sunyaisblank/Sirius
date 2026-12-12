@@ -84,14 +84,25 @@ std::string SessionSceneEvidenceJson(const SessionConfig& config, std::size_t po
              << ",\"focal_length\":" << static_cast<double>(config.camera_focal_length)
              << ",\"aperture\":" << static_cast<double>(config.camera_aperture)
              << ",\"focus_distance\":" << static_cast<double>(config.camera_focus_distance) << '}';
+    if (const auto& spot = config.disk_spot) {
+        auto scene = nlohmann::json::parse(evidence.str());
+        scene["disk_spot"] = {{"model", "rigid_gaussian_temperature_v1"},
+                              {"observer_time_m", config.observer_time_m},
+                              {"time_per_frame_m", spot->time_per_frame_m},
+                              {"radius_m", spot->radius_m},
+                              {"radial_sigma_m", spot->radial_sigma_m},
+                              {"angular_sigma_radians", spot->angular_sigma},
+                              {"initial_azimuth_radians", spot->initial_azimuth},
+                              {"temperature_ratio", spot->temperature_ratio}};
+        return scene.dump();
+    }
     return evidence.str();
 }
 
 std::string SequenceFrameJson(const SessionConfig& config) {
     if (!config.frame_timing) return {};
     const auto count = config.point_starfield ? config.point_starfield_config.star_count : 0;
-    // Keep the qualified scene record unchanged. Add animation metadata only
-    // to the EXR interchange attribute, using the actual projected camera.
+    // Use the actual projected camera and the same scene as the render log.
     nlohmann::json frame = {
         {"frame", config.frame_timing->index},
         {"fps", config.frame_timing->fps},
@@ -123,6 +134,7 @@ std::string SequenceFrameJson(const SessionConfig& config) {
                                         {"aperture", pose.camera_aperture},
                                         {"focus_distance", pose.camera_focus_distance},
                                         {"focal_length", pose.camera_focal_length}});
+            if (config.disk_spot) shutter["poses"].back()["observer_time_m"] = pose.observer_time_m;
         }
     }
     return frame.dump();

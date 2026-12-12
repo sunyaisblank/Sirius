@@ -556,6 +556,18 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     const auto cut = plan({"--shot", "cut"});
     EXPECT_EQ(cut.at("camera_poses"), 2);
     EXPECT_EQ(cut.at("orbit_cache").at("builds_if_enabled"), 1);
+
+    std::ofstream(program) << R"({"fps":24,"frames":8,
+        "diskSpot":{"radiusM":6,"radialSigmaM":1,"angularSigmaDegrees":15,
+                    "initialAzimuthDegrees":90,"temperatureRatio":2,"timePerFrameM":1},
+        "shutter":{"samples":4,"angle":180},"tracks":{"azimuth":[[0,0]]}})";
+    const auto spot = plan({"-a", "0.9", "--frames", "4", "6"});
+    EXPECT_EQ(spot.at("camera_poses"), 8);
+    EXPECT_EQ(spot.at("orbit_cache").at("builds_if_enabled"), 1);
+    EXPECT_EQ(spot.at("orbit_cache").at("hits_if_enabled"), 7);
+    EXPECT_EQ(plan({"-a", "0.9", "--no-disk"}).at("success"), false);
+    EXPECT_EQ(plan({"-a", "0"}).at("success"), false);
+    EXPECT_EQ(plan({"-a", "0.9", "--volumetric"}).at("success"), false);
     EXPECT_EQ(std::distance(std::filesystem::directory_iterator(dir.path()),
                             std::filesystem::directory_iterator{}),
               1);

@@ -14,6 +14,7 @@
 #include <array>
 #include <cmath>
 #include <format>
+#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -109,14 +110,32 @@ RenderSession::PixelResult RenderSession::ShadeDiskHit(const TraceResult& result
     return px;
 }
 
+std::optional<RenderSession::PixelResult> RenderSession::ShadeSpot(
+    const OrbitCache::DiskEvent& event) const {
+    const double mass = config_.black_hole_mass;
+    const double phi = event.azimuth + (orbit_ ? config_.observer_azimuth : 0);
+    const double factor = config_.disk_spot->TemperatureFactor(
+        spot_frequency_, config_.observer_time_m, event.time / mass, event.radius / mass, phi);
+    const double emitted = event.temperature * factor;
+    if (!std::isfinite(emitted) || emitted < 0 || emitted > std::numeric_limits<float>::max())
+        return std::nullopt;
+    const float temperature = static_cast<float>(emitted);
+    const float intensity = std::pow(temperature, 4.0f);
+    if (!std::isfinite(intensity) ||
+        !std::isfinite(temperature * event.redshift * config_.disk_temperature_scale))
+        return std::nullopt;
+    const auto rgb =
+        core::color_modes::ApplyColorMode(config_.color_mode, temperature, event.redshift,
+                                          intensity, nullptr, config_.disk_temperature_scale);
+    return PixelResult{rgb.r, rgb.g, rgb.b};
+}
+
 std::optional<RenderSession::PixelResult> RenderSession::ResolveOrbitSample(
     const OrbitCache::Sample& sample) const {
-    const auto& v = sample.values;
-    if (!sample.IsSky())
-        return PixelResult{static_cast<float>(v[0]), static_cast<float>(v[1]),
-                           static_cast<float>(v[2])};
-
-    const auto direction = sample.frame.Rotate(v, orbit_cos_, orbit_sin_);
+    if (sample.scale == OrbitCache::Sample::kDisk) return ShadeSpot(sample.disk);
+    if (sample.scale == 0) return PixelResult{sample.rgb[0], sample.rgb[1], sample.rgb[2]};
+    const core::relativity::AxialSkyFrame frame{sample.sky.shear, sample.scale};
+    const auto direction = frame.Rotate(sample.sky.direction, orbit_cos_, orbit_sin_);
     if (!direction) return std::nullopt;
     PixelResult pixel;
     SampleStarfield(*direction, pixel.r, pixel.g, pixel.b);
@@ -612,6 +631,28 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                             break;
 
                         case TraceResult::Outcome::DiskHit: {
+                            if (config_.disk_spot) {
+                                if (trace_result.terminal_chart !=
+                                        TraceResult::TerminalChart::MetricNative ||
+                                    trace_result.num_disk_crossings != 1 ||
+                                    !trace_result.disk_crossings[0].valid)
+                                    return fail_sample("invalid diskSpot event");
+                                const auto& x = trace_result.final_position;
+                                const auto& hit = trace_result.disk_crossings[0];
+                                const OrbitCache::DiskEvent event{x(0), std::atan2(x(2), x(1)),
+                                                                  hit.r, hit.temperature,
+                                                                  hit.redshift};
+                                const auto value = ShadeSpot(event);
+                                if (!value) return fail_sample("invalid diskSpot radiance");
+                                if (slot) {
+                                    slot->scale = OrbitCache::Sample::kDisk;
+                                    slot->disk = event;
+                                }
+                                sr = value->r;
+                                sg = value->g;
+                                sb = value->b;
+                                break;
+                            }
                             PixelResult disk = ShadeDiskHit(trace_result);
                             sr = disk.r;
                             sg = disk.g;
@@ -634,7 +675,8 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                                         core::relativity::AxialSkyFrame::FromMetric(metric);
                                     if (!frame) return fail_sample("invalid orbit sky frame");
                                     const auto& d = trace_result.final_direction;
-                                    *slot = {{d(1), d(2), d(3)}, *frame};
+                                    slot->scale = frame->scale;
+                                    slot->sky = {{d(1), d(2), d(3)}, frame->shear};
                                     const auto value = ResolveOrbitSample(*slot);
                                     if (!value) return fail_sample("invalid orbit sky projection");
                                     esc = *value;
@@ -680,7 +722,7 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                         sb += static_cast<float>(shared->samples[pixel_index].rgb[2]);
                     }
 
-                    if (slot && !slot->IsSky()) slot->values = {sr, sg, sb};
+                    if (slot && slot->scale == 0) slot->rgb = {sr, sg, sb};
                     if (!std::isfinite(sr) || !std::isfinite(sg) || !std::isfinite(sb)) {
                         fail_sample("non-finite sample radiance");
                         return;

@@ -621,9 +621,11 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     std::uint64_t map_bytes = 0, poses = 0, builds = 0;
     std::optional<std::string> cache_issue;
     std::optional<render::SessionCamera> last_map;
-    if (orbit_budget_ || plan_sequence_) {
+    if (orbit_budget_ || plan_sequence_ || sequence->DiskSpot()) {
         auto session = MakeSessionConfig(sample(first));
         if (!session) return fail(session.error().Description());
+        session->disk_spot = sequence->DiskSpot();
+        if (auto issue = render::SessionConfigIssue(*session)) return fail(*issue);
         map_bytes = render::OrbitCache::RequiredBytes(session->width, session->height,
                                                       session->samples_per_pixel);
         // A plan can price an optional map without allocating it.
@@ -632,6 +634,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         session->orbit_cache = orbit_cache;
         cache_issue = render::SessionConfigIssue(*session);
         if (cache_issue && orbit_budget_) return fail(*cache_issue);
+        if (!orbit_budget_) orbit_cache.reset();
     }
 
     // Check every requested sample, including coupled intermediate lens and speed
@@ -667,12 +670,14 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             if (!plan_sequence_) continue;
             auto camera = MakeSessionCamera(pose);
             if (!camera) return fail(camera.error().Description());
+            camera->observer_time_m = sequence->ObserverTime(index, i);
             // RenderExposure coalesces adjacent equal poses within a frame.
             if (previous == *camera) continue;
             previous = *camera;
             ++poses;
             // Scene, dimensions and sampling are fixed across the program.
             camera->observer_azimuth = 0;
+            camera->observer_time_m = 0;
             if (last_map != *camera) ++builds;
             last_map = *camera;
         }
@@ -735,6 +740,8 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
     if (frame) {
         session_config.orbit_cache = frame->orbit_cache;
         const auto& program = frame->program;
+        session_config.disk_spot = program.DiskSpot();
+        session_config.observer_time_m = program.ObserverTime(frame->index);
         auto& timing = session_config.frame_timing.emplace();
         timing.index = frame->index;
         timing.fps = program.Fps();
@@ -748,6 +755,7 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
                 if (!camera)
                     return cli::CommandFailure(globals.json_output, "session_configuration",
                                                camera.error().Description());
+                camera->observer_time_m = program.ObserverTime(frame->index, i);
                 timing.camera_samples.push_back(*camera);
             }
         }

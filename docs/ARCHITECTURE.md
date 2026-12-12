@@ -255,6 +255,22 @@ This avoids reevaluating the metric or tracing a ray on a cache hit.
 The projection test compares against rotating the full terminal event
 and tangent and rebuilding the observer frame.
 
+For a prescribed orbiting hot spot, a disk slot instead retains the
+nearest opaque intersection's ingoing time, Cartesian azimuth, radius,
+baseline temperature and frequency transfer. The spot and stationary disk
+use distinct map keys. A pure camera orbit adds its azimuth to the stored
+event angle. At absolute frame f and shutter offset u, emission time in
+units of M is (f + u) times the programmed interval plus the signed terminal
+coordinate time divided by M. This preserves differences in optical path
+and pupil launch time. At that time the spot centre advances with angular
+frequency 1 / (radiusM^1.5 + spin). Its Gaussian temperature excess uses
+the shortest wrapped angular separation and the radial offset. The shader
+applies the temperature change before blackbody colour and bolometric
+transfer. Each subframe contributes linear radiance to the exposure.
+Observer time participates in pose equality during shutter integration,
+and drops out of the geometry key. Both render backends use this host
+shader on the event returned by the selected transport.
+
 Each process keeps one map keyed by camera parameters other than azimuth,
 scene, sample count, dimensions and backend. The device key also binds the
 selected inventory, precision and spherical continuation policy. A fresh

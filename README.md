@@ -291,6 +291,44 @@ disk. Point catalogues, bundles and volumetric emission require the full
 path. The cache is off by default. Independent integrations at other
 azimuths can differ numerically, particularly near critical rays.
 
+#### Evolving disk emission
+
+The [Kerr hot spot](scripts/scenes/kerr-hotspot.json) follows one orbit in
+four seconds at 24 fps. The camera is fixed. The image changes because
+each ray samples a moving temperature enhancement at its emission time.
+The sequence uses one 640 KiB transfer map for 384 shutter samples.
+
+```bash
+mkdir -p renders/kerr-hotspot
+sirius render --cpu -m Kerr -a 0.9 -w 128 -h 128 -s 1 --tile-size 16 \
+  --sequence scripts/scenes/kerr-hotspot.json --orbit-cache-mib 1 \
+  -o 'renders/kerr-hotspot/hot-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/kerr-hotspot/hot-{frame}.png' \
+  --frames 0 96 --fps 24 -o renders/kerr-hotspot/preview.png
+```
+
+Add a top-level `diskSpot` object to a track program or shot timeline.
+Its clock runs through cuts, holds and independently rendered ranges.
+Frame zero is the origin of observer time. The centred shutter can sample
+negative times. Playback fps and the physical time step are independent.
+
+| Field | Meaning |
+| --- | --- |
+| `radiusM` | Centre radius in units of M, strictly outside the ISCO and below 20 |
+| `radialSigmaM` | Positive radial standard deviation in units of M |
+| `angularSigmaDegrees` | Angular standard deviation in (0, 180] degrees |
+| `initialAzimuthDegrees` | Centre at emission time zero in the ingoing Cartesian XY plane, from −360 to 360 degrees |
+| `temperatureRatio` | Peak emitted temperature divided by local steady temperature, at least 1 |
+| `timePerFrameM` | Positive interval between frame centres in geometric time units of M |
+
+The Gaussian pattern rotates at the circular frequency of its centre.
+Gas keeps its local orbital speed. This is a prescribed brightness model
+with light travel delays. It does not simulate fluid evolution, shear or
+feedback on the metric. Use a Kerr or Schwarzschild TrueColor thin disk
+with a sky texture and optional camera shutter. The legacy disk motion
+blur switch remains unsupported. Use EXR for linear radiance and per-frame
+model and shutter metadata.
+
 #### Multi-shot timelines
 
 The [four-second timeline](scripts/scenes/timeline.json) cuts from a wide

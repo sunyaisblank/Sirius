@@ -7,6 +7,7 @@
 #include <iterator>
 #include <limits>
 #include <map>
+#include <numbers>
 #include <set>
 #include <stdexcept>
 #include <type_traits>
@@ -77,13 +78,32 @@ std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& in
             !(root.at("fps").get<double>() > 0))
             return std::unexpected("fps must be positive");
         const bool timeline = root.contains("shots");
-        const auto fields = (timeline ? 2u : 3u) + root.contains("shutter");
+        const auto fields =
+            (timeline ? 2u : 3u) + root.contains("shutter") + root.contains("diskSpot");
         if (root.size() != fields ||
             (!timeline && (!root.contains("frames") || !root.contains("tracks"))))
             return std::unexpected(
-                "expected fps, optional shutter and either shots or frames and tracks");
+                "expected fps, optional shutter and diskSpot, and either shots or frames and "
+                "tracks");
 
         CameraSequence sequence;
+        if (root.contains("diskSpot")) {
+            const auto& spot = root.at("diskSpot");
+            if (!spot.is_object() || spot.size() != 6)
+                throw std::invalid_argument("diskSpot requires exactly six numeric fields");
+            for (const auto& value : spot)
+                if (!value.is_number())
+                    throw std::invalid_argument("expected numeric diskSpot field");
+            constexpr double radians = std::numbers::pi / 180;
+            sequence.spot_ =
+                core::OrbitingSpot{spot.at("radiusM").get<double>(),
+                                   spot.at("radialSigmaM").get<double>(),
+                                   spot.at("angularSigmaDegrees").get<double>() * radians,
+                                   spot.at("initialAzimuthDegrees").get<double>() * radians,
+                                   spot.at("temperatureRatio").get<double>(),
+                                   spot.at("timePerFrameM").get<double>()};
+            if (!sequence.spot_->ValidShape()) throw std::invalid_argument("invalid diskSpot");
+        }
         sequence.fps_ = root.at("fps").get<double>();
         const auto shutter =
             root.contains("shutter") ? ParseShutter(root.at("shutter")) : Shutter{};
@@ -135,6 +155,8 @@ std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& in
         } else {
             append(root);
         }
+        if (!std::isfinite(sequence.ObserverTime(sequence.frames_)))
+            return std::unexpected("diskSpot time exceeds the represented range");
         return sequence;
     } catch (const std::exception& error) {
         return std::unexpected(error.what());
@@ -187,6 +209,12 @@ const CameraSequence::ShotInfo* CameraSequence::NamedShot(const std::string& nam
         if (shot.info.name == name) return &shot.info;
     }
     return nullptr;
+}
+
+double CameraSequence::ObserverTime(int frame, int sample) const {
+    if (!spot_) return 0;
+    const double offset = sample < 0 ? 0 : ShotAt(frame).shutter.Offset(sample);
+    return (frame + offset) * spot_->time_per_frame_m;
 }
 
 double CameraSequence::Shutter::Offset(int sample) const {

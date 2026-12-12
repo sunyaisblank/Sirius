@@ -147,6 +147,7 @@ set_tests_properties(
 )
 
 set_tests_properties(
+    CameraSequence.DiskSpotClockSpansCutsAndShutterSubframes
     CameraSequence.IndependentAbsoluteTracksKeepEndpointsAndCutExactly
     CameraSequence.IndependentVelocityTracksCanInvalidateIntermediateFrame
     CameraSequence.ShutterMidpointsUseFractionalAbsoluteTime
@@ -1613,6 +1614,8 @@ set_tests_properties(
     RenderSessionProbe.CpuMorrisThorneRenderCompletes
     RenderSessionProbe.CpuPolarisationModeConsumesTransportedDiskStokes
     RenderSessionProbe.CpuThinDiskPublishedLinearChannelsMatchIndependentFirstEventPhysics
+    RenderSessionProbe.DiskSpotRetardedRadianceMatchesIndependentEventsAndCachedShutter
+    RenderSessionProbe.DiskSpotVulkanRetainsEmissionTimeOnMapHits
     RenderSessionProbe.EveryRegisteredCpuMetricCompletesAFrame
     RenderSessionProbe.ExhaustedNonKerrRayCannotPublishACompletedBlackFrame
     RenderSessionProbe.FailingTilePreviewReportsOneWarningAndKeepsRendering

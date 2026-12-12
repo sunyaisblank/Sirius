@@ -4,9 +4,43 @@
 
 #include <gtest/gtest.h>
 
+#include <cmath>
+#include <numbers>
 #include <sstream>
 
 namespace sirius::app::test {
+
+TEST(CameraSequence, DiskSpotClockSpansCutsAndShutterSubframes) {
+    const std::string program = R"({"fps":24,
+      "diskSpot":{"radiusM":8,"radialSigmaM":1,"angularSigmaDegrees":30,
+                  "initialAzimuthDegrees":90,"temperatureRatio":2,"timePerFrameM":4},
+      "shutter":{"samples":2,"angle":180},
+      "shots":[{"name":"a","frames":2,"tracks":{"azimuth":[[0,0]]}},
+               {"name":"b","frames":2,"tracks":{"azimuth":[[0,90]]}}]})";
+    std::istringstream input(program);
+    const auto sequence = CameraSequence::Read(input);
+    ASSERT_TRUE(sequence) << sequence.error();
+    ASSERT_TRUE(sequence->DiskSpot());
+    EXPECT_EQ(sequence->ObserverTime(0, 0), -.5);
+    EXPECT_EQ(sequence->ObserverTime(2, 0), 7.5);
+    EXPECT_EQ(sequence->ObserverTime(2), 8);
+    EXPECT_EQ(sequence->ObserverTime(2, 1), 8.5);
+    const auto& spot = *sequence->DiskSpot();
+    EXPECT_FALSE(spot.Frequency(-1));
+    const auto omega = spot.Frequency(0);
+    ASSERT_TRUE(omega);
+    EXPECT_DOUBLE_EQ(*omega, 1 / std::sqrt(512.0));
+    EXPECT_DOUBLE_EQ(spot.TemperatureFactor(*omega, 10, -10, 8, 2.5 * std::numbers::pi), 2);
+    EXPECT_NEAR(spot.TemperatureFactor(*omega, 10, -10, 9, spot.initial_azimuth), 1 + std::exp(-.5),
+                1e-14);
+    for (const auto key :
+         {"radiusM", "radialSigmaM", "angularSigmaDegrees", "temperatureRatio", "timePerFrameM"}) {
+        auto json = nlohmann::json::parse(program);
+        json["diskSpot"][key] = 0;
+        std::istringstream bad(json.dump());
+        EXPECT_FALSE(CameraSequence::Read(bad)) << key;
+    }
+}
 
 TEST(CameraSequence, IndependentAbsoluteTracksKeepEndpointsAndCutExactly) {
     std::istringstream input(R"({

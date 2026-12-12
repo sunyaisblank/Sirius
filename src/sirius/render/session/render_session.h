@@ -25,16 +25,17 @@
 #include "sirius/backend/device.h"
 #include "sirius/core/axial_sky_frame.h"
 #include "sirius/core/camera.h"
-#include "sirius/core/observer_frame.h"
 #include "sirius/core/disk/disk_defaults.h"
 #include "sirius/core/disk/novikov_thorne_disk.h"  // ISCO computation.
+#include "sirius/core/disk/orbiting_spot.h"
 #include "sirius/core/feature_defaults.h"
 #include "sirius/core/metrics/kerr_schild_family.h"  // Kerr-Schild metric family.
 #include "sirius/core/metrics/registry.h"            // Metric identity registry.
 #include "sirius/core/metrics/warp_drive_family.h"   // Alcubierre warp drive family.
-#include "sirius/core/postprocess.h"                 // Tonemapping types.
-#include "sirius/core/spectral/colour_modes.h"       // Colour modes.
-#include "sirius/core/starfield.h"                   // Starfield configuration.
+#include "sirius/core/observer_frame.h"
+#include "sirius/core/postprocess.h"            // Tonemapping types.
+#include "sirius/core/spectral/colour_modes.h"  // Colour modes.
+#include "sirius/core/starfield.h"              // Starfield configuration.
 
 #include <atomic>
 #include <condition_variable>
@@ -106,6 +107,7 @@ enum class DiskTemperatureModel : std::uint8_t {
 struct SessionCamera {
     bool operator==(const SessionCamera&) const = default;
 
+    double observer_time_m = 0;            // Central arrival time in units of M.
     double observer_distance = 50.0;       // Coordinate radius r, not the ratio r/M.
     double observer_inclination = 1.5708;  // 90 degrees.
     double observer_azimuth = 0.0;
@@ -145,18 +147,31 @@ class OrbitCache {
 
   private:
     friend class RenderSession;
+    struct DiskEvent {
+        double time, azimuth;
+        float radius, temperature, redshift;
+    };
+    struct Sky {
+        std::array<double, 3> direction;
+        double shear;
+    };
+    // Positive scale is the sky frame's second Gram factor. Reserve the
+    // other two cases for a disk event and fixed radiance, keeping 40 B.
     struct Sample {
-        // Local Eulerian sky direction, or linear RGB for a terminal surface.
-        std::array<double, 3> values{};
-        core::relativity::AxialSkyFrame frame{};
-        bool IsSky() const { return frame.scale > 0; }
+        static constexpr double kDisk = -1;
+        double scale = 0;
+        union {
+            std::array<float, 3> rgb{};
+            Sky sky;
+            DiskEvent disk;
+        };
     };
     struct Key {
         SessionCamera camera;
         int width, height, spp;
         core::MetricId metric;
         double mass, spin;
-        bool disk, beaming;
+        bool disk, beaming, evolving;
         DiskTemperatureModel model;
         float temperature;
         std::optional<Device> device;
@@ -200,6 +215,7 @@ struct SessionConfig : SessionCamera {
     };
     std::optional<FrameTiming> frame_timing;
     std::shared_ptr<OrbitCache> orbit_cache;
+    std::optional<core::OrbitingSpot> disk_spot;
 
     // Spacetime identity and parameters; the id comes from the core registry.
     core::MetricId metric_id = core::MetricId::Schwarzschild;
@@ -462,8 +478,10 @@ class RenderSession {
     std::optional<OrbitCache::Key> orbit_key_;
     OrbitCache* orbit_ = nullptr;
     bool reuse_orbit_ = false;
+    double spot_frequency_ = 0;
     double orbit_cos_ = 1, orbit_sin_ = 0;
     [[nodiscard]] base::Expected<void> PrepareOrbit();
+    std::optional<PixelResult> ShadeSpot(const OrbitCache::DiskEvent& event) const;
     std::optional<PixelResult> ResolveOrbitSample(const OrbitCache::Sample& sample) const;
     PixelBlock pixel_block_;
 

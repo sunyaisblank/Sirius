@@ -7,6 +7,7 @@
 
 #include "sirius/core/camera_sampling.h"
 #include "sirius/core/metrics/kerr_schild_family.h"
+#include "sirius/render/render_evidence.h"
 #include "sirius/render/session/render_session.h"
 #include "sirius/render/trace_domain.h"
 #ifdef SIRIUS_HAS_VULKAN_BACKEND
@@ -163,7 +164,20 @@ DiskCompositionExpected IndependentDiskPixel(const SessionConfig& config,
         const long double q = inner / radius;
         return q * q * q * (1 - std::sqrt(q));
     };
-    const long double temperature = std::pow(flux(r) / flux(1.5L * inner), .25L);
+    long double temperature = std::pow(flux(r) / flux(1.5L * inner), .25L);
+    if (const auto& spot = config.disk_spot) {
+        // The independent separated orbit supplies both coordinate time
+        // and azimuth. Use the shortest angle via atan2, independently of
+        // the production phase reduction and circular orbit authority.
+        const long double phase =
+            spot->initial_azimuth + (config.observer_time_m + event.x[0] / mass) /
+                                        (std::pow(spot->radius_m, 1.5L) + config.black_hole_spin);
+        const long double delta = std::atan2(event.x[2], event.x[1]) - phase;
+        const long double arc = std::atan2(std::sin(delta), std::cos(delta));
+        const long double distance = std::hypot((r / mass - spot->radius_m) / spot->radial_sigma_m,
+                                                arc / spot->angular_sigma);
+        temperature *= 1 + (spot->temperature_ratio - 1) * std::exp(-distance * distance / 2);
+    }
     // The represented thin-disk colour is relative hue (brightest channel one)
     // times observed bolometric intensity, not an absolute visible-band flux.
     auto rgb = disk_band_reference::Rgb(disk_band_reference::Integrate(
@@ -343,6 +357,99 @@ TEST(RenderSessionProbe, VulkanThinDiskPublishedLinearChannelsMatchIndependentFi
     }
 #else
     GTEST_SKIP() << "Vulkan backend absent; disk session unqualified";
+#endif
+}
+
+TEST(RenderSessionProbe, DiskSpotRetardedRadianceMatchesIndependentEventsAndCachedShutter) {
+    using namespace sirius::render;
+    auto texture = std::make_shared<StarfieldTexture>();
+    for (double spin : {0., .7}) {
+        auto config = DiskCompositionConfig(spin);
+        config.disk_spot = sirius::core::OrbitingSpot{11, 5, 1.3, 1.8, 1.6, 2};
+        config.observer_time_m = 8;
+        auto cache = std::make_shared<OrbitCache>(OrbitCache::RequiredBytes(3, 3, 1));
+        const auto render = [&](SessionConfig shot) {
+            RenderSession session(texture);
+            EXPECT_TRUE(session.Configure(shot));
+            std::vector<float> pixels;
+            session.SetCompletedTileCallback([&](int, int, int, int, std::span<const float> rgba) {
+                pixels.assign(rgba.begin(), rgba.end());
+            });
+            EXPECT_EQ(session.Execute(), SessionState::Complete) << session.GetErrorMessage();
+            return pixels;
+        };
+        const auto independent = DiskCompositionWitnesses(config);
+        const auto direct = render(config);
+        ASSERT_NO_FATAL_FAILURE(CheckDiskComposition(config, direct, independent, "spot_direct"));
+        config.orbit_cache = cache;
+        const auto first = render(config);
+        ASSERT_NO_FATAL_FAILURE(CheckDiskComposition(config, first, independent, "spot_build"));
+        auto later = config;
+        later.observer_time_m += 92;
+        const auto second = render(later);
+        EXPECT_NE(first, second);
+        ASSERT_NO_FATAL_FAILURE(
+            CheckDiskComposition(later, second, DiskCompositionWitnesses(later), "spot_hit"));
+        EXPECT_EQ(cache->Builds(), 1u);
+        EXPECT_EQ(cache->Hits(), 1u);
+        // Same camera at two distinct emission times. The sum is formed in
+        // scene-linear light and the shutter cannot coalesce the two times.
+        config.frame_timing = {27, 24, 180, {config, later}};
+        const auto metadata = nlohmann::json::parse(SequenceFrameJson(config));
+        EXPECT_EQ(metadata["scene"]["disk_spot"]["observer_time_m"], 8);
+        EXPECT_EQ(metadata["shutter"]["poses"][1]["observer_time_m"], 100);
+        const ScopedTemporaryDirectory directory("sirius-disk-spot");
+        config.write_output = true;
+        config.output_path = (directory.path() / "exposure.exr").string();
+        RenderSession shutter(texture);
+        ASSERT_TRUE(shutter.Configure(config));
+        ASSERT_EQ(shutter.Execute(), SessionState::Complete);
+        EXPECT_EQ(cache->Hits(), 3u);
+        EXPECT_EQ(cache->Builds(), 1u);
+        auto neutral = later;
+        neutral.disk_spot->temperature_ratio = 1;
+        const auto unchanged = render(neutral);
+        EXPECT_EQ(cache->Hits(), 4u);
+        neutral.disk_spot.reset();
+        EXPECT_EQ(unchanged, render(neutral));
+        EXPECT_EQ(cache->Builds(), 2u);
+        auto linear = shutter.GetDisplayBuffer().SnapshotFloatData();
+        ASSERT_EQ(linear.size(), first.size());
+        for (std::size_t i = 0; i < linear.size(); ++i)
+            EXPECT_EQ(linear[i],
+                      static_cast<float>((static_cast<double>(first[i]) + second[i]) / 2))
+                << i;
+    }
+}
+
+TEST(RenderSessionProbe, DiskSpotVulkanRetainsEmissionTimeOnMapHits) {
+#ifdef SIRIUS_HAS_VULKAN_BACKEND
+    using namespace sirius::render;
+    const auto devices = sirius::backend::EnumerateVulkanDevices();
+    ASSERT_TRUE(devices);
+    if (devices->empty()) GTEST_SKIP() << "no Vulkan device";
+    auto config = DiskCompositionConfig(.7);
+    config.backend = RenderBackend::Vulkan;
+    config.tile_size = SessionConfig{}.tile_size;
+    config.enable_parallel_rendering = true;
+    config.disk_spot = sirius::core::OrbitingSpot{11, 5, 1.3, 1.8, 1.6, 2};
+    config.orbit_cache = std::make_shared<OrbitCache>(OrbitCache::RequiredBytes(3, 3, 1));
+    DisplayBuffer display;
+    display.Initialise(3, 3);
+    auto texture = std::make_shared<StarfieldTexture>();
+    for (double t : {8., 100.}) {
+        config.observer_time_m = t;
+        auto result = RenderVulkanToDisplay(config, display, {}, {}, {}, texture);
+        ASSERT_TRUE(result) << result.error().Description();
+        EXPECT_EQ(result->camera_batches == 0, t == 100);
+        ASSERT_NO_FATAL_FAILURE(CheckDiskComposition(config, display.SnapshotFloatData(),
+                                                     DiskCompositionWitnesses(config),
+                                                     t == 8 ? "spot_vk_build" : "spot_vk_hit"));
+    }
+    EXPECT_EQ(config.orbit_cache->Builds(), 1u);
+    EXPECT_EQ(config.orbit_cache->Hits(), 1u);
+#else
+    GTEST_SKIP() << "no Vulkan backend";
 #endif
 }
 

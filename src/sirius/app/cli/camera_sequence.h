@@ -1,9 +1,11 @@
 #pragma once
 
 #include "sirius/app/config/config_schema.h"
+#include "sirius/core/disk/orbiting_spot.h"
 
 #include <expected>
 #include <iosfwd>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -14,6 +16,8 @@ class CameraSequence {
   public:
     static std::expected<CameraSequence, std::string> Read(std::istream& input);
     int Frames() const { return frames_; }
+    const std::optional<core::OrbitingSpot>& DiskSpot() const { return spot_; }
+    double ObserverTime(int frame, int sample = -1) const;
     double Fps() const { return fps_; }
     struct Shutter {
         int samples = 1;
@@ -55,6 +59,7 @@ class CameraSequence {
     static std::vector<Track> ParseTracks(const nlohmann::json& tracks, int frames);
     const Shot& FindShot(double frame) const;
     std::vector<Shot> shots_;
+    std::optional<core::OrbitingSpot> spot_;
     int frames_ = 0;
     double fps_ = 0;
 };

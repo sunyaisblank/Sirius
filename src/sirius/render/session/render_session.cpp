@@ -223,6 +223,16 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
     if (config.samples_per_pixel < 1 || config.samples_per_pixel > 4096) {
         return "samples per pixel must be between 1 and 4096";
     }
+    if (!finite(config.observer_time_m)) return "invalid disk observer time";
+    if (config.disk_spot) {
+        if ((config.metric_id != MetricId::Kerr && config.metric_id != MetricId::Schwarzschild) ||
+            !config.enable_disk || config.enable_volumetric_disk || config.enable_turbulence ||
+            config.color_mode != core::color_modes::Mode::TrueColor || config.point_starfield ||
+            config.ray_bundles)
+            return "diskSpot requires a Kerr or Schwarzschild TrueColor thin disk with texture sky";
+        if (!config.disk_spot->Frequency(config.black_hole_spin))
+            return "diskSpot requires a valid profile centred between the ISCO and 20 M";
+    }
     if (config.orbit_cache) {
         if ((config.metric_id != MetricId::Kerr && config.metric_id != MetricId::Schwarzschild) ||
             config.point_starfield || config.ray_bundles || config.enable_volumetric_disk ||
@@ -575,6 +585,7 @@ base::Expected<void> RenderSession::PrepareOrbit() {
     // ranges. Rotate escape events before projecting onto the fixed sky.
     SessionCamera camera = config_;
     camera.observer_azimuth = 0;
+    camera.observer_time_m = 0;
     orbit_key_ = OrbitCache::Key{camera,
                                  config_.width,
                                  config_.height,
@@ -584,6 +595,7 @@ base::Expected<void> RenderSession::PrepareOrbit() {
                                  config_.black_hole_spin,
                                  config_.enable_disk,
                                  config_.doppler_beaming,
+                                 config_.disk_spot.has_value(),
                                  config_.temperature_model,
                                  config_.disk_temperature_scale,
                                  orbit_device_};
@@ -650,6 +662,7 @@ base::Expected<void> RenderSession::Initialise() {
         return {};
     }
 
+    if (config_.disk_spot) spot_frequency_ = *config_.disk_spot->Frequency(config_.black_hole_spin);
     if (config_.orbit_cache) {
         if (auto prepared = PrepareOrbit(); !prepared) return prepared;
     }
