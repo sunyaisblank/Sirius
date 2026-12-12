@@ -236,14 +236,18 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
         return "samples per pixel must be between 1 and 4096";
     }
     if (!finite(config.observer_time_m)) return "invalid disk observer time";
-    if (config.disk_spot) {
+    if (!config.disk_spots.empty()) {
         if ((config.metric_id != MetricId::Kerr && config.metric_id != MetricId::Schwarzschild) ||
             !config.enable_disk || config.enable_volumetric_disk || config.enable_turbulence ||
             config.color_mode != core::color_modes::Mode::TrueColor || config.point_starfield ||
             config.ray_bundles)
             return "diskSpot requires a Kerr or Schwarzschild TrueColor thin disk with texture sky";
-        if (!config.disk_spot->Frequency(config.black_hole_spin))
-            return "diskSpot requires a valid profile centred between the ISCO and 20 M";
+        for (const auto& spot : config.disk_spots) {
+            if (!spot.Frequency(config.black_hole_spin))
+                return "diskSpot requires a valid profile centred between the ISCO and 20 M";
+            if (spot.time_per_frame_m != config.disk_spots.front().time_per_frame_m)
+                return "all disk spots must share timePerFrameM";
+        }
     }
     if (config.orbit_cache) {
         if ((config.metric_id != MetricId::Kerr && config.metric_id != MetricId::Schwarzschild) ||
@@ -803,7 +807,7 @@ OrbitCache::Key OrbitCache::MakeKey(const SessionConfig& config, std::optional<D
                config.black_hole_spin,
                config.enable_disk,
                config.doppler_beaming,
-               config.disk_spot.has_value(),
+               !config.disk_spots.empty(),
                Spherical(config),
                config.temperature_model,
                config.disk_temperature_scale,
@@ -917,7 +921,8 @@ base::Expected<void> RenderSession::Initialise() {
         return {};
     }
 
-    if (config_.disk_spot) spot_frequency_ = *config_.disk_spot->Frequency(config_.black_hole_spin);
+    for (const auto& spot : config_.disk_spots)
+        spot_frequencies_.push_back(*spot.Frequency(config_.black_hole_spin));
     if (config_.orbit_cache) {
         if (auto prepared = PrepareOrbit(); !prepared) return prepared;
     }

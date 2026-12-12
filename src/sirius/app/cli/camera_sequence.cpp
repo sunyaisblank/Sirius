@@ -11,6 +11,7 @@
 #include <set>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 
 namespace sirius::app {
 namespace {
@@ -133,16 +134,35 @@ std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& in
             !(root.at("fps").get<double>() > 0))
             return std::unexpected("fps must be positive");
         const bool timeline = root.contains("shots");
-        const auto fields =
-            (timeline ? 2u : 3u) + root.contains("shutter") + root.contains("diskSpot");
+        if (root.contains("diskSpot") && root.contains("diskSpots"))
+            return std::unexpected("choose diskSpot or diskSpots");
+        const auto fields = (timeline ? 2u : 3u) + root.contains("shutter") +
+                            root.contains("diskSpot") + root.contains("diskSpots");
         if (root.size() != fields ||
             (!timeline && (!root.contains("frames") || !root.contains("tracks"))))
             return std::unexpected(
-                "expected fps, optional shutter and diskSpot, and either shots or frames and "
-                "tracks");
+                "expected fps, optional shutter and diskSpot or diskSpots, and either shots or "
+                "frames and tracks");
 
         CameraSequence sequence;
-        if (root.contains("diskSpot")) sequence.spot_ = ParseSpot(root.at("diskSpot"));
+        if (root.contains("diskSpot")) sequence.spots_.push_back(ParseSpot(root.at("diskSpot")));
+        if (root.contains("diskSpots")) {
+            const auto& profiles = root.at("diskSpots");
+            if (!profiles.is_array() || profiles.empty())
+                return std::unexpected("diskSpots requires a nonempty array of profiles");
+            for (const auto& profile : profiles) {
+                try {
+                    auto spot = ParseSpot(profile);
+                    if (!sequence.spots_.empty() &&
+                        spot.time_per_frame_m != sequence.spots_.front().time_per_frame_m)
+                        throw std::invalid_argument("all profiles must share timePerFrameM");
+                    sequence.spots_.push_back(std::move(spot));
+                } catch (const std::exception& error) {
+                    return std::unexpected("diskSpots[" + std::to_string(sequence.spots_.size()) +
+                                           "]: " + error.what());
+                }
+            }
+        }
         sequence.fps_ = root.at("fps").get<double>();
         const auto shutter =
             root.contains("shutter") ? ParseShutter(root.at("shutter")) : Shutter{};
@@ -251,9 +271,9 @@ const CameraSequence::ShotInfo* CameraSequence::NamedShot(const std::string& nam
 }
 
 double CameraSequence::ObserverTime(int frame, int sample) const {
-    if (!spot_) return 0;
+    if (spots_.empty()) return 0;
     const double offset = sample < 0 ? 0 : ShotAt(frame).shutter.Offset(sample);
-    return (frame + offset) * spot_->time_per_frame_m;
+    return (frame + offset) * spots_.front().time_per_frame_m;
 }
 
 double CameraSequence::Shutter::Offset(int sample) const {

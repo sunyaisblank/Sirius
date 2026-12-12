@@ -276,7 +276,7 @@ and pupil launch time. The angular frequency is 1 / (R^1.5 + spin), with
 R in units of M. Rigid rotation uses the spot centre radius. Keplerian
 rotation uses the opaque event radius, so the initial profile is advected
 by the local circular flow. Both use the signed-spin circular orbit
-authority. The initial angle is defined at one common emission epoch.
+authority. Each profile defines its initial angle at its own emission epoch.
 
 Each disk event samples the strength envelope at its absolute emission
 time. The epoch offsets only the orbital phase. At an exact key the new
@@ -289,10 +289,24 @@ Observer time participates in pose equality during shutter integration,
 and drops out of the geometry key. Both render backends use this host
 shader on the event returned by the selected transport.
 
+All profiles share one observer clock. For individual temperature ratios
+fᵢ at the same event, the combined temperature ratio is
+(1 + Σ(fᵢ⁴ − 1))^(1/4). This counts the steady flux once. The sum is
+scaled by the largest fourth power encountered so far to avoid overflowing
+intermediate powers. A single active spot retains its exact factor.
+Profiles share the same frequency transfer and one spectral evaluation.
+The event map identifies an evolving disk independently of profile count.
+Multi-profile scene evidence records `additive_excess_flux_v1` and the
+ordered profiles. Single-profile evidence retains its original shape.
+
 The visible-band blackbody integral shares immutable wavelength factors
 and CIE matching values across temperatures. The same 32 midpoints use
 the scalar Planck evaluator with one temperature logarithm per integral.
-The float XYZ sum follows wavelength order.
+The float XYZ sum follows wavelength order. Within an orbit tile, eight
+entries indexed by spatial sample cache disk RGB only when the binary32
+emitted temperature and frequency shift both match bit for bit. All other
+colour parameters are fixed for the tile. Every shutter sample still
+participates in the ordered linear sum.
 
 When shutter samples share the centre's normalized camera key, one
 session owns the map for the whole exposure. On a cold map each worker

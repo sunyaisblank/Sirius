@@ -1,0 +1,42 @@
+{
+  "frames": 144,
+  "fps": 24,
+  "shutter": {"angle": 180, "samples": 6},
+  "diskSpots": [
+    {
+      "radiusM": 5,
+      "radialSigmaM": 1.15,
+      "angularSigmaDegrees": 19,
+      "initialAzimuthDegrees": 55,
+      "temperatureRatio": 2.2,
+      "timePerFrameM": 1.2,
+      "envelopeM": [[-60, 0.2, "smooth"], [-15, 1, "smooth"], [105, 0.4]]
+    },
+    {
+      "radiusM": 7.25,
+      "radialSigmaM": 1.7,
+      "angularSigmaDegrees": 25,
+      "initialAzimuthDegrees": 140,
+      "temperatureRatio": 2.65,
+      "timePerFrameM": 1.2,
+      "rotation": "keplerian",
+      "epochM": 0,
+      "envelopeM": [[-38, 0, "smooth"], [38, 1, "smooth"], [116, 0]]
+    },
+    {
+      "radiusM": 10,
+      "radialSigmaM": 1.5,
+      "angularSigmaDegrees": 18,
+      "initialAzimuthDegrees": -65,
+      "temperatureRatio": 2.9,
+      "timePerFrameM": 1.2,
+      "envelopeM": [[20, 0, "smooth"], [88, 1, "smooth"], [155, 0.1]]
+    }
+  ],
+  "tracks": {
+    "azimuth": [[0, -24, ["bezier", -24, 40]], [143, 40]],
+    "inclination": [[0, 65]],
+    "distance": [[0, 30]],
+    "fov": [[0, 52]]
+  }
+}

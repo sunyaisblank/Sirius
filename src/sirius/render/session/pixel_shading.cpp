@@ -12,7 +12,9 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
+#include <cstdint>
 #include <format>
 #include <limits>
 #include <optional>
@@ -111,16 +113,24 @@ RenderSession::PixelResult RenderSession::ShadeDiskHit(const TraceResult& result
 }
 
 std::optional<RenderSession::PixelResult> RenderSession::ShadeSpot(
-    const OrbitCache::DiskEvent& event, const OrbitPose& pose) const {
+    const OrbitCache::DiskEvent& event, const OrbitPose& pose, SpotColour* previous) const {
     const double mass = config_.black_hole_mass;
     const double phi = event.azimuth + pose.azimuth;
     const double factor =
-        config_.disk_spot->TemperatureFactor(spot_frequency_, config_.black_hole_spin, pose.time,
-                                             event.time / mass, event.radius / mass, phi);
+        core::DiskTemperatureFactor(config_.disk_spots, spot_frequencies_, config_.black_hole_spin,
+                                    pose.time, event.time / mass, event.radius / mass, phi);
     const double emitted = event.temperature * factor;
     if (!std::isfinite(emitted) || emitted < 0 || emitted > std::numeric_limits<float>::max())
         return std::nullopt;
     const float temperature = static_cast<float>(emitted);
+    // The colour law consumes binary32 temperature and redshift. Preserve
+    // both bit patterns, including signed zero, and never merge exposure weights.
+    const auto same = [](float a, float b) {
+        return std::bit_cast<std::uint32_t>(a) == std::bit_cast<std::uint32_t>(b);
+    };
+    if (previous && same(previous->temperature, temperature) &&
+        same(previous->redshift, event.redshift))
+        return previous->rgb;
     const float intensity = std::pow(temperature, 4.0f);
     if (!std::isfinite(intensity) ||
         !std::isfinite(temperature * event.redshift * config_.disk_temperature_scale))
@@ -128,7 +138,9 @@ std::optional<RenderSession::PixelResult> RenderSession::ShadeSpot(
     const auto rgb =
         core::color_modes::ApplyColorMode(config_.color_mode, temperature, event.redshift,
                                           intensity, nullptr, config_.disk_temperature_scale);
-    return PixelResult{rgb.r, rgb.g, rgb.b};
+    const PixelResult result{rgb.r, rgb.g, rgb.b};
+    if (previous) *previous = {temperature, event.redshift, result};
+    return result;
 }
 
 bool RenderSession::StoreOrbitSky(OrbitCache::Sample& sample, const TraceResult& result) const {
@@ -153,8 +165,8 @@ bool RenderSession::StoreOrbitSky(OrbitCache::Sample& sample, const TraceResult&
 }
 
 std::optional<RenderSession::PixelResult> RenderSession::ResolveOrbitSample(
-    const OrbitCache::Sample& sample, const OrbitPose& pose) const {
-    if (sample.scale == OrbitCache::Sample::kDisk) return ShadeSpot(sample.disk, pose);
+    const OrbitCache::Sample& sample, const OrbitPose& pose, SpotColour* previous) const {
+    if (sample.scale == OrbitCache::Sample::kDisk) return ShadeSpot(sample.disk, pose, previous);
     if (sample.scale == 0) return PixelResult{sample.rgb[0], sample.rgb[1], sample.rgb[2]};
     std::optional<Vec4> direction;
     if (orbit_key_->spherical) {
@@ -627,7 +639,7 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                             break;
 
                         case TraceResult::Outcome::DiskHit: {
-                            if (config_.disk_spot) {
+                            if (!config_.disk_spots.empty()) {
                                 if (trace_result.terminal_chart !=
                                         TraceResult::TerminalChart::MetricNative ||
                                     trace_result.num_disk_crossings != 1 ||
@@ -754,6 +766,9 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
             orbit_poses_.size() > 1
                 ? static_cast<double>(config_.frame_timing->camera_samples.size())
                 : 1.0;
+        // A small tile-local table bounds scratch space at any spatial
+        // sample count. Collisions only cause another exact integration.
+        std::array<SpotColour, 8> colours{};
         std::size_t output = 0;
         for (int y = tile.y; y < tile.y + tile.height; ++y) {
             auto slot = (static_cast<std::size_t>(y) * config_.width + tile.x) * spp;
@@ -777,7 +792,8 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
                             if (IsStopping())
                                 return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
                                                   "render cancelled");
-                            const auto value = ResolveOrbitSample(orbit_->samples_[slot + j], pose);
+                            const auto value = ResolveOrbitSample(orbit_->samples_[slot + j], pose,
+                                                                  &colours[j % colours.size()]);
                             if (!value)
                                 return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
                                                   "invalid cached radiance");

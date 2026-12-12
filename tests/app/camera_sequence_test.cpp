@@ -20,12 +20,12 @@ TEST(CameraSequence, DiskSpotClockSpansCutsAndShutterSubframes) {
     std::istringstream input(program);
     const auto sequence = CameraSequence::Read(input);
     ASSERT_TRUE(sequence) << sequence.error();
-    ASSERT_TRUE(sequence->DiskSpot());
+    ASSERT_EQ(sequence->DiskSpots().size(), 1u);
     EXPECT_EQ(sequence->ObserverTime(0, 0), -.5);
     EXPECT_EQ(sequence->ObserverTime(2, 0), 7.5);
     EXPECT_EQ(sequence->ObserverTime(2), 8);
     EXPECT_EQ(sequence->ObserverTime(2, 1), 8.5);
-    const auto& spot = *sequence->DiskSpot();
+    const auto& spot = sequence->DiskSpots().front();
     EXPECT_FALSE(spot.Frequency(-1));
     const auto omega = spot.Frequency(0);
     ASSERT_TRUE(omega);
@@ -42,6 +42,59 @@ TEST(CameraSequence, DiskSpotClockSpansCutsAndShutterSubframes) {
     }
 }
 
+TEST(CameraSequence, DiskSpotsShareOneClockAndCombineOnlyExcessFlux) {
+    using namespace sirius::core;
+    const auto json = nlohmann::json::parse(R"({"fps":24,"shots":[
+        {"name":"first","frames":2,"tracks":{"azimuth":[[0,0]]}},
+        {"name":"second","frames":2,"tracks":{"azimuth":[[0,90]]}}],
+        "diskSpots":[
+         {"radiusM":8,"radialSigmaM":1,"angularSigmaDegrees":30,
+          "initialAzimuthDegrees":90,"temperatureRatio":2,"timePerFrameM":4},
+         {"radiusM":8,"radialSigmaM":1,"angularSigmaDegrees":20,"rotation":"keplerian",
+          "initialAzimuthDegrees":90,"temperatureRatio":3,"timePerFrameM":4,
+          "envelopeM":[[-1,0,"hold"],[0,1]]}]})");
+    const auto parse = [](const auto& program) {
+        std::istringstream input(program.dump());
+        return CameraSequence::Read(input);
+    };
+    const auto sequence = parse(json);
+    ASSERT_TRUE(sequence) << sequence.error();
+    EXPECT_EQ(sequence->ObserverTime(2), 8);
+    auto spots = sequence->DiskSpots();
+    ASSERT_EQ(spots.size(), 2u);
+    std::vector<double> rates(2, 1 / std::sqrt(512.));
+    const auto measure = [&](double time) {
+        return DiskTemperatureFactor(spots, rates, 0, time, -8, 8, std::numbers::pi / 2);
+    };
+    EXPECT_NEAR(measure(8), std::pow(96., .25), 1e-15);
+    std::reverse(spots.begin(), spots.end());
+    EXPECT_NEAR(measure(8), std::pow(96., .25), 1e-15);
+    EXPECT_EQ(measure(7),
+              spots.back().TemperatureFactor(rates.back(), 0, 7, -8, 8, std::numbers::pi / 2));
+    spots.push_back(spots.back());
+    rates.push_back(rates.back());
+    EXPECT_NEAR(measure(8), std::pow(111., .25), 1e-15);
+    for (auto& spot : spots) spot.temperature_ratio = 1e100;
+    EXPECT_NEAR(measure(8) / 1e100, std::pow(3., .25), 1e-15);
+    rates.pop_back();
+    EXPECT_FALSE(std::isfinite(measure(8)));
+    for (const auto* bad : {"[]", "{}", "null", "[false]"}) {
+        auto invalid = json;
+        invalid["diskSpots"] = nlohmann::json::parse(bad);
+        EXPECT_FALSE(parse(invalid));
+    }
+    auto conflict = json;
+    conflict["diskSpot"] = json["diskSpots"][0];
+    EXPECT_FALSE(parse(conflict));
+    for (const auto* key : {"timePerFrameM", "radiusM"}) {
+        auto invalid = json;
+        invalid["diskSpots"][1][key] = std::string_view(key) == "radiusM" ? -1 : 3;
+        const auto result = parse(invalid);
+        ASSERT_FALSE(result);
+        EXPECT_NE(result.error().find("diskSpots[1]"), std::string::npos);
+    }
+}
+
 TEST(CameraSequence, DiskSpotAdvectsAtLocalRateAndSamplesEmissionTimeKeys) {
     const auto program = nlohmann::json::parse(R"({"fps":24,"frames":3,"tracks":{"azimuth":[[0,0]]},
       "diskSpot":{"radiusM":8,"radialSigmaM":2,"angularSigmaDegrees":30,"rotation":"keplerian",
@@ -53,7 +106,7 @@ TEST(CameraSequence, DiskSpotAdvectsAtLocalRateAndSamplesEmissionTimeKeys) {
     };
     const auto sequence = parse(program);
     ASSERT_TRUE(sequence) << sequence.error();
-    const auto& spot = *sequence->DiskSpot();
+    const auto& spot = sequence->DiskSpots().front();
     EXPECT_EQ(spot.Strength(-12), 0);
     EXPECT_EQ(spot.Strength(-9), .15625);
     EXPECT_EQ(spot.Strength(-.001), 1);

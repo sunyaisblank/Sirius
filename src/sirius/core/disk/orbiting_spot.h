@@ -7,6 +7,7 @@
 #include <limits>
 #include <numbers>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace sirius::core {
@@ -99,5 +100,41 @@ struct OrbitingSpot {
         return 1 + (temperature_ratio - 1) * strength * std::exp(-0.5 * (dr * dr + da * da));
     }
 };
+
+// Independent heating sources add excess bolometric flux at one emission
+// event. The steady disk contributes exactly once. Scale by the hottest
+// factor before taking fourth powers to keep large finite ratios usable.
+inline double DiskTemperatureFactor(std::span<const OrbitingSpot> spots,
+                                    std::span<const double> frequencies, double spin,
+                                    double observer_time_m, double event_time_m, double radius,
+                                    double azimuth) {
+    if (spots.size() != frequencies.size()) return std::numeric_limits<double>::quiet_NaN();
+    const auto fourth = [](double x) {
+        const double square = x * x;
+        return square * square;
+    };
+    double peak = 1;
+    double flux = 1;
+    for (std::size_t i = 0; i < spots.size(); ++i) {
+        const double factor = spots[i].TemperatureFactor(frequencies[i], spin, observer_time_m,
+                                                         event_time_m, radius, azimuth);
+        if (!(factor >= 1) || !std::isfinite(factor))
+            return std::numeric_limits<double>::quiet_NaN();
+        if (factor == 1) continue;
+        if (peak == 1) {
+            peak = factor;
+            continue;
+        }
+        if (factor > peak) {
+            flux = 1 + (flux - fourth(1 / peak)) * fourth(peak / factor);
+            peak = factor;
+        } else {
+            // Factoring f^4 - 1 preserves the excess close to unity.
+            const double u = factor / peak, v = 1 / peak;
+            flux += ((factor - 1) / peak) * (u + v) * (u * u + v * v);
+        }
+    }
+    return flux == 1 ? peak : peak * std::sqrt(std::sqrt(flux));
+}
 
 }  // namespace sirius::core

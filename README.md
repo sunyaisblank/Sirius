@@ -376,8 +376,10 @@ python3 scripts/assemble-sequence.py 'renders/kerr-hotspot/hot-{frame}.png' \
   --frames 0 96 --fps 24 -o renders/kerr-hotspot/preview.png
 ```
 
-Add a top-level `diskSpot` object to a track program or shot timeline.
-Its clock runs through cuts, holds and independently rendered ranges.
+Add a top-level `diskSpot` object for one spot or a nonempty `diskSpots`
+array of these objects for several. Use one form per track program or
+shot timeline. All spots must share the same `timePerFrameM`.
+The emission clock runs through cuts, holds and independently rendered ranges.
 Frame zero is the origin of observer time. The centred shutter can sample
 negative times. Playback fps and the physical time step are independent.
 
@@ -417,6 +419,27 @@ The curve controls the interval after its key. Choose `linear` (default),
 and last values extend beyond the keys. Negative times are valid because
 the light reaching the camera at frame zero was emitted earlier.
 Changing the reference epoch moves the pattern without moving the keys.
+
+The [six-second crossing](scripts/scenes/kerr-crossing.json) combines
+three spots at 5, 7.25 and 10 M. The middle spot shears as the inner
+and outer spots orbit at their own rates. Each spot has an independent
+strength envelope. Where spots overlap, the renderer adds their excess
+bolometric flux above the steady disk and computes one local blackbody
+spectrum. The six shutter samples per frame use the emission time at
+each ray's disk crossing.
+
+```bash
+mkdir -p renders/kerr-crossing
+sirius render --cpu -m Kerr -a 0.9 -w 128 -h 128 -s 1 --tile-size 16 \
+  --sequence scripts/scenes/kerr-crossing.json --orbit-cache-mib 1 \
+  -o 'renders/kerr-crossing/cross-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/kerr-crossing/cross-{frame}.png' \
+  --frames 0 144 --fps 24 -o renders/kerr-crossing/preview.png
+```
+
+Add `--orbit-map-in renders/parts/hot.map` to the render command to
+reuse the events from the single-spot example. The map also works
+after edits to the number, orbits and envelopes of the spots.
 
 This prescribed temperature model includes light travel delays and
 optional orbital shear. It omits fluid dynamics and metric feedback. Use

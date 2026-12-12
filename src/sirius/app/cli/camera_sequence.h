@@ -16,7 +16,7 @@ class CameraSequence {
   public:
     static std::expected<CameraSequence, std::string> Read(std::istream& input);
     int Frames() const { return frames_; }
-    const std::optional<core::OrbitingSpot>& DiskSpot() const { return spot_; }
+    const std::vector<core::OrbitingSpot>& DiskSpots() const { return spots_; }
     double ObserverTime(int frame, int sample = -1) const;
     double Fps() const { return fps_; }
     struct Shutter {
@@ -59,7 +59,7 @@ class CameraSequence {
     static std::vector<Track> ParseTracks(const nlohmann::json& tracks, int frames);
     const Shot& FindShot(double frame) const;
     std::vector<Shot> shots_;
-    std::optional<core::OrbitingSpot> spot_;
+    std::vector<core::OrbitingSpot> spots_;
     int frames_ = 0;
     double fps_ = 0;
 };

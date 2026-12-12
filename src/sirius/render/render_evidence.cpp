@@ -84,26 +84,35 @@ std::string SessionSceneEvidenceJson(const SessionConfig& config, std::size_t po
              << ",\"focal_length\":" << static_cast<double>(config.camera_focal_length)
              << ",\"aperture\":" << static_cast<double>(config.camera_aperture)
              << ",\"focus_distance\":" << static_cast<double>(config.camera_focus_distance) << '}';
-    if (const auto& spot = config.disk_spot) {
+    if (!config.disk_spots.empty()) {
         auto scene = nlohmann::json::parse(evidence.str());
-        scene["disk_spot"] = {{"model", "rigid_gaussian_temperature_v1"},
-                              {"observer_time_m", config.observer_time_m},
-                              {"time_per_frame_m", spot->time_per_frame_m},
-                              {"radius_m", spot->radius_m},
-                              {"radial_sigma_m", spot->radial_sigma_m},
-                              {"angular_sigma_radians", spot->angular_sigma},
-                              {"initial_azimuth_radians", spot->initial_azimuth},
-                              {"temperature_ratio", spot->temperature_ratio}};
-        using Spot = core::OrbitingSpot;
-        auto& profile = scene["disk_spot"];
-        if (spot->rotation == Spot::Rotation::Keplerian)
-            profile["model"] = "keplerian_gaussian_temperature_v1";
-        if (spot->epoch_m != 0) profile["epoch_m"] = spot->epoch_m;
-        for (const auto& key : spot->envelope) {
-            const auto curve = key.outgoing == Spot::Curve::Smooth ? "smooth"
-                               : key.outgoing == Spot::Curve::Hold ? "hold"
-                                                                   : "linear";
-            profile["envelope_m"].push_back({key.time_m, key.strength, curve});
+        const auto describe = [&](const core::OrbitingSpot& spot) {
+            nlohmann::json profile = {{"model", "rigid_gaussian_temperature_v1"},
+                                      {"observer_time_m", config.observer_time_m},
+                                      {"time_per_frame_m", spot.time_per_frame_m},
+                                      {"radius_m", spot.radius_m},
+                                      {"radial_sigma_m", spot.radial_sigma_m},
+                                      {"angular_sigma_radians", spot.angular_sigma},
+                                      {"initial_azimuth_radians", spot.initial_azimuth},
+                                      {"temperature_ratio", spot.temperature_ratio}};
+            using Spot = core::OrbitingSpot;
+            if (spot.rotation == Spot::Rotation::Keplerian)
+                profile["model"] = "keplerian_gaussian_temperature_v1";
+            if (spot.epoch_m != 0) profile["epoch_m"] = spot.epoch_m;
+            for (const auto& key : spot.envelope) {
+                const auto curve = key.outgoing == Spot::Curve::Smooth ? "smooth"
+                                   : key.outgoing == Spot::Curve::Hold ? "hold"
+                                                                       : "linear";
+                profile["envelope_m"].push_back({key.time_m, key.strength, curve});
+            }
+            return profile;
+        };
+        if (config.disk_spots.size() == 1) {
+            scene["disk_spot"] = describe(config.disk_spots.front());
+        } else {
+            scene["disk_heating_model"] = "additive_excess_flux_v1";
+            for (const auto& spot : config.disk_spots)
+                scene["disk_spots"].push_back(describe(spot));
         }
         return scene.dump();
     }
@@ -149,7 +158,8 @@ std::string SequenceFrameJson(const SessionConfig& config) {
                                         {"aperture", pose.camera_aperture},
                                         {"focus_distance", pose.camera_focus_distance},
                                         {"focal_length", pose.camera_focal_length}});
-            if (config.disk_spot) shutter["poses"].back()["observer_time_m"] = pose.observer_time_m;
+            if (!config.disk_spots.empty())
+                shutter["poses"].back()["observer_time_m"] = pose.observer_time_m;
         }
     }
     return frame.dump();

@@ -242,7 +242,7 @@ struct SessionConfig : SessionCamera {
     };
     std::optional<FrameTiming> frame_timing;
     std::shared_ptr<OrbitCache> orbit_cache;
-    std::optional<core::OrbitingSpot> disk_spot;
+    std::vector<core::OrbitingSpot> disk_spots;
 
     // Spacetime identity and parameters; the id comes from the core registry.
     core::MetricId metric_id = core::MetricId::Schwarzschild;
@@ -508,7 +508,7 @@ class RenderSession {
     OrbitCache* orbit_ = nullptr;
     bool reuse_orbit_ = false;
     bool replay_only_ = false;
-    double spot_frequency_ = 0;
+    std::vector<double> spot_frequencies_;
     struct OrbitPose {
         double azimuth, time, cosine, sine, weight;
         double tilt_cosine = 1, tilt_sine = 0;
@@ -517,10 +517,15 @@ class RenderSession {
     bool separate_exposure_ = false;
     bool stationary_sky_ = true;
     [[nodiscard]] base::Expected<void> PrepareOrbit();
-    std::optional<PixelResult> ShadeSpot(const OrbitCache::DiskEvent& event,
-                                         const OrbitPose& pose) const;
+    struct SpotColour {
+        float temperature = -1, redshift = 0;
+        PixelResult rgb;
+    };
+    std::optional<PixelResult> ShadeSpot(const OrbitCache::DiskEvent& event, const OrbitPose& pose,
+                                         SpotColour* previous = nullptr) const;
     std::optional<PixelResult> ResolveOrbitSample(const OrbitCache::Sample& sample,
-                                                  const OrbitPose& pose) const;
+                                                  const OrbitPose& pose,
+                                                  SpotColour* previous = nullptr) const;
     PixelBlock pixel_block_;
 
     // Starfield background texture (equirectangular RGBA).

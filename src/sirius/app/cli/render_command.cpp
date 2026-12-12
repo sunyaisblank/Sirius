@@ -654,10 +654,10 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             return fail("orbit map requires an existing destination directory and filename");
         destination = parent / path.filename();
     }
-    if (orbit_budget_ || plan_sequence_ || sequence->DiskSpot()) {
+    if (orbit_budget_ || plan_sequence_ || !sequence->DiskSpots().empty()) {
         auto session = MakeSessionConfig(sample(first));
         if (!session) return fail(session.error().Description());
-        session->disk_spot = sequence->DiskSpot();
+        session->disk_spots = sequence->DiskSpots();
         if (auto issue = render::SessionConfigIssue(*session)) return fail(*issue);
         spherical = render::OrbitCache::Spherical(*session);
         map_bytes = render::OrbitCache::RequiredBytes(session->width, session->height,
@@ -749,7 +749,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         auto session = MakeSessionConfig(sample(first));
         if (!session) return fail(session.error().Description());
         static_cast<render::SessionCamera&>(*session) = *last_map;
-        session->disk_spot = sequence->DiskSpot();
+        session->disk_spots = sequence->DiskSpots();
         session->orbit_cache = orbit_cache;
         if (auto issue = orbit_cache->Load(*session, *map_path_, plan_sequence_))
             return fail(*issue);
@@ -825,7 +825,7 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
     if (frame) {
         session_config.orbit_cache = frame->orbit_cache;
         const auto& program = frame->program;
-        session_config.disk_spot = program.DiskSpot();
+        session_config.disk_spots = program.DiskSpots();
         session_config.observer_time_m = program.ObserverTime(frame->index);
         auto& timing = session_config.frame_timing.emplace();
         timing.index = frame->index;
