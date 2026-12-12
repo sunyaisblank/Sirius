@@ -11,10 +11,13 @@
 
 namespace sirius::core::relativity {
 
+enum class KerrDiskTime { Retarded, Stationary };
+
 // Image-only vacuum Kerr transport. A sky event carries the spatial endpoint
-// and tangent. A disk event additionally carries ingoing emission time.
+// and tangent. Only Disk carries ingoing emission time. StationaryDisk
+// uses the reference slice t=0 and cannot supply a timed emission event.
 struct KerrImageEvent {
-    enum class Kind { Capture, Disk, Sky };
+    enum class Kind { Capture, Disk, Sky, StationaryDisk };
     Kind kind = Kind::Capture;
     Vec4 position{}, tangent{};
 };
@@ -245,7 +248,8 @@ inline std::optional<KerrImageEvent> Endpoint(const State& s, const Constants& c
         event.position(i + 1) = mass * (n[i] / u + a * jn);
         event.tangent(i + 1) = frequency * (s.w * n[i] + u * v[i] + a * u * u * jv) / sigma;
     }
-    if (kind == KerrImageEvent::Kind::Disk) event.position(3) = 0;
+    if (kind == KerrImageEvent::Kind::Disk || kind == KerrImageEvent::Kind::StationaryDisk)
+        event.position(3) = 0;
     if (!(event.tangent(0) < 0 && std::isfinite(event.position(0)))) return {};
     return event;
 }
@@ -258,7 +262,8 @@ inline std::optional<KerrImageEvent> Endpoint(const State& s, const Constants& c
 template <class Visitor = std::nullptr_t>
 [[nodiscard]] inline std::optional<KerrImageEvent> KerrFiniteImage(
     const Vec4& position, const Vec4& tangent, double mass, double spin, double boundary,
-    double inner = 0, double outer = 0, Visitor visit = nullptr) {
+    double inner = 0, double outer = 0, Visitor visit = nullptr,
+    KerrDiskTime timing = KerrDiskTime::Retarded) {
     using namespace kerr_image_detail;
     using Kind = KerrImageEvent::Kind;
     if (!(mass > 0 && std::abs(spin) <= .998 && tangent(0) < 0 && std::isfinite(position(0)) &&
@@ -315,7 +320,8 @@ template <class Visitor = std::nullptr_t>
         // z'' = (a²-B-2a²z²)z bounds successive zeros at least pi/rate
         // apart. Keep each step well below that spacing.
         double h = .45 / rate;
-        const bool clock = disk && !(s.w > 0 && s.u < mass / outer && s.u < .04);
+        const bool clock = disk && timing == KerrDiskTime::Retarded &&
+                           !(s.w > 0 && s.u < mass / outer && s.u < .04);
         if (clock) h = std::min(h, .14 * s.u);
         if (s.w < 0) h = std::min(h, .45 * (horizon - s.u));
         if (!(h > 0)) return {};
@@ -334,6 +340,8 @@ template <class Visitor = std::nullptr_t>
                 if (std::min(std::abs(radius - inner), std::abs(radius - outer)) < 1e-8 * mass)
                     return {};
                 if (radius >= inner && radius <= outer) {
+                    if (timing == KerrDiskTime::Stationary)
+                        return Endpoint(crossing, c, mass, frequency, 0, Kind::StationaryDisk);
                     if (!clock || !(crossing.time <= 0)) return {};
                     return Endpoint(crossing, c, mass, frequency, position(0), Kind::Disk);
                 }

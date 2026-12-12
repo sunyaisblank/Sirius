@@ -326,7 +326,12 @@ The oblate angular unit vector n evolves in a frame rotating about Z at
 rate a(1 + F), where F = (P + w)/D. For B = K − 2aL − a² its acceleration
 in that frame is −(B + 2a²n_z²)n + a²n_z e_z. This keeps polar motion
 regular without dividing by sin θ. The ingoing clock for disk events
-advances at −1/u² − a²n_z² + 2F/u.
+advances at −1/u² − a²n_z² + 2F/u. This clock does not enter the
+spatial equations or the local frequency. For stationary thin-disk shading
+the CPU skips its integration and step bound, marking disk hits as
+`StationaryDisk` on the reference slice t=0. Moving spots and reusable
+thermal events retain the ingoing emission time. Stationary disk maps
+have a separate solver identifier because the accepted step sizes can differ.
 
 Degree-18 local Taylor expansions supply dense positions and derivatives.
 Each convolution has a compile-time extent and sums products in ascending

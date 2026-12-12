@@ -1112,6 +1112,28 @@ TEST(KerrFiniteImage, RotatingLaunchesMatchIndependentSeparatedTransport) {
                     ASSERT_TRUE(result);
                     auto oracle =
                         ref::Trace(*launch, mass, mass * spin, 80 * mass, .00025L, inner, outer);
+                    if (with_disk) {
+                        auto spatial = relativity::KerrFiniteImage(
+                            launch->position, launch->tangent, mass, spin, 80 * mass, inner, outer,
+                            nullptr, relativity::KerrDiskTime::Stationary);
+                        ASSERT_TRUE(spatial);
+                        ASSERT_EQ(spatial->kind,
+                                  result->kind == Kind::Disk ? Kind::StationaryDisk : result->kind);
+                        if (spatial->kind != Kind::Capture) {
+                            EXPECT_EQ(spatial->position(0), 0);
+                            for (int i = 1; i <= 3; ++i)
+                                EXPECT_NEAR(spatial->position(i) / mass, oracle.x[i] / mass, 2e-6);
+                            for (int i = 0; i <= 3; ++i)
+                                EXPECT_NEAR(spatial->tangent(i), oracle.k[i], 2e-7);
+                            if (spatial->kind == Kind::Sky) {
+                                auto sky = GeodesicTracer::ProjectTerminalSky(
+                                    metric, spatial->position, spatial->tangent);
+                                ASSERT_TRUE(sky);
+                                for (int i = 0; i < 3; ++i)
+                                    EXPECT_NEAR((*sky)(i + 1), oracle.finite_direction[i], 2e-8);
+                            }
+                        }
+                    }
                     if (oracle.fate == ref::Fate::Capture) {
                         EXPECT_EQ(result->kind, Kind::Capture);
                         ++capture;

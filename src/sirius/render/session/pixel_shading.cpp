@@ -595,6 +595,8 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                             static_cast<std::size_t>(py_coord) * config_.width + px_coord;
                         slot = &orbit_samples_[pixel * config_.samples_per_pixel + current_sample];
                     }
+                    const bool timed_disk =
+                        !config_.disk_spots.empty() || (slot && config_.cache_disk_events);
                     const auto projection = camera_->ProjectFilmForObserver(
                         static_cast<double>(px_coord) + sample.image_u,
                         static_cast<double>(py_coord) + sample.image_v, sample.pupil_u,
@@ -650,15 +652,18 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                             trace_result = volume ? std::move(*volume) : tracer->Trace(camera_ray);
                         } else if (separated_sky_ && config_.metric_id == core::MetricId::Kerr) {
                             const auto& settings = tracer->GetConfig();
+                            using Timing = core::relativity::KerrDiskTime;
                             const auto event = core::relativity::KerrFiniteImage(
                                 position, *tangent, config_.black_hole_mass,
                                 config_.black_hole_spin, settings.escape_radius,
                                 settings.enable_disk ? settings.disk_inner : 0,
-                                settings.enable_disk ? settings.disk_outer : 0);
+                                settings.enable_disk ? settings.disk_outer : 0, nullptr,
+                                timed_disk ? Timing::Retarded : Timing::Stationary);
                             using Kind = core::relativity::KerrImageEvent::Kind;
                             if (event && event->kind == Kind::Capture) {
                                 trace_result.outcome = TraceResult::Outcome::Horizon;
-                            } else if (event && event->kind == Kind::Disk) {
+                            } else if (event && (event->kind == Kind::Disk ||
+                                                 event->kind == Kind::StationaryDisk)) {
                                 const auto hit =
                                     tracer->SampleKerrDisk(event->position, event->tangent);
                                 if (hit) {
@@ -782,8 +787,7 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                             break;
 
                         case TraceResult::Outcome::DiskHit: {
-                            if (!config_.disk_spots.empty() ||
-                                (slot && config_.cache_disk_events)) {
+                            if (timed_disk) {
                                 if (trace_result.terminal_chart !=
                                         TraceResult::TerminalChart::MetricNative ||
                                     trace_result.num_disk_crossings != 1 ||
