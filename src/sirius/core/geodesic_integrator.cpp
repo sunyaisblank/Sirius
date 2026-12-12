@@ -1054,6 +1054,45 @@ static std::optional<NullProjection> ProjectNullTangentWithBranch(const Vec4& ta
 
 namespace {
 
+#ifdef SIRIUS_PACK_VARIATIONS
+// Each lane is one film or pupil column. The connection coefficients are
+// shared across columns and consumed immediately in scalar contraction order.
+__attribute__((target("avx2,fma"))) static GeodesicVariations ProjectPackedVariations(
+    const Tensor<Twofold, 4, 4>& inverse, const WideConnection& numerator,
+    const WideConnection& connection, const WideVector& unprojected,
+    const WideVector& tangent_delta, const PhaseVariations& phase,
+    const std::array<Twofold, 4>& projected_covector, int component) {
+    TwofoldLanes x[4], covector[4];
+    for (int b = 0; b < 4; ++b) x[b] = Gather(phase, b, &PhaseVariation::x);
+    for (int mu = 0; mu < 4; ++mu) {
+        covector[mu] = Gather(phase, mu, &PhaseVariation::p);
+        for (int a = 0; a < 4; ++a)
+            for (int b = 0; b < 4; ++b) {
+                const Twofold coefficient = (numerator[a][mu][b] * .5) * unprojected(a);
+                covector[mu] = covector[mu] - coefficient * x[b];
+            }
+    }
+    GeodesicVariations result;
+    TwofoldLanes null_numerator{};
+    for (int mu = 0; mu < 4; ++mu) {
+        if (mu == component) continue;
+        TwofoldLanes v{};
+        for (int nu = 0; nu < 4; ++nu) v = v + inverse(mu, nu) * covector[nu];
+        for (int a = 0; a < 4; ++a)
+            for (int b = 0; b < 4; ++b) v = v + (connection[mu][a][b] * tangent_delta(a)) * x[b];
+        null_numerator = null_numerator + projected_covector[mu] * v;
+        const auto values = v.Store();
+        for (int k = 0; k < 4; ++k) result[k].derivative(mu) = values[k].Rounded();
+    }
+    const auto terms = null_numerator.Store();
+    for (int k = 0; k < 4; ++k) {
+        result[k].derivative(component) = (-terms[k] / projected_covector[component]).Rounded();
+        result[k].displacement = phase[k].x.Rounded();
+    }
+    return result;
+}
+#endif
+
 SIRIUS_RK45_FMA
 std::optional<GeodesicVariations> ProjectVariations(const RetainedMetricSample& geometry,
                                                     const WideVector& unprojected,
@@ -1087,6 +1126,17 @@ std::optional<GeodesicVariations> ProjectVariations(const RetainedMetricSample& 
     // represented products once, then retain each column's accumulation order.
     WideVector tangent_delta;
     for (int a = 0; a < 4; ++a) tangent_delta(a) = Twofold(projection.tangent(a)) - unprojected(a);
+#ifdef SIRIUS_PACK_VARIATIONS
+    if (detail::CanPackVariations()) {
+        const auto result =
+            ProjectPackedVariations(inverse, numerator, connection, unprojected, tangent_delta,
+                                    phase, projected_covector, component);
+        for (const auto& column : result)
+            if (!FiniteVector(column.displacement) || !FiniteVector(column.derivative))
+                return std::nullopt;
+        return result;
+    }
+#endif
     WideConnection first_kind_tangent, connection_correction;
     for (int mu = 0; mu < 4; ++mu)
         for (int a = 0; a < 4; ++a)
