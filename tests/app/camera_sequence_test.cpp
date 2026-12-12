@@ -22,8 +22,6 @@ TEST(CameraSequence, UnwrappedFilmRollSamplesShutterAndResetsAtCuts) {
     EXPECT_EQ(sample.observer.camera_roll, 450);
     EXPECT_EQ(seq->SampleShutter(config, 1, 0).observer.camera_roll, 270);
     EXPECT_EQ(seq->Sample(config, 3).observer.camera_roll, -45);
-    EXPECT_TRUE(seq->ShotAt(1).needs_host_projection);
-    EXPECT_FALSE(seq->ShotAt(3).needs_host_projection);
     EXPECT_EQ(nlohmann::json(sample).get<SiriusConfig>().observer.camera_roll, 450);
     config.point_starfield = true;
     EXPECT_TRUE(ConfigLoader::Validate(config).empty());
@@ -50,6 +48,31 @@ TEST(CameraSequence, IndependentSkyTracksKeepTurnsAndResetAtCuts) {
     EXPECT_EQ(copy.observer.sky, sample.observer.sky);
     EXPECT_EQ(copy.observer.opposite_sky, sample.observer.opposite_sky);
     EXPECT_FALSE(ConfigLoader::Validate(sample).empty());
+}
+
+TEST(CameraSequence, DirectVulkanAcceptsFilmAndSkyTracksWithinSceneLimits) {
+    std::istringstream input(R"({"fps":24,"frames":3,"shutter":{"angle":180,"samples":2},
+        "tracks":{"cameraRoll":[[0,-90],[2,90]],"skyYaw":[[0,-180],[2,180]],
+        "oppositeSkyRoll":[[0,15]],"oppositeSkyGain":[[0,0],[2,1]]}})");
+    const auto sequence = CameraSequence::Read(input);
+    ASSERT_TRUE(sequence) << sequence.error();
+    auto config = SiriusConfig::Defaults();
+    config.backend.preferred = "vulkan";
+    config.metric.name = "Morris-Thorne";
+    config.metric.mass = 0;
+    config.disk_enabled = false;
+    config.metric.wormhole_topology = "TwoSheet";
+    auto pose = sequence->SampleShutter(config, 1, 0);
+    EXPECT_EQ(pose.observer.camera_roll, -11.25);
+    EXPECT_TRUE(ConfigLoader::Validate(pose).empty());
+    pose.metric.wormhole_topology = "OneSheetCapture";
+    EXPECT_FALSE(ConfigLoader::Validate(pose).empty());
+    pose.observer.opposite_sky = {};
+    EXPECT_TRUE(ConfigLoader::Validate(pose).empty());
+    pose.metric.name = "Alcubierre";
+    EXPECT_TRUE(ConfigLoader::Validate(pose).empty());
+    pose.point_starfield = true;
+    EXPECT_FALSE(ConfigLoader::Validate(pose).empty());
 }
 
 TEST(CameraSequence, SkyOrientationPullsBackFixedCartesianAxesInReverseOrder) {

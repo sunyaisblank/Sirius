@@ -661,13 +661,6 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         return fail("output filename must contain exactly one {frame}");
     auto sample = [&](int index) {
         auto shot = sequence->Sample(config, index);
-        // Direct shaders return shaded pixels. Keep a whole animated shot on
-        // the host even if the centre happens to cross zero during a shutter.
-        if (shot.backend.preferred == "auto" && sequence->ShotAt(index).needs_host_projection) {
-            if (auto id = core::ParseMetricName(shot.metric.name);
-                id && core::SkySettingsNeedCpu(*id))
-                shot.backend.preferred = "cpu";
-        }
         std::ostringstream number;
         number << std::setfill('0') << std::setw(8) << index;
         shot.render.output_path.replace(token, 7, number.str());

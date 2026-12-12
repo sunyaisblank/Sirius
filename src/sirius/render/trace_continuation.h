@@ -55,7 +55,7 @@ static_assert(offsetof(DoubleTraceContinuation, control) == 448);
 static_assert(offsetof(FloatTraceContinuation, identity) == 256);
 static_assert(offsetof(DoubleTraceContinuation, identity) == 464);
 
-inline constexpr std::uint32_t kTraceParameterCount = 70;
+inline constexpr std::uint32_t kTraceParameterCount = 87;
 inline constexpr std::size_t kTraceActionParameter = 68;
 inline constexpr std::size_t kTraceEpochParameter = 69;
 

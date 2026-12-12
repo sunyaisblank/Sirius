@@ -33,7 +33,6 @@ class CameraSequence {
         int first = 0;
         int frames = 0;
         Shutter shutter;
-        bool needs_host_projection = false;
     };
     const ShotInfo* NamedShot(const std::string& name) const;
     // Includes the effective shutter for this frame. NamedShot gives shot defaults.

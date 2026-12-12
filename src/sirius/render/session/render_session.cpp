@@ -253,13 +253,9 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
     if (auto issue = core::SkySettingsIssue(
             config.sky, config.opposite_sky, config.metric_id,
             config.wormhole_topology == WormholeTopology::TwoSheet,
-            !config.point_starfield && config.color_mode == core::color_modes::Mode::TrueColor,
-            config.backend == RenderBackend::Vulkan))
+            !config.point_starfield && config.color_mode == core::color_modes::Mode::TrueColor))
         return std::string(*issue);
     if (!finite(config.camera_roll_degrees)) return "camera roll must be finite";
-    if (config.camera_roll_degrees != 0 && config.backend == RenderBackend::Vulkan &&
-        core::SkySettingsNeedCpu(config.metric_id))
-        return "camera roll for this metric requires the CPU tracer";
     if (!finite(config.observer_time_m)) return "invalid disk observer time";
     if (!config.disk_spots.empty()) {
         if ((config.metric_id != MetricId::Kerr && config.metric_id != MetricId::Schwarzschild) ||

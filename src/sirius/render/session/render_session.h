@@ -365,10 +365,14 @@ struct SessionConfig : SessionCamera {
 void ApplySessionDisplayPipeline(std::vector<float>& pixels, int width, int height,
                                  const SessionConfig& config);
 
+struct DirectRenderOwner;
+
 // A sequence owns one decoded background. Once published, the pixels and
 // dimensions stay immutable until the last participating session releases them.
 class StarfieldTexture {
     friend class RenderSession;
+    friend struct DirectRenderOwner;
+    std::shared_ptr<DirectRenderOwner> idle_direct_;
     std::mutex mutex_;
     std::string path_;
     std::shared_ptr<const unsigned char[]> pixels_;

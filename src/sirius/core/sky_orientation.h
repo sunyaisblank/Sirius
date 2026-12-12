@@ -3,6 +3,7 @@
 #include "sirius/core/metrics/registry.h"
 #include "sirius/core/tensor.h"
 
+#include <array>
 #include <cmath>
 #include <numbers>
 #include <optional>
@@ -23,14 +24,10 @@ struct SkySettings {
     }
 };
 
-inline bool SkySettingsNeedCpu(MetricId metric) {
-    return metric == MetricId::MorrisThorne || metric == MetricId::Alcubierre;
-}
-
 inline std::optional<std::string_view> SkySettingsIssue(const SkySettings& sky,
                                                         const SkySettings& opposite,
                                                         MetricId metric, bool two_sheet,
-                                                        bool texture_radiance, bool vulkan) {
+                                                        bool texture_radiance) {
     // Allow darkness through the largest finite half-float radiance.
     const auto valid_gain = [](double gain) { return gain >= 0 && gain <= 65504; };
     if (!valid_gain(sky.gain) || !valid_gain(opposite.gain))
@@ -38,11 +35,8 @@ inline std::optional<std::string_view> SkySettingsIssue(const SkySettings& sky,
     if (!sky.ValidAngles() || !opposite.ValidAngles()) return "non-finite sky orientation";
     if (opposite.Active() && (metric != MetricId::MorrisThorne || !two_sheet))
         return "opposite sky adjustment requires a two-sheet Morris-Thorne scene";
-    if (sky.Active() || opposite.Active()) {
-        if (!texture_radiance) return "sky adjustment requires a TrueColor texture sky";
-        if (vulkan && SkySettingsNeedCpu(metric))
-            return "sky adjustment for this metric requires the CPU tracer";
-    }
+    if ((sky.Active() || opposite.Active()) && !texture_radiance)
+        return "sky adjustment requires a TrueColor texture sky";
     return std::nullopt;
 }
 
@@ -55,6 +49,11 @@ class SkyOrientation {
           roll_(angles.roll),
           gain_(static_cast<float>(angles.gain)) {}
     float Gain() const { return gain_; }
+
+    // Direct device shading uses the same angle reduction as host replay.
+    std::array<double, 6> Coefficients() const {
+        return {yaw_.c, yaw_.s, pitch_.c, pitch_.s, roll_.c, roll_.s};
+    }
 
     bool operator==(const SkyOrientation&) const = default;
 

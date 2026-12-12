@@ -234,9 +234,8 @@ its endpoints, so the renderer checks sampled values during preflight.
   turns. Set `observer.cameraRoll` in JSON or use `--camera-roll 30`
   for a still. Roll keeps the observer velocity fixed and rotates the
   sampled pupil with the film. Both texture skies and point catalogues
-  support roll on CPU and retained Vulkan within their existing lens
-  and metric limits. Use CPU for Morris-Thorne and Alcubierre. Each
-  shutter sample traces the rolled view of a fixed star catalogue.
+  support roll on CPU and Vulkan within their existing lens and metric
+  limits. Each shutter sample traces the rolled view of a fixed catalogue.
   Sky rotation, sky gain and orbit maps remain texture-only features.
 - `skyYaw`, `skyPitch` and `skyRoll` rotate the observer-side TrueColor
   texture in degrees. Use `oppositeSkyYaw`, `oppositeSkyPitch` and
@@ -466,8 +465,9 @@ The [six-second sky sequence](scripts/scenes/ellis-skies.json) reuses
 the map above. Only the opposite sky moves for the first two seconds.
 Then the camera orbits and the near sky rolls. Each exposure samples
 four weighted shutter phases. Sky motion follows playback time and
-does not model source travel time. Morris-Thorne and Alcubierre sky
-rotation and gain require CPU rendering.
+does not model source travel time. Vulkan can trace Morris-Thorne and
+Alcubierre with camera roll, sky rotation and gain. Use CPU for Ellis
+orbit maps. The direct Vulkan shader renders each shutter pose separately.
 
 ```sh
 mkdir -p renders/ellis-skies

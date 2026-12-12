@@ -58,6 +58,30 @@
 
 namespace sirius::render {
 
+// One exclusive direct-dispatch device per sequence when idle. Shared
+// ownership permits the session header to keep the backend type incomplete.
+// Move the slot out before any work, so concurrent calls use separate devices.
+struct DirectRenderOwner {
+    std::unique_ptr<backend::ComputeDevice> device;
+    backend::DeviceInfo inventory;
+    std::size_t index;
+    PrecisionRung precision;
+    std::vector<std::uint32_t> spirv;
+    backend::KernelHandle kernel;
+    std::array<std::uint64_t, 7> sizes;
+    std::array<backend::BufferHandle, 7> bindings;
+
+    static std::shared_ptr<DirectRenderOwner> Take(StarfieldTexture& texture) {
+        std::lock_guard lock(texture.mutex_);
+        return std::move(texture.idle_direct_);
+    }
+
+    static void Return(StarfieldTexture& texture, std::shared_ptr<DirectRenderOwner> owner) {
+        std::lock_guard lock(texture.mutex_);
+        if (!texture.idle_direct_) texture.idle_direct_ = std::move(owner);
+    }
+};
+
 namespace {
 
 using base::ErrorDomain;
@@ -350,6 +374,54 @@ void FillSceneParams(std::vector<float>& params, const SessionConfig& config,
     params[65] = config.wormhole_topology == WormholeTopology::TwoSheet ? 1.0f : 0.0f;
     params[66] = 0.5f;  // Per-dispatch finite-pupil sample u.
     params[67] = 0.5f;  // Per-dispatch finite-pupil sample v.
+
+    // 68 and 69 belong to continuation control. A zero mask leaves legacy
+    // launch and escape arithmetic untouched, including signed zeros.
+    unsigned flags = 0;
+    const core::FilmRoll roll(config.camera_roll_degrees);
+    if (roll != core::FilmRoll{}) {
+        flags |= 1u;
+        double right = 1, up = 0;
+        roll.Apply(right, up);
+        params[71] = static_cast<float>(right);
+        params[72] = static_cast<float>(up);
+    }
+    const auto write_sky = [&](const core::SkySettings& settings, unsigned flag,
+                               std::size_t offset) {
+        if (!settings.Active()) return;
+        flags |= flag;
+        const core::SkyOrientation sky(settings);
+        for (double value : sky.Coefficients()) params[offset++] = static_cast<float>(value);
+        params[offset] = sky.Gain();
+    };
+    write_sky(config.sky, 2u, 73);
+    write_sky(config.opposite_sky, 4u, 80);
+    params[70] = static_cast<float>(flags);
+}
+
+bool UniqueDevice(std::span<const backend::DeviceInfo> inventory, std::size_t index) {
+    const auto& selected = inventory[index];
+    const auto nonzero = [](const auto& uuid) {
+        return std::any_of(uuid.begin(), uuid.end(), [](auto byte) { return byte != 0; });
+    };
+    return nonzero(selected.device_uuid) && nonzero(selected.driver_uuid) &&
+           std::count_if(inventory.begin(), inventory.end(), [&](const auto& other) {
+               return other.device_uuid == selected.device_uuid &&
+                      other.driver_uuid == selected.driver_uuid;
+           }) == 1;
+}
+
+Expected<std::unique_ptr<backend::ComputeDevice>> OpenSelectedDevice(
+    const backend::DeviceInfo& selected, std::size_t index) {
+    auto opened = backend::CreateVulkanDevice(index);
+    if (!opened) return std::unexpected(opened.error());
+    auto actual = (*opened)->Info();
+    // Inventory cannot enable the logical-device FMA feature.
+    actual.fma_fp32_enabled = selected.fma_fp32_enabled;
+    if (actual != selected)
+        return Fail(ErrorDomain::kDevice, "open render device",
+                    "selected device inventory changed while opening it");
+    return opened;
 }
 
 #ifdef SIRIUS_HAS_RETAINED_COMPUTE
@@ -442,18 +514,6 @@ void RetainIdleOwner(std::unique_ptr<RetainedRenderOwner> owner) {
     // An unused concurrent owner is destroyed after the lock is released.
 }
 
-bool UniqueDevice(std::span<const backend::DeviceInfo> inventory, std::size_t index) {
-    const auto& selected = inventory[index];
-    const auto nonzero = [](const auto& uuid) {
-        return std::any_of(uuid.begin(), uuid.end(), [](auto byte) { return byte != 0; });
-    };
-    return nonzero(selected.device_uuid) && nonzero(selected.driver_uuid) &&
-           std::count_if(inventory.begin(), inventory.end(), [&](const auto& other) {
-               return other.device_uuid == selected.device_uuid &&
-                      other.driver_uuid == selected.driver_uuid;
-           }) == 1;
-}
-
 bool CertifiedEscape(const backend::DeviceInfo& info, PrecisionRung rung) {
     const bool physical = info.kind == backend::DeviceKind::kIntegratedGpu ||
                           info.kind == backend::DeviceKind::kDiscreteGpu;
@@ -470,19 +530,6 @@ bool CertifiedEscape(const backend::DeviceInfo& info, PrecisionRung rung) {
         certified_escape = true;
 #endif
     return certified_escape;
-}
-
-Expected<std::unique_ptr<backend::ComputeDevice>> OpenSelectedDevice(
-    const backend::DeviceInfo& selected, std::size_t index) {
-    auto opened = backend::CreateVulkanDevice(index);
-    if (!opened) return std::unexpected(opened.error());
-    auto actual = (*opened)->Info();
-    // Inventory cannot enable the logical-device FMA feature.
-    actual.fma_fp32_enabled = selected.fma_fp32_enabled;
-    if (actual != selected)
-        return Fail(ErrorDomain::kDevice, "open retained render device",
-                    "selected device inventory changed while opening it");
-    return opened;
 }
 
 Expected<std::unique_ptr<RetainedRenderOwner>> AcquireRetainedOwner(
@@ -980,10 +1027,6 @@ Expected<void> ValidateVulkanRenderConfig(const SessionConfig& config) {
     if (const auto issue = SessionConfigIssue(config); issue.has_value()) {
         return Fail(ErrorDomain::kConfiguration, "validate Vulkan render configuration", *issue);
     }
-    if (core::SkySettingsNeedCpu(config.metric_id) &&
-        (config.sky.Active() || config.opposite_sky.Active() || config.camera_roll_degrees != 0))
-        return Fail(ErrorDomain::kConfiguration, "validate Vulkan render configuration",
-                    "sky adjustment or camera roll for this metric requires the CPU tracer");
     // Direct dispatch returns shaded pixels and cannot populate a host sky map.
     if (config.orbit_cache && config.metric_id == core::MetricId::MorrisThorne)
         return Fail(ErrorDomain::kConfiguration, "validate Vulkan render configuration",
@@ -1098,14 +1141,13 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(
                     "bounded retained kernels were not compiled");
 #endif
     }
-    auto device_result = backend::CreateVulkanDevice(*device_index);
-    if (!device_result) return std::unexpected(device_result.error());
-    backend::ComputeDevice& device = **device_result;
-    const backend::DeviceInfo& info = device.Info();
+    const auto& info = (*devices)[*device_index];
+    auto owner = texture ? DirectRenderOwner::Take(*texture) : nullptr;
+    const bool cacheable = texture && UniqueDevice(*devices, *device_index);
     auto rung = SelectPrecisionRung(info.supports_fp64);
     if (!rung) return std::unexpected(rung.error());
 
-    const auto spirv = LoadSpirv(*rung);
+    auto spirv = LoadSpirv(*rung);
     if (spirv.empty()) {
         return Fail(
             ErrorDomain::kKernel, "load trace kernel",
@@ -1117,11 +1159,6 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(
                 "(set SIRIUS_RESOURCE_DIR to an installed share/sirius directory)");
 #endif
     }
-    auto kernel = device.LoadKernel(spirv);
-    if (!kernel) {
-        return std::unexpected(kernel.error());
-    }
-
     // Exactly one escaped-ray scene source is active. Texture mode requires the
     // packaged equirectangular asset; point mode owns its generated catalogue and
     // must not load or require an unused texture.
@@ -1227,18 +1264,10 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(
     const std::uint64_t radiance_capacity =
         static_cast<std::uint64_t>(edge) * edge * 4 * sizeof(float);
 
-    if (auto limit = device.SetBufferAllocationLimit(plan->usable_bytes); !limit) {
-        return std::unexpected(limit.error());
-    }
-    auto continuation_buf = device.CreateBuffer(continuation_bytes, backend::BufferUsage::kStorage);
-    auto radiance_buf = device.CreateBuffer(radiance_capacity, backend::BufferUsage::kStorage);
-    auto params_buf =
-        device.CreateBuffer(kParamCount * sizeof(float), backend::BufferUsage::kStorage);
     const std::vector<std::uint32_t> dummy_star = {0u};
     const std::span<const std::uint32_t> star_span =
         use_starfield ? std::span<const std::uint32_t>(starfield)
                       : std::span<const std::uint32_t>(dummy_star);
-    auto star_buf = device.CreateBuffer(star_span.size_bytes(), backend::BufferUsage::kStorage);
     const std::array<float, 8> dummy_point_star{};
     const std::array<std::uint32_t, 2> dummy_offsets{};
     const std::array<std::uint32_t, 1> dummy_indices{};
@@ -1248,31 +1277,60 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(
         point_index ? point_index->Offsets() : std::span<const std::uint32_t>(dummy_offsets);
     const std::span<const std::uint32_t> point_index_span =
         point_index ? point_index->Indices() : std::span<const std::uint32_t>(dummy_indices);
-    auto point_star_buf = device.CreateBuffer(
+    const std::array<std::uint64_t, 7> sizes{
+        radiance_capacity,
+        kParamCount * sizeof(float),
+        star_span.size_bytes(),
         point_star_span.empty() ? sizeof(dummy_point_star) : point_star_span.size_bytes(),
-        backend::BufferUsage::kStorage);
-    auto point_offset_buf =
-        device.CreateBuffer(point_offset_span.size_bytes(), backend::BufferUsage::kStorage);
-    auto point_index_buf =
-        device.CreateBuffer(point_index_span.size_bytes(), backend::BufferUsage::kStorage);
-    if (!radiance_buf || !params_buf || !star_buf || !point_star_buf || !point_offset_buf ||
-        !point_index_buf || !continuation_buf) {
-        return Fail(ErrorDomain::kDevice, "allocate render buffers",
-                    "radiance, continuation, params, or starfield buffer allocation failed");
+        point_offset_span.size_bytes(),
+        point_index_span.size_bytes(),
+        continuation_bytes};
+    if (owner && (!cacheable || owner->inventory != info || owner->index != *device_index ||
+                  owner->precision != *rung || owner->spirv != spirv || owner->sizes != sizes))
+        owner.reset();
+    const bool reused = bool(owner);
+    if (!owner) {
+        auto opened = OpenSelectedDevice(info, *device_index);
+        if (!opened) return std::unexpected(opened.error());
+        owner = std::make_shared<DirectRenderOwner>();
+        owner->device = std::move(*opened);
+        owner->inventory = info;
+        owner->index = *device_index;
+        owner->precision = *rung;
+        owner->sizes = sizes;
+        auto loaded = owner->device->LoadKernel(spirv);
+        if (!loaded) return std::unexpected(loaded.error());
+        owner->kernel = *loaded;
+        owner->spirv = std::move(spirv);
     }
-    if (auto w = device.WriteBuffer(*star_buf, std::as_bytes(star_span)); !w) {
+    auto& device = *owner->device;
+    if (auto limit = device.SetBufferAllocationLimit(plan->usable_bytes); !limit)
+        return std::unexpected(limit.error());
+    auto& bindings = owner->bindings;
+    if (!reused) {
+        for (std::size_t i = 0; i < sizes.size(); ++i) {
+            auto buffer = device.CreateBuffer(sizes[i], backend::BufferUsage::kStorage);
+            if (!buffer) return std::unexpected(buffer.error());
+            bindings[i] = *buffer;
+        }
+    }
+    // Refresh all scene inputs. Init overwrites the active continuation
+    // records and the first spatial sample replaces prior radiance.
+    const auto& [radiance_buf, params_buf, star_buf, point_star_buf, point_offset_buf,
+                 point_index_buf, continuation_buf] = bindings;
+    if (auto w = device.WriteBuffer(star_buf, std::as_bytes(star_span)); !w) {
         return std::unexpected(w.error());
     }
     const auto raw_point_stars = point_star_span.empty()
                                      ? std::as_bytes(std::span<const float>(dummy_point_star))
                                      : std::as_bytes(point_star_span);
-    if (auto w = device.WriteBuffer(*point_star_buf, raw_point_stars); !w) {
+    if (auto w = device.WriteBuffer(point_star_buf, raw_point_stars); !w) {
         return std::unexpected(w.error());
     }
-    if (auto w = device.WriteBuffer(*point_offset_buf, std::as_bytes(point_offset_span)); !w) {
+    if (auto w = device.WriteBuffer(point_offset_buf, std::as_bytes(point_offset_span)); !w) {
         return std::unexpected(w.error());
     }
-    if (auto w = device.WriteBuffer(*point_index_buf, std::as_bytes(point_index_span)); !w) {
+    if (auto w = device.WriteBuffer(point_index_buf, std::as_bytes(point_index_span)); !w) {
         return std::unexpected(w.error());
     }
 
@@ -1305,13 +1363,10 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(
     std::int64_t maximum_dispatch_rays = 0;
     std::int64_t dispatch_target_overshoots = 0;
     int dispatch_fallbacks = 0;
-    const backend::BufferHandle bindings[] = {*radiance_buf,    *params_buf,       *star_buf,
-                                              *point_star_buf,  *point_offset_buf, *point_index_buf,
-                                              *continuation_buf};
     int initialization_dispatches = 0;
     double initialization_seconds = 0.0;
     double initialization_submit_wait_ms = 0.0;
-    if (info.kind == backend::DeviceKind::kSoftware) {
+    if (!reused && info.kind == backend::DeviceKind::kSoftware) {
         if (should_cancel && should_cancel()) {
             return Fail(ErrorDomain::kInternal, "render Vulkan frame", "cancelled");
         }
@@ -1322,7 +1377,7 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(
         // This is not a ray band and must not train or bypass its governor.
         params[33] = 0.0f;
         params[34] = 0.0f;
-        if (auto w = device.WriteBuffer(*params_buf, std::as_bytes(std::span<const float>(params)));
+        if (auto w = device.WriteBuffer(params_buf, std::as_bytes(std::span<const float>(params)));
             !w) {
             return std::unexpected(w.error());
         }
@@ -1330,7 +1385,7 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(
                   << std::endl;
         const auto initialization_start = std::chrono::steady_clock::now();
         backend::DispatchTiming timing;
-        if (auto d = device.Dispatch(*kernel, bindings, 1, 1, 1, &timing); !d) {
+        if (auto d = device.Dispatch(owner->kernel, bindings, 1, 1, 1, &timing); !d) {
             return std::unexpected(d.error());
         }
         if (!std::isfinite(timing.submit_wait_ms) || timing.submit_wait_ms < 0.0) {
@@ -1399,14 +1454,15 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(
                             params[66] = sample.pupil_u;
                             params[67] = sample.pupil_v;
                             if (auto w = device.WriteBuffer(
-                                    *params_buf, std::as_bytes(std::span<const float>(params)));
+                                    params_buf, std::as_bytes(std::span<const float>(params)));
                                 !w) {
                                 return std::unexpected(w.error());
                             }
                             const auto gx = static_cast<std::uint32_t>((region.width + 7) / 8);
                             const auto gy = static_cast<std::uint32_t>((region.height + 7) / 8);
                             backend::DispatchTiming timing;
-                            if (auto d = device.Dispatch(*kernel, bindings, gx, gy, 1, &timing);
+                            if (auto d =
+                                    device.Dispatch(owner->kernel, bindings, gx, gy, 1, &timing);
                                 !d) {
                                 return std::unexpected(d.error());
                             }
@@ -1426,7 +1482,7 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(
                             const auto state_bytes =
                                 static_cast<std::size_t>(region.Pixels()) * record_stride;
                             if (auto read = device.ReadBuffer(
-                                    *continuation_buf,
+                                    continuation_buf,
                                     std::span<std::byte>(current_states.data(), state_bytes));
                                 !read) {
                                 // The outer governor sees only successful callback results.
@@ -1478,8 +1534,8 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(
                             const std::size_t region_floats =
                                 static_cast<std::size_t>(region.Pixels()) * 4;
                             if (auto rd = device.ReadBuffer(
-                                    *radiance_buf, std::as_writable_bytes(std::span<float>(
-                                                       tile_pixels.data(), region_floats)));
+                                    radiance_buf, std::as_writable_bytes(std::span<float>(
+                                                      tile_pixels.data(), region_floats)));
                                 !rd) {
                                 return std::unexpected(rd.error());
                             }
@@ -1566,6 +1622,7 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(
     stats.initialization_seconds = initialization_seconds;
     stats.initialization_submit_wait_ms = initialization_submit_wait_ms;
     stats.seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    if (cacheable) DirectRenderOwner::Return(*texture, std::move(owner));
     return stats;
 }
 

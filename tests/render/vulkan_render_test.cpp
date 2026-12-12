@@ -1353,6 +1353,131 @@ TEST(VulkanRenderSession, CpuVulkanAgreeOnMorrisThorneGeometryWithinStatisticalB
         << "throat-shadow fractions diverge between the backends";
 }
 
+TEST(VulkanRenderSession, DirectEllisRollAndSheetGainsFollowEachEscape) {
+    using namespace sirius::render;
+    const auto devices = EnumerateVulkanDevices();
+    ASSERT_TRUE(devices) << devices.error().Description();
+    if (devices->empty()) GTEST_SKIP() << "no Vulkan device present";
+    ScopedEnvironmentVariable precision("SIRIUS_PRECISION", "fp32");
+    SessionConfig scene;
+    scene.backend = RenderBackend::Vulkan;
+    scene.metric_id = sirius::core::MetricId::MorrisThorne;
+    scene.black_hole_mass = 0;
+    scene.enable_disk = false;
+    scene.width = scene.height = 8;
+    scene.samples_per_pixel = 1;
+    scene.observer_distance = 30;
+    scene.throat_radius = 5;
+    scene.wormhole_topology = WormholeTopology::TwoSheet;
+    scene.camera_fov = 32;
+    scene.sky = {11, -33, 22};
+    scene.opposite_sky = {-10, 14, 42};
+    DisplayBuffer display;
+    display.Initialise(scene.width, scene.height);
+    auto texture = std::make_shared<StarfieldTexture>();
+    const auto original = RenderVulkanToDisplay(scene, display, {}, {}, {}, texture);
+    ASSERT_TRUE(original) << original.error().Description();
+    EXPECT_FALSE(original->retained_intervals);
+    const auto before = display.SnapshotFloatData();
+    const auto first = scene;
+    scene.camera_roll_degrees = 450;
+    scene.sky.gain = 2;
+    scene.opposite_sky.gain = 0;
+    const auto rolled = RenderVulkanToDisplay(scene, display, {}, {}, {}, texture);
+    ASSERT_TRUE(rolled) << rolled.error().Description();
+    EXPECT_EQ(rolled->explicit_buffer_allocation_bytes, original->explicit_buffer_allocation_bytes);
+    if (original->initialization_dispatches != 0 && OrbitCache::ResolveVulkanDevice()) {
+        EXPECT_EQ(rolled->initialization_dispatches, 0);
+    }
+    const auto after = display.SnapshotFloatData();
+    ASSERT_EQ(before.size(), 256u);
+    ASSERT_EQ(after.size(), before.size());
+    // At this distance the central 4x4 impact parameters lie inside b0.
+    // The other 48 return to the observer's asymptotic end.
+    double near_signal = 0, far_signal = 0, motion = 0;
+    for (int y = 0; y < 8; ++y)
+        for (int x = 0; x < 8; ++x)
+            for (int c = 0; c < 3; ++c) {
+                const int i = 4 * (8 * y + x) + c, j = 4 * (8 * (7 - x) + y) + c;
+                if (x >= 2 && x <= 5 && y >= 2 && y <= 5) {
+                    far_signal += before[j];
+                    EXPECT_EQ(after[i], 0);
+                } else {
+                    near_signal += before[j];
+                    motion += std::abs(before[i] - before[j]);
+                    EXPECT_NEAR(after[i], 2 * before[j], 1e-5);
+                }
+            }
+    EXPECT_GT(near_signal, 0);
+    EXPECT_GT(far_signal, 0);
+    EXPECT_GT(motion, 0);
+
+    // Exercise the real exposure path with a shared device and dissimilar
+    // sky parameters. Only the complete, weighted linear frame is published.
+    scene.frame_timing = {1, 24, 180, {first, scene}};
+    scene.frame_timing->shutter_profile = {{.25, 1}, {.75, 3}};
+    const sirius::test::ScopedTemporaryDirectory directory("sirius-ellis-roll");
+    scene.output_path = (directory.path() / "exposure.exr").string();
+    RenderSession exposure(texture);
+    ASSERT_TRUE(exposure.Configure(scene));
+    ASSERT_EQ(exposure.Execute(), SessionState::Complete) << exposure.GetErrorMessage();
+    const auto combined = exposure.GetDisplayBuffer().SnapshotFloatData();
+    ASSERT_EQ(combined.size(), before.size());
+    for (std::size_t i = 0; i < combined.size(); ++i)
+        if (i % 4 != 3) {
+            EXPECT_EQ(combined[i], static_cast<float>((before[i] + 3. * after[i]) / 4));
+        }
+}
+
+TEST(VulkanRenderSession, DirectWarpMovingThinLensMatchesRotatedFlatSky) {
+    using namespace sirius::render;
+    const auto devices = EnumerateVulkanDevices();
+    ASSERT_TRUE(devices) << devices.error().Description();
+    if (devices->empty()) GTEST_SKIP() << "no Vulkan device present";
+    ScopedEnvironmentVariable precision("SIRIUS_PRECISION", "fp32");
+    SessionConfig scene;
+    scene.backend = RenderBackend::Vulkan;
+    scene.metric_id = sirius::core::MetricId::Alcubierre;
+    scene.warp_velocity = 0;
+    scene.black_hole_mass = 0;
+    scene.enable_disk = false;
+    scene.width = 10;
+    scene.height = 8;
+    scene.samples_per_pixel = 1;
+    scene.lens_type = sirius::core::LensType::ThinLens;
+    scene.camera_roll_degrees = -397;
+    scene.sky = {421, -23, 15, 1.75};
+    scene.camera_beta_up = .21;
+    scene.camera_beta_right = -.17;
+    scene.camera_fov = 42;
+    DisplayBuffer display;
+    display.Initialise(scene.width, scene.height);
+    const auto frame = RenderVulkanToDisplay(scene, display);
+    ASSERT_TRUE(frame) << frame.error().Description();
+    EXPECT_FALSE(frame->retained_intervals);
+    const auto actual = display.SnapshotFloatData();
+    // At zero bubble speed the exact flat-space launch supplies an independent reference.
+    scene.metric_id = sirius::core::MetricId::Minkowski;
+    scene.warp_velocity = SessionConfig{}.warp_velocity;
+    scene.backend = RenderBackend::Cpu;
+    const sirius::test::ScopedTemporaryDirectory directory("sirius-warp-roll");
+    scene.output_path = (directory.path() / "reference.exr").string();
+    RenderSession cpu;
+    ASSERT_TRUE(cpu.Configure(scene));
+    ASSERT_EQ(cpu.Execute(), SessionState::Complete) << cpu.GetErrorMessage();
+    const auto reference = cpu.GetDisplayBuffer().SnapshotFloatData();
+    ASSERT_EQ(actual.size(), reference.size());
+    double error = 0, signal = 0;
+    for (std::size_t i = 0; i < actual.size(); ++i)
+        if (i % 4 != 3) {
+            error += std::abs(actual[i] - reference[i]);
+            signal += reference[i];
+        }
+    ASSERT_GT(signal, 0);
+    RecordProperty("relative_linear_radiance_error", std::format("{:.17g}", error / signal));
+    EXPECT_LT(error / signal, .02);
+}
+
 TEST(VulkanRenderSession, OrbitCacheSphericalTiltReplaysWithoutDeviceDispatch) {
     using namespace sirius::render;
     const auto devices = EnumerateVulkanDevices();

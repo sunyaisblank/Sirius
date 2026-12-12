@@ -154,6 +154,7 @@ set_tests_properties(
 set_tests_properties(
     CameraSequence.UnwrappedFilmRollSamplesShutterAndResetsAtCuts
     CameraSequence.IndependentSkyTracksKeepTurnsAndResetAtCuts
+    CameraSequence.DirectVulkanAcceptsFilmAndSkyTracksWithinSceneLimits
     CameraSequence.SkyOrientationPullsBackFixedCartesianAxesInReverseOrder
     CameraSequence.DiskSpotClockSpansCutsAndShutterSubframes
     CameraSequence.RetimeDiskIndependentlyAtEachShutterSample
@@ -1696,6 +1697,8 @@ set_tests_properties(
     VulkanRenderSession.CpuVulkanAgreeOnKerrGeometryWithinStatisticalBounds
     VulkanRenderSession.CpuVulkanAgreeOnMorrisThorneGeometryWithinStatisticalBounds
     VulkanRenderSession.CpuVulkanPointCatalogueAgreeOnFlatScene
+    VulkanRenderSession.DirectEllisRollAndSheetGainsFollowEachEscape
+    VulkanRenderSession.DirectWarpMovingThinLensMatchesRotatedFlatSky
     VulkanRenderSession.DispatchSubdivisionPreservesExactCameraAndCatalogueOutput
     VulkanRenderSession.FlatTextureUsesDeviceLaunchAndMatchesIntegratedMovingThinLens
     VulkanRenderSession.Fp64RungRendersOrDeclinesLoudly

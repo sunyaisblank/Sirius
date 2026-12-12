@@ -292,6 +292,17 @@ the default.
 Sky orientation acts on the texture in fixed Cartesian axes as
 Rz(yaw) Ry(pitch) Rx(roll). The CPU and retained Vulkan host shading
 paths apply the inverse to the terminal direction after camera replay.
+The direct Vulkan shader for Ellis and Alcubierre rotates the film and
+pupil in the observer rest frame at launch. Its 87-float parameter buffer
+keeps continuation action and epoch at 68 and 69. Slot 70 selects active
+transforms, 71–72 carry the film rotation and 73–86 carry the two sky
+rotations and gains. The host reduces angles in double precision and sends
+the cosine and sine pairs as floats. A zero mask preserves the original
+launch and bypasses the optional sky transforms. The shader applies the
+inverse sky rotation after any opposite-sheet reflection. The device
+evaluates colatitude as atan2(length(xy), z) to retain transverse precision
+at high latitude. This can change direct Vulkan texture samples even when
+the rotation is zero.
 The endpoint sheet selects the orientation at each shutter phase.
 The same sheet selects a linear gain applied to the bilinear texture
 sample before spatial and temporal integration. Changing gain alone
@@ -311,8 +322,18 @@ CPU Ellis renders use absolute and relative RK45 tolerances of 1e−11.
 The Cartesian error controller can choose different intervals at different
 orientations. Near the critical impact parameter, angular deflection
 amplifies those differences into visible texture shifts at looser tolerances.
-The direct Vulkan
-wormhole shader returns shaded pixels and cannot populate these records.
+The direct Vulkan wormhole shader returns shaded pixels and cannot
+populate these records.
+
+A shared sequence texture can hold one idle direct Vulkan device with its
+kernel and seven storage buffers between frames and shutter samples.
+Each caller takes exclusive ownership before submitting work. Overlapping
+calls create separate devices. Reuse requires a unique device and driver
+identity, matching device inventory, index, precision, exact kernel bytes
+and identical buffer sizes. Each pose checks the current allocation
+limit, uploads the scene and starts fresh continuations. The first sample
+overwrites radiance. Only successful renders return the owner to the
+sequence, which releases it when the last texture reference goes away.
 
 For a prescribed orbiting hot spot, a disk slot instead retains the
 nearest opaque intersection's ingoing time, Cartesian azimuth, radius,

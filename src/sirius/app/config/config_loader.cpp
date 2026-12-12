@@ -569,16 +569,10 @@ std::vector<std::string> ConfigLoader::Validate(const SiriusConfig& config) {
         if (auto issue =
                 core::SkySettingsIssue(config.observer.sky, config.observer.opposite_sky,
                                        *metric_id, config.metric.wormhole_topology == "TwoSheet",
-                                       !config.point_starfield && config.color_mode == "TrueColor",
-                                       config.backend.preferred == "vulkan"))
+                                       !config.point_starfield && config.color_mode == "TrueColor"))
             errors.emplace_back(*issue);
     }
-    if (finite(config.observer.camera_roll, "observer.cameraRoll") &&
-        config.observer.camera_roll != 0) {
-        if (metric_id && core::SkySettingsNeedCpu(*metric_id) &&
-            config.backend.preferred == "vulkan")
-            errors.emplace_back("camera roll for this metric requires the CPU tracer");
-    }
+    finite(config.observer.camera_roll, "observer.cameraRoll");
     if (finite(config.observer.azimuth, "observer.azimuth") &&
         (config.observer.azimuth < -360.0 || config.observer.azimuth > 360.0)) {
         errors.push_back("observer.azimuth must be between -360 and 360 degrees");

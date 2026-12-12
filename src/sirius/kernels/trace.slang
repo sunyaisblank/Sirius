@@ -37,6 +37,9 @@
 // params[68]: 0 Init, 1 Advance (at most one attempt), 2 Finalize.
 // params[69]: bit-preserving uint epoch, decoded with asuint. Original params
 // 0..67 remain fixed throughout each sample; each replay starts with Init.
+// 70: flags for film roll (1), near sky (2), opposite sky (4).
+// 71..72: roll cosine and sine. 73..79 and 80..86: sky yaw, pitch, roll
+// cosine/sine pairs and linear gain. These are constant throughout a sample.
 import gr_types;
 import gr_metrics;
 import gr_integrator;
@@ -82,10 +85,15 @@ float3 StarfieldTexel(int x, int y, int width) {
     return float3(r, g, b);
 }
 
-// Equirectangular bilinear starfield lookup along an escape direction. Byte for
-// byte the CPU projection (RenderSession::SampleStarfield): theta = acos(z),
-// phi = atan2(y, x) wrapped to [0, 2pi), (u, v) -> pixel with clamp-to-edge
-// neighbours and (1-fx)(1-fy) bilinear weights.
+// As on the host, preserve signed zeros on an identity axis at the sky seam.
+float2 RotatePair(float2 v, float c, float s) {
+    if (c == 1.0f && s == 0.0f) return v;
+    return float2(c * v.x - s * v.y, s * v.x + c * v.y);
+}
+
+// Equirectangular bilinear lookup as in RenderSession::SampleStarfield.
+// Use both components for colatitude to retain precision near the poles
+// and avoid low-accuracy device acos approximations on high resolution skies.
 float3 SampleStarfield(float3 dir, int width, int height) {
     float len = length(dir);
     if (len < 1e-10f) {
@@ -93,8 +101,9 @@ float3 SampleStarfield(float3 dir, int width, int height) {
     }
     float3 d = dir / len;
 
-    float theta = acos(clamp(d.z, -1.0f, 1.0f));
-    float phi = atan2(d.y, d.x);
+    float transverse = length(d.xy);
+    float theta = atan2(transverse, d.z);
+    float phi = transverse > 0.0f ? atan2(d.y, d.x) : 0.0f;
     if (phi < 0.0f) phi += TWO_PI;
 
     float u = phi / TWO_PI;
@@ -122,6 +131,19 @@ float3 SampleStarfield(float3 dir, int width, int height) {
     float w11 = fx * fy;
 
     return c00 * w00 + c10 * w10 + c01 * w01 + c11 * w11;
+}
+
+float3 SampleOrientedSky(float3 dir, int width, int height, bool opposite) {
+    uint flags = uint(params[70]);
+    if ((flags & (opposite ? 4u : 2u)) == 0u)
+        return SampleStarfield(dir, width, height);
+
+    // Pull back the mapped terminal direction in the same order as SkyOrientation.
+    uint offset = opposite ? 80u : 73u;
+    dir.xy = RotatePair(dir.xy, params[offset], -params[offset + 1]);
+    dir.zx = RotatePair(dir.zx, params[offset + 2], -params[offset + 3]);
+    dir.yz = RotatePair(dir.yz, params[offset + 4], -params[offset + 5]);
+    return params[offset + 6] * SampleStarfield(dir, width, height);
 }
 
 float3 PointStarColor(uint starIndex) {
@@ -598,6 +620,14 @@ void ComputeMain(uint3 tid: SV_DispatchThreadID) {
                                                       imageX * tanHalfFov));
         }
 
+        // Film roll rotates (right, up) on the instantaneous rest screen.
+        // Leave the central observer axes and boost in their original basis.
+        if ((uint(params[70]) & 1u) != 0u) {
+            screenDirection.zy = RotatePair(screenDirection.zy, params[71], params[72]);
+            float2 pupilOffset = RotatePair(float2(pupilRight, pupilUp), params[71], params[72]);
+            pupilRight = pupilOffset.x;
+            pupilUp = pupilOffset.y;
+        }
 
         // Initial metric and camera frame at the central observer event.
         Real g[4][4];
@@ -1292,7 +1322,7 @@ void ComputeMain(uint3 tid: SV_DispatchThreadID) {
             ? SamplePointStarfield(dir, sigmaMajor, sigmaMinor, beamOrientation,
                                    pointBrightnessScale)
             : (starfieldEnabled
-                ? SampleStarfield(dir, starfieldWidth, starfieldHeight)
+                ? SampleOrientedSky(dir, starfieldWidth, starfieldHeight, oppositeSheet)
                 : SampleBackgroundGradient(dir));
         result += transmittance * bg;
     }
