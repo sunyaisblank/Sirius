@@ -1038,6 +1038,48 @@ TEST(EllisFiniteSky, CriticalAndInvalidLaunchesReturnToTheCartesianTracer) {
     EXPECT_FALSE(relativity::EllisFiniteSky(x, v, 1, 200));
 }
 
+TEST(KerrFiniteImage, DenseCrossingsKeepTheBisectionGrid) {
+    using relativity::kerr_image_detail::Segment;
+    // Include exact grid points, both directions of crossing and a nearly
+    // flat zero where the secant iteration must yield to bisection.
+    const auto check = [](const auto& fn) {
+        double lo = 0., hi = 1.;
+        const bool negative = fn(0.) < 0.;
+        for (int i = 0; i < 52; ++i) {
+            const double mid = .5 * (lo + hi);
+            if ((fn(mid) < 0.) == negative)
+                lo = mid;
+            else
+                hi = mid;
+        }
+        int probes = 0;
+        const double root = Segment::Root(
+            [&](double t) {
+                ++probes;
+                EXPECT_GT(t, 0.);
+                EXPECT_LT(t, 1.);
+                return fn(t);
+            },
+            fn(0.), fn(1.));
+        EXPECT_EQ(root, .5 * (lo + hi));
+        EXPECT_LE(probes, 60);
+        return probes;
+    };
+    for (double root : {0x1p-55, 0x1p-52, .125, .37, .5, .999999, 1. - 0x1p-52, 1.}) {
+        SCOPED_TRACE(root);
+        for (double direction : {-1., 1.}) {
+            check([=](double t) { return direction * (t - root); });
+            check([=](double t) { return direction * (t - root) * (1. + .1 * t * t); });
+        }
+    }
+    EXPECT_LT(check([](double t) { return std::sin(.4 * (t - .36)); }), 10);
+    EXPECT_GT(check([](double t) {
+                  const double d = t - .21;
+                  return d * d * d;
+              }),
+              8);
+}
+
 TEST(KerrFiniteImage, RadialClockMatchesExactTravelAcrossLargeRadiusRatios) {
     namespace image = relativity::kerr_image_detail;
     // Schwarzschild radial null rays have constant w = ±1. Along the

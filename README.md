@@ -740,11 +740,12 @@ python3 scripts/assemble-sequence.py 'renders/kerr-transit/transit-{frame}.png' 
   --frames 0 96 --fps 24 -o renders/kerr-transit/preview.png
 ```
 
-Rebuild older CPU Kerr orbit maps. The new `kerr-image-v1` path solves
-the separated Kerr equations for TrueColor texture shots with a thin disk
-or sky alone. It preserves the finite sky boundary and uses the ingoing
-emission time for moving sources. Beams, point catalogues, polarisation
-and volumes keep their existing transport paths.
+For TrueColor texture shots the CPU solves the separated Kerr equations
+and preserves the finite sky boundary. Sky-only maps use `kerr-image-v1`.
+Rebuild older thin-disk maps. Stationary shading uses `kerr-stationary-v1`,
+while moving sources and reusable temperature events use `kerr-retarded-v2`
+to preserve ingoing emission times. Beams, point catalogues, polarisation
+and volumes keep their own transport paths.
 
 The [continuous Kerr bank](scripts/scenes/kerr-bank.json) approaches from
 46 M to 22 M, crossing the disk plane before pulling back. It stays outside
@@ -760,6 +761,23 @@ sirius render --cpu -m Kerr -a 0.9 --bloom 0.12 --exposure 0.8 \
   -o 'renders/kerr-bank/pass-{frame}.png'
 python3 scripts/assemble-sequence.py 'renders/kerr-bank/pass-{frame}.png' \
   --frames 0 96 --fps 24 -o renders/kerr-bank/preview.png
+```
+
+The [Kerr focus pull](scripts/scenes/kerr-focus.json) starts close to
+edge-on and rises above the disk over three seconds. The focus plane
+moves from 18 M to 31 M and back to 24 M while the aperture closes
+from f/1.4 to f/4. The field of view widens independently of the focal
+length that sets the physical pupil size. A shearing flare evolves at
+the emission time of each ray. The camera velocity keys prescribe
+aberration independently of the camera path.
+
+```bash
+mkdir -p renders/kerr-focus
+sirius render --cpu -m Kerr -a 0.9 --lens ThinLens --bloom 0.09 --exposure 0.5 \
+  -w 480 -h 200 -s 4 --tile-size 16 --sequence scripts/scenes/kerr-focus.json \
+  -o 'renders/kerr-focus/shot-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/kerr-focus/shot-{frame}.png' \
+  --frames 0 72 --fps 24 -o renders/kerr-focus/preview.png
 ```
 
 The [Kerr hot spot](scripts/scenes/kerr-hotspot.json) follows one orbit in

@@ -1480,6 +1480,7 @@ set_tests_properties(
     FilmSimulationTest.Vignette_DarkensCorners
     KernelBeam.BeamFlagWiresDeviationWithoutMovingDefault
     KerrFiniteImage.DeclinesInvalidOrCoplanarDiskInputs
+    KerrFiniteImage.DenseCrossingsKeepTheBisectionGrid
     KerrFiniteImage.DensePhotonOrbitSurvivesStepRetryAndClockChanges
     KerrFiniteImage.RadialClockMatchesExactTravelAcrossLargeRadiusRatios
     KerrFiniteImage.RotatingLaunchesMatchIndependentSeparatedTransport

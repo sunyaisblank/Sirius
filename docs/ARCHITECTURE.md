@@ -353,7 +353,12 @@ reduce the tail.
 Check the last two terms and the radial, angular and normalisation
 constraints before accepting a step. Bound the angular step to isolate
 successive equatorial crossings. Search for the first opaque hit and
-localise escape on the finite Cartesian sphere. An inward vacuum capture
+localise escape on the finite Cartesian sphere. Both searches retain the
+midpoint of a sign bracket on the same 2⁻⁵² grid as 52 bisections. Up to
+eight secant estimates use the last two evaluations. Each probe stays at
+least one grid interval inside the bracket. A flat secant, an estimate
+outside the bracket or an exhausted probe budget switches to integer-grid
+bisection until one interval remains. An inward vacuum capture
 requires a positive radial polynomial through the outer horizon, checked
 at the endpoints and all interior extrema. With a disk this decision also
 requires the ray to be inside the inner edge. Restore the rotation and

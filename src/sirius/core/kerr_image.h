@@ -235,19 +235,37 @@ struct Segment {
         end.time = PhysicalTime(end.time, end.u, end.w);
         return end;
     }
-    // The caller brackets a single crossing on this step.
+    // The caller brackets a single crossing. Keep the same dyadic grid
+    // as 52 bisections, even when a secant estimate lands on a zero.
     template <class Function>
-    static double Root(Function fn) {
-        double lo = 0, hi = 1;
-        const bool sign = fn(0) < 0;
-        for (int i = 0; i < 52; ++i) {
-            const double mid = (lo + hi) * .5;
-            if ((fn(mid) < 0) == sign)
+    static double Root(Function fn, double first, double last) {
+        constexpr double scale = 0x1p52;
+        double lo = 0, hi = scale;
+        const bool sign = first < 0;
+        double previous = lo, current = hi;
+        for (int i = 0; i < 8 && hi - lo > 1; ++i) {
+            if (first == last) break;
+            const double estimate = current - last * (current - previous) / (last - first);
+            if (!(estimate >= lo && estimate <= hi)) break;
+            // On stagnation inspect the adjacent grid point inside the bracket.
+            const double probe = std::clamp(std::floor(estimate + .5), lo + 1, hi - 1);
+            previous = current;
+            current = probe;
+            first = last;
+            last = fn(probe / scale);
+            if ((last < 0) == sign)
+                lo = probe;
+            else
+                hi = probe;
+        }
+        while (hi - lo > 1) {
+            const double mid = std::floor((lo + hi) * .5);
+            if ((fn(mid / scale) < 0) == sign)
                 lo = mid;
             else
                 hi = mid;
         }
-        return .5 * (lo + hi);
+        return (lo + hi) / (2 * scale);
     }
 };
 
@@ -361,7 +379,8 @@ template <class Visitor = std::nullptr_t>
             if (next.u < horizon && c.Consistent(next)) break;
         }
         if (disk && s.n[2] != 0 && (next.n[2] == 0 || (s.n[2] < 0) != (next.n[2] < 0))) {
-            const double f = Segment::Root([&](double t) { return Value(segment.z, t); });
+            const double f =
+                Segment::Root([&](double t) { return Value(segment.z, t); }, s.n[2], next.n[2]);
             const auto crossing = segment.At(f);
             if (crossing.u > 0) {
                 const double radius = mass / crossing.u;
@@ -375,11 +394,13 @@ template <class Visitor = std::nullptr_t>
                 }
             }
         }
-        const bool escaped = sky(next.u, next.n[2]) <= 0;
+        const double sky_end = sky(next.u, next.n[2]);
+        const bool escaped = sky_end <= 0;
         double end = 1.;
         if (escaped) {
             end = Segment::Root(
-                [&](double t) { return sky(Value(segment.u, t), Value(segment.z, t)); });
+                [&](double t) { return sky(Value(segment.u, t), Value(segment.z, t)); },
+                sky(s.u, s.n[2]), sky_end);
         }
         if constexpr (volume) {
             if (!visit(segment, end, frequency, L)) return {};
