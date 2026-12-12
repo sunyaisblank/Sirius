@@ -220,8 +220,19 @@ and explicit rollback. Accepted full endpoints are used directly instead of
 reconstructing displacement columns from rounded increments. The host's affine
 time ledger does not invalidate the autonomous phase cache.
 Failed candidates and failed detector packets cannot publish partial radiance.
-Exact Minkowski formulas avoid evaluating curved-metric expressions without
-changing the tableau, dense polynomial or admission budgets.
+
+For a disk-free Minkowski texture render without bundles, the fixed orientation
+seeds and observer boost give one orthonormal frame across the entire pupil.
+CPU obtains the frame through its metric-aware camera launch. Vulkan dispatches
+the retained ray camera once per pose and returns its frame to the shared
+host source evaluator. Software Vulkan prepares only this stage. Each sample
+still projects its own film and lens coordinates. The evaluator normalizes the
+local direction, contracts it with the frame and samples the sky using the
+resulting constant Cartesian direction. No adaptive intervals are required.
+A failed launch prevents publication. Point catalogues and bundles continue
+through the coupled path, where exact Minkowski formulas avoid evaluating
+curved-metric expressions without changing the tableau, dense polynomial or
+admission budgets.
 
 Each coupled CPU RK45 attempt owns a private workspace. The full step
 and the first half start with the same position, tangent and four variation

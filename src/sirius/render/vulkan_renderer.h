@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -30,6 +31,7 @@ namespace sirius::render {
 
 struct SessionConfig;
 class DisplayBuffer;
+class StarfieldTexture;
 
 // The precision-ladder rung the render ran on (recorded in metadata/logs).
 enum class PrecisionRung {
@@ -170,6 +172,7 @@ struct VulkanRenderStats {
     const SessionConfig& config, DisplayBuffer& display,
     const std::function<void(int tiles_done, int tiles_total)>& on_tile = {},
     const std::function<bool()>& should_cancel = {},
-    const CompletedTileCallback& on_completed_tile = {});
+    const CompletedTileCallback& on_completed_tile = {},
+    std::shared_ptr<StarfieldTexture> texture = {});
 
 }  // namespace sirius::render

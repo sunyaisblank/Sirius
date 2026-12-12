@@ -290,7 +290,8 @@ std::optional<std::size_t> RetainedCompute::PrepareDozenRendererPipelines(
 }
 
 base::Expected<void> RetainedCompute::PrepareSoftwareRendererStages(
-    PreparationStats& observation, const std::function<bool()>& should_cancel) {
+    PreparationStats& observation, const std::function<bool()>& should_cancel,
+    RendererStages stages) {
     InvalidateStageSevenOwner();
     using Clock = std::chrono::steady_clock;
     observation = {};
@@ -316,6 +317,7 @@ base::Expected<void> RetainedCompute::PrepareSoftwareRendererStages(
     };
     for (auto* stage :
          {&ray_camera_, &initialize_, &transport_, &endpoint_, &dense_, &dopri_phase_}) {
+        if (stages == RendererStages::RayCameraOnly && stage != &ray_camera_) continue;
         if (cancelled()) return finish(cancellation());
         auto& stats = observation.stages[static_cast<std::size_t>(stage->kind)];
         ++stats.attempts;

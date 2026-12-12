@@ -229,8 +229,11 @@ use matching scene inputs, precision and backend for continuity. Each
 process renders one frame at a time and checks the requested range for
 configuration errors and existing destinations before starting. A runtime
 failure stops the range. Inspect the last file before resuming in a fresh
-range. The CPU texture path keeps one decoded sky per sequence. Each
-frame uses its own render session and existing workload controls.
+range. CPU and retained Vulkan sessions share one decoded sky across
+the sequence. Each frame has its own render session and workload controls.
+For flat-space texture previews without ray bundles, both backends compute
+one observer frame per camera pose. The lens still projects every sample,
+and the constant ray direction gives the exact escape direction.
 
 #### Camera motion blur
 

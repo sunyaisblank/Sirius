@@ -52,6 +52,7 @@
 #include <mutex>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace sirius::render {
@@ -368,20 +369,23 @@ Expected<RetainedRenderPlan> PlanRetainedRender(const SessionConfig& config,
     if (!target) return std::unexpected(target.error());
     // This device belongs solely to one retained owner. Replanning must not
     // charge its existing twelve buffers a second time.
-    const int work_edge =
-        config.point_starfield && config.black_hole_charge == 0 && config.cosmological_constant == 0
-            ? kPointDetectorBlockEdge
-            : 1;
+    const bool flat_texture = UsesFlatTextureEscape(config);
+    const bool detector = config.point_starfield && config.black_hole_charge == 0 &&
+                          config.cosmological_constant == 0;
+    // The single flat-space observer projection precedes all host shading.
+    // Publish blocks instead of contending on the display for every pixel.
+    constexpr int texture_edge = 32;
+    const int work_edge = detector ? kPointDetectorBlockEdge : (flat_texture ? texture_edge : 1);
     const auto work_count = static_cast<std::size_t>((config.width + work_edge - 1) / work_edge) *
                             ((config.height + work_edge - 1) / work_edge);
-    const auto rays_per_work =
-        work_edge == kPointDetectorBlockEdge ? kPointDetectorProbeBatchSize : 1;
+    const auto rays_per_work = detector ? kPointDetectorProbeBatchSize : 1;
     const auto physical = device.Info().kind == backend::DeviceKind::kIntegratedGpu ||
                           device.Info().kind == backend::DeviceKind::kDiscreteGpu;
     const std::size_t row_limit =
         physical || device.Info().kind == backend::DeviceKind::kSoftware ? 128 : 64;
-    const auto desired_rays = std::min<std::size_t>(64, work_count * rays_per_work);
-    std::size_t capacity = std::min(row_limit, 2 * desired_rays);
+    const auto desired_rays =
+        flat_texture ? 1 : std::min<std::size_t>(64, work_count * rays_per_work);
+    std::size_t capacity = flat_texture ? 1 : std::min(row_limit, 2 * desired_rays);
     constexpr auto minimum_tile_bytes = kMinTileEdge * kMinTileEdge * kTileWorkingSetBytesPerPixel;
     std::uint64_t allocation = 0;
     while (capacity > 0) {
@@ -513,7 +517,8 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
                                            const std::function<void(int, int)>& on_tile,
                                            const std::function<bool()>& should_cancel,
                                            const CompletedTileCallback& on_completed_tile,
-                                           bool& clean_cancellation) {
+                                           bool& clean_cancellation,
+                                           std::shared_ptr<StarfieldTexture> texture) {
     clean_cancellation = false;
     auto& device = *owner.device;
     auto& compute = owner.compute;
@@ -529,7 +534,10 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
     if (device.Info().kind == backend::DeviceKind::kSoftware) {
         std::clog << "[Vulkan] initialising software retained kernels with zero active rays"
                   << std::endl;
-        const auto prepared = compute->PrepareSoftwareRendererStages(preparation, should_cancel);
+        using Stages = backend::RetainedCompute::RendererStages;
+        const auto prepared = compute->PrepareSoftwareRendererStages(
+            preparation, should_cancel,
+            UsesFlatTextureEscape(config) ? Stages::RayCameraOnly : Stages::Full);
         for (std::size_t i = 0; i < preparation.stages.size(); ++i) {
             const auto& stage = preparation.stages[i];
             if (stage.attempts == 0) continue;
@@ -555,7 +563,8 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
         std::clog << "[Vulkan] software retained initialization wall: "
                   << preparation.wall_ms / 1000 << "s" << std::endl;
         if (!prepared) return std::unexpected(prepared.error());
-    } else if (!on_completed_tile && rung == PrecisionRung::Fp32) {
+    } else if (!UsesFlatTextureEscape(config) && !on_completed_tile &&
+               rung == PrecisionRung::Fp32) {
         const auto started = std::chrono::steady_clock::now();
         bool interrupted = false;
         const auto stop = [&] {
@@ -603,7 +612,12 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
     // Host work items are screen blocks or pixels, independent of device residency.
     // Independent detector probes also feed this capacity. Each trace worker
     // has at most one pending interval; device residency stays bounded here.
-    RenderSession session(executor, static_cast<int>(ray_capacity), work_edge);
+    auto workers = ray_capacity;
+    if (UsesFlatTextureEscape(config)) {
+        const auto threads = std::thread::hardware_concurrency();
+        workers = std::min<std::size_t>({owner.plan.work_count, 64, threads > 1 ? threads - 1 : 1});
+    }
+    RenderSession session(executor, static_cast<int>(workers), work_edge, std::move(texture));
     auto worker_config = config;
     worker_config.write_output = false;
     worker_config.output_path = SessionConfig{}.output_path;
@@ -961,11 +975,11 @@ Expected<void> ValidateVulkanRenderConfig(const SessionConfig& config) {
     return {};
 }
 
-Expected<VulkanRenderStats> RenderVulkanToDisplay(const SessionConfig& config,
-                                                  DisplayBuffer& display,
-                                                  const std::function<void(int, int)>& on_tile,
-                                                  const std::function<bool()>& should_cancel,
-                                                  const CompletedTileCallback& on_completed_tile) {
+Expected<VulkanRenderStats> RenderVulkanToDisplay(
+    const SessionConfig& config, DisplayBuffer& display,
+    const std::function<void(int, int)>& on_tile, const std::function<bool()>& should_cancel,
+    const CompletedTileCallback& on_completed_tile,
+    [[maybe_unused]] std::shared_ptr<StarfieldTexture> texture) {
     const auto start = std::chrono::steady_clock::now();
 
     if (auto compatible = ValidateVulkanRenderConfig(config); !compatible) {
@@ -1001,7 +1015,7 @@ Expected<VulkanRenderStats> RenderVulkanToDisplay(const SessionConfig& config,
         if (!owner) return std::unexpected(owner.error());
         bool clean_cancellation = false;
         auto result = RenderRetained(config, display, **owner, on_tile, should_cancel,
-                                     on_completed_tile, clean_cancellation);
+                                     on_completed_tile, clean_cancellation, std::move(texture));
         // RenderRetained has destroyed and joined its fresh session/executor.
         // Failed or unconfirmed work still retires the complete owner.
         if (result) result->device_index = *device_index;

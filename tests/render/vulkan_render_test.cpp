@@ -24,6 +24,7 @@
 #include "kerr_shadow_oracle.h"
 #include "support/moving_kerr_detector_scene.h"
 #include "support/scoped_environment.h"
+#include "support/scoped_temporary_directory.h"
 
 #include <algorithm>
 #include <array>
@@ -1340,6 +1341,62 @@ TEST(VulkanRenderSession, CpuVulkanAgreeOnMorrisThorneGeometryWithinStatisticalB
         << "throat-shadow fractions diverge between the backends";
 }
 
+TEST(VulkanRenderSession, FlatTextureUsesDeviceLaunchAndMatchesIntegratedMovingThinLens) {
+    using namespace sirius::render;
+    const auto devices = EnumerateVulkanDevices();
+    ASSERT_TRUE(devices) << devices.error().Description();
+    if (devices->empty()) GTEST_SKIP() << "no Vulkan device present";
+    const auto index = ResolveVulkanDeviceIndex(*devices);
+    ASSERT_TRUE(index) << index.error().Description();
+    const sirius::test::ScopedTemporaryDirectory directory("sirius-flat-launch");
+    SessionConfig config;
+    config.backend = RenderBackend::Vulkan;
+    config.metric_id = sirius::core::MetricId::Minkowski;
+    config.black_hole_mass = 0;
+    config.enable_disk = false;
+    config.width = 7;
+    config.height = 5;
+    config.samples_per_pixel = 3;
+    config.camera_fov = 24;
+    config.camera_beta_forward = 0.15;
+    config.camera_beta_up = 0.4;
+    config.camera_beta_right = -0.1;
+    config.observer_azimuth = 0.72;
+    config.lens_type = sirius::core::LensType::ThinLens;
+    DisplayBuffer display;
+    display.Initialise(config.width, config.height);
+    const auto frame = RenderVulkanToDisplay(config, display);
+    ASSERT_TRUE(frame) << frame.error().Description();
+    ASSERT_TRUE(frame->retained_intervals);
+    EXPECT_EQ(frame->retained_timing.camera_rows, 1u);
+    EXPECT_EQ(frame->retained_timing.projection_capacity, 1u);
+    EXPECT_EQ(frame->continuation_capacity, 1u);
+    EXPECT_EQ(frame->tiles_rendered, 1);
+    EXPECT_EQ(frame->camera_batches, 1u);
+    EXPECT_EQ(frame->accepted_intervals, 0u);
+    EXPECT_EQ(frame->retained_timing.interval_rows, 0u);
+    constexpr auto camera = static_cast<std::size_t>(RetainedKernelStage::kRayCamera);
+    EXPECT_EQ(frame->retained_stage_dispatches[camera], frame->band_dispatches);
+    if ((*devices)[*index].kind == sirius::backend::DeviceKind::kSoftware) {
+        EXPECT_EQ(frame->initialization_dispatches, 1);
+        EXPECT_TRUE(frame->retained_preparation.stages[camera].header_restored);
+    }
+
+    // Force full adaptive integration for the independent reference.
+    config.backend = RenderBackend::Cpu;
+    config.ray_bundles = true;
+    config.output_path = (directory.path() / "integrated.exr").string();
+    RenderSession reference;
+    ASSERT_TRUE(reference.Configure(config));
+    ASSERT_EQ(reference.Execute(), SessionState::Complete) << reference.GetErrorMessage();
+    const auto actual = display.SnapshotFloatData();
+    const auto expected = reference.GetDisplayBuffer().SnapshotFloatData();
+    ASSERT_EQ(actual.size(), 140u);
+    ASSERT_EQ(actual.size(), expected.size());
+    for (std::size_t i = 0; i < actual.size(); ++i)
+        EXPECT_NEAR(actual[i], expected[i], 1e-6) << i;
+}
+
 TEST(VulkanRenderSession, ContinuationRendererPublishesOnlyCompleteFramesWithinActualBudget) {
     using namespace sirius::render;
     const auto devices = EnumerateVulkanDevices();
@@ -1356,6 +1413,9 @@ TEST(VulkanRenderSession, ContinuationRendererPublishesOnlyCompleteFramesWithinA
     config.black_hole_mass = 0.0;
     config.enable_disk = false;
     config.width = config.height = 8;
+    // Require real transport work in this continuation and residency gate.
+    config.ray_bundles = true;
+    config.camera_fov = 40;
     config.samples_per_pixel = 4;
     config.camera_beta_forward = 0.08;
     config.camera_beta_up = 0.02;

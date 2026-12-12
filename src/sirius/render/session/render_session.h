@@ -23,6 +23,7 @@
 // Physics integration.
 #include "sirius/backend/cpu/geodesic_tracer.h"
 #include "sirius/core/camera.h"
+#include "sirius/core/observer_frame.h"
 #include "sirius/core/disk/disk_defaults.h"
 #include "sirius/core/disk/novikov_thorne_disk.h"  // ISCO computation.
 #include "sirius/core/feature_defaults.h"
@@ -225,6 +226,13 @@ struct SessionConfig : SessionCamera {
     FilmConfig film_config = FilmConfig::Interstellar();
 };
 
+// The texture lookup needs only the constant Cartesian tangent. Detector
+// footprints and transported variations still require their full paths.
+[[nodiscard]] inline bool UsesFlatTextureEscape(const SessionConfig& config) {
+    return config.metric_id == core::MetricId::Minkowski && !config.enable_disk &&
+           !config.ray_bundles && !config.point_starfield;
+}
+
 // Typed boundary shared by CPU initialisation and Vulkan capability selection.
 // Small positive dimensions remain legal for probes, while production limits
 // and every enum/feature dependency are enforced before allocation or dispatch.
@@ -259,11 +267,13 @@ class RenderSession {
     }
     // Internal device-worker session. It retains Vulkan scene identity and
     // returns linear radiance to the owning renderer's publication boundary.
-    RenderSession(backend::TraceStepExecutor& executor, int workers, int tile_edge)
+    RenderSession(backend::TraceStepExecutor& executor, int workers, int tile_edge,
+                  std::shared_ptr<StarfieldTexture> texture = {})
         : fsm_(kSessionConfig),
           external_step_executor_(&executor),
           device_workers_(workers),
           device_tile_edge_(tile_edge) {
+        starfield_ = std::move(texture);
         SetupActions();
     }
     ~RenderSession();
@@ -391,6 +401,7 @@ class RenderSession {
     std::unique_ptr<core::IMetric> metric_;
     std::unique_ptr<backend::GeodesicTracer> tracer_;
     std::unique_ptr<core::ICamera> camera_;
+    std::optional<core::relativity::ObserverFrame> flat_texture_frame_;
     PixelBlock pixel_block_;
 
     // Starfield background texture (equirectangular RGBA).

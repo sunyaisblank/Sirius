@@ -680,6 +680,10 @@ TEST(RenderSessionProbe, CancellationInterruptsAnActivePrivateRayBeforePublicati
     } executor;
     auto entered = executor.entered.get_future();
     SessionConfig config;
+    // Exercise cancellation inside an actual interval. Flat texture rays
+    // without variations now terminate immediately after their device launch.
+    config.ray_bundles = true;
+    config.camera_fov = 20;
     config.width = config.height = 4;
     config.samples_per_pixel = 1;
     config.metric_id = sirius::core::MetricId::Minkowski;
@@ -1373,6 +1377,37 @@ TEST(RenderSessionProbe, LaterGoodCameraSampleCannotEraseCpuNumericalFailure) {
         EXPECT_FALSE(std::filesystem::exists(config.output_path));
         EXPECT_EQ(session.GetDisplayBuffer().SnapshotFloatData(), std::vector<float>(4, 0.0f));
     }
+}
+
+TEST(RenderSessionProbe, FlatTextureRefusesFailedDeviceLaunchWithoutPublishing) {
+    struct RefusingExecutor final : sirius::backend::TraceStepExecutor {
+        int launches = 0;
+        std::optional<sirius::core::CameraLaunch> Launch(
+            sirius::core::IMetric&, double, const sirius::core::CameraRay&) override {
+            ++launches;
+            return std::nullopt;
+        }
+        bool Step(sirius::core::Lightray&, sirius::core::IMetric&,
+                  const sirius::core::IntegratorConfig&, sirius::core::Rk45CoupledState&,
+                  sirius::core::Rk45CoupledComparison&) override {
+            ADD_FAILURE() << "flat texture rays require no adaptive interval";
+            return false;
+        }
+    } executor;
+    SessionConfig config;
+    config.width = config.height = config.samples_per_pixel = 1;
+    config.backend = sirius::render::RenderBackend::Vulkan;
+    config.metric_id = sirius::core::MetricId::Minkowski;
+    config.black_hole_mass = 0;
+    config.enable_disk = false;
+    config.write_output = false;
+    RenderSession session(executor, 1, 1);
+    ASSERT_TRUE(session.Configure(config));
+    session.SetCompletedTileCallback(
+        [](int, int, int, int, std::span<const float>) { ADD_FAILURE() << "published failed ray"; });
+    EXPECT_EQ(session.Execute(), SessionState::Failed);
+    EXPECT_EQ(executor.launches, 1);
+    EXPECT_NE(session.GetErrorMessage().find("invalid flat-space camera launch"), std::string::npos);
 }
 
 TEST(RenderSessionProbe, FlatTextureMatchesIntegratedMovingThinLens) {

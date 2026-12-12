@@ -227,6 +227,7 @@ class RetainedCompute {
     [[nodiscard]] static base::Expected<std::unique_ptr<RetainedCompute>> Create(
         ComputeDevice& device, std::size_t capacity, bool fp64_products = false,
         double dispatch_target_ms = 250, bool stage_seven_owner = false);
+    enum class RendererStages { Full, RayCameraOnly };
     // Explicit software-render initialization, never implicit in Create. The
     // caller must own all submissions and run this before starting workers.
     // One real workgroup per used stage has zero active rows. Outputs, host
@@ -235,7 +236,8 @@ class RetainedCompute {
     // in complete render wall time. Cancellation is polled on the caller thread;
     // it cannot interrupt a synchronous Dispatch already in progress.
     [[nodiscard]] base::Expected<void> PrepareSoftwareRendererStages(
-        PreparationStats& observation, const std::function<bool()>& should_cancel = {});
+        PreparationStats& observation, const std::function<bool()>& should_cancel = {},
+        RendererStages stages = RendererStages::Full);
     // Prepare the physical headless renderer's most common native pipelines.
     // Like software setup, this runs on the caller before workers start.
     [[nodiscard]] std::optional<std::size_t> PrepareDozenRendererPipelines(

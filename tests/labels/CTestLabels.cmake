@@ -1611,6 +1611,7 @@ set_tests_properties(
     RenderSessionProbe.FailingTilePreviewReportsOneWarningAndKeepsRendering
     RenderSessionProbe.FilmAffectsDisplayOutputButNeverLinearExr
     RenderSessionProbe.FlatTextureMatchesIntegratedMovingThinLens
+    RenderSessionProbe.FlatTextureRefusesFailedDeviceLaunchWithoutPublishing
     RenderSessionProbe.LaterGoodCameraSampleCannotEraseCpuNumericalFailure
     RenderSessionProbe.NumericalRayFailureKeepsCpuTilesPrivateAndPreventsOutput
     RenderSessionProbe.OnePointRegionFeedsConcurrentDeviceProbesAndCancelsPrivately
@@ -1649,6 +1650,7 @@ set_tests_properties(
     VulkanRenderSession.CpuVulkanAgreeOnMorrisThorneGeometryWithinStatisticalBounds
     VulkanRenderSession.CpuVulkanPointCatalogueAgreeOnFlatScene
     VulkanRenderSession.DispatchSubdivisionPreservesExactCameraAndCatalogueOutput
+    VulkanRenderSession.FlatTextureUsesDeviceLaunchAndMatchesIntegratedMovingThinLens
     VulkanRenderSession.Fp64RungRendersOrDeclinesLoudly
     VulkanRenderSession.IndexedPointCatalogueReachesLiveKernel
     VulkanRenderSession.Kerr160x120CompletesAcrossMultipleGovernedTiles

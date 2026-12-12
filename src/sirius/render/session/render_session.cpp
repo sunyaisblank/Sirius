@@ -17,6 +17,7 @@
 #include "sirius/render/vulkan_renderer.h"
 #endif
 
+#include "sirius/core/camera_launch.h"
 #include "sirius/core/constants.h"
 #include "sirius/core/metrics/cpu_metric_factory.h"
 
@@ -637,6 +638,24 @@ base::Expected<void> RenderSession::Initialise() {
         std::clog << ", theta=" << (camera_config.theta * 180.0 / math::kPi) << " deg" << std::endl;
     }
 
+    if (UsesFlatTextureEscape(config_)) {
+        // Cartesian Minkowski has a constant metric. The fixed orientation
+        // seeds and boost therefore give the same tetrad at every pupil
+        // position. Obtain it once from the selected physical launch path.
+        const auto centre =
+            camera_->ProjectFilmForObserver(0.5 * config_.width, 0.5 * config_.height);
+        if (!metric_ || !centre || !centre->ray.active)
+            return base::Fail(base::ErrorDomain::kPhysics, "prepare flat texture",
+                              "invalid flat-space camera projection");
+        const auto launch = external_step_executor_
+                                ? external_step_executor_->Launch(*metric_, 0.0, centre->ray)
+                                : core::LaunchCameraRay(*metric_, 0.0, centre->ray);
+        if (!launch || !(launch->tangent(0) < 0))
+            return base::Fail(base::ErrorDomain::kPhysics, "prepare flat texture",
+                              "invalid flat-space camera launch");
+        flat_texture_frame_ = launch->observer;
+    }
+
     // Geodesic tracer.
     TracerConfig tracer_config;
     const TraceDomainParameters trace_domain = BuildTraceDomainParameters({
@@ -1084,7 +1103,7 @@ void RenderSession::RenderVulkanPath() {
             }
             progress_.CompleteTile(1);
         },
-        [this] { return progress_.GetCancellationToken().IsCancelled(); }, tile_outlet);
+        [this] { return progress_.GetCancellationToken().IsCancelled(); }, tile_outlet, starfield_);
 
     if (!stats) {
         if (progress_.GetCancellationToken().IsCancelled()) {
