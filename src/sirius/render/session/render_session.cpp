@@ -73,12 +73,6 @@ bool SupportsOrbitMap(core::MetricId id) {
            id == MetricId::MorrisThorne;
 }
 
-int DisplayWorkers(const SessionConfig& config) {
-    if (!config.enable_parallel_rendering) return 1;
-    if (config.thread_count > 0) return config.thread_count;
-    return std::max(1, static_cast<int>(std::thread::hardware_concurrency()) - 1);
-}
-
 // A forwarding tile callback can be nested (inner retained session -> outer
 // session). Neither owner can join the thread currently executing its callback.
 struct TileCallbackFrame {
@@ -102,6 +96,12 @@ core::MetricConstructionParameters MetricConstructionParametersFor(const Session
 }
 }  // namespace
 
+int DisplayWorkers(const SessionConfig& config) {
+    if (!config.enable_parallel_rendering) return 1;
+    if (config.thread_count > 0) return config.thread_count;
+    return std::max(1, static_cast<int>(std::thread::hardware_concurrency()) - 1);
+}
+
 void ApplySessionDisplayPipeline(std::vector<float>& pixels, int width, int height,
                                  const SessionConfig& config) {
     core::PostProcessConfig postprocess_config;
@@ -122,7 +122,9 @@ void ApplySessionDisplayPipeline(std::vector<float>& pixels, int width, int heig
     core::PostProcessor::Process(pixels, width, height, postprocess_config, workers);
     if (config.enable_film_finish) {
         FilmPipeline film(config.film_config);
-        film.Apply(pixels.data(), width, height, 0, workers);
+        const auto seed =
+            config.frame_timing ? static_cast<std::uint32_t>(config.frame_timing->index) : 0u;
+        film.Apply(pixels.data(), width, height, seed, workers);
     }
 }
 

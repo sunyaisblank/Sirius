@@ -829,6 +829,88 @@ TEST(RenderCommandParse, SequenceNamedShotMatchesCrossCutRangeWithoutBleed) {
     EXPECT_EQ(read("selected-00000003.png"), read("alone-00000001.png"));
 }
 
+TEST(RenderCommandParse, DevelopGrainUsesAbsoluteFrameEvenWhenExtracted) {
+    const sirius::test::ScopedTemporaryDirectory dir("sirius-grain");
+    auto path = [&](const char* name) { return (dir.path() / name).string(); };
+    auto bytes = [&](const char* name) {
+        std::ifstream file(path(name), std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    RenderCommand command;
+    GlobalOptions globals;
+    auto run = [&](std::vector<std::string> args) {
+        auto config = SiriusConfig::Defaults();
+        return command.Execute(args, globals, config);
+    };
+    std::ofstream(path("still.json")) << R"({"fps":24,"frames":2,"tracks":{"azimuth":[[0,0]]}})";
+    ASSERT_EQ(run({"--cpu", "-m", "Minkowski", "--no-disk", "-w", "128", "-h", "128", "-s", "1",
+                   "--sequence", path("still.json"), "-o", path("raw-{frame}.exr")}),
+              0);
+    ASSERT_EQ(run({"--develop", path("raw-{frame}.exr"), "--frames", "0", "2", "--grain", "0.1",
+                   "-o", path("grain-{frame}.png")}),
+              0);
+    EXPECT_NE(bytes("grain-00000000.png"), bytes("grain-00000001.png"));
+    ASSERT_EQ(run({"--develop", path("raw-00000001.exr"), "--grain", "0.1", "-o", path("one.png")}),
+              0);
+    EXPECT_EQ(bytes("grain-00000001.png"), bytes("one.png"));
+}
+
+TEST(RenderCommandParse, DevelopMatchesShutterAndStillAndPreflightsTheRange) {
+    const sirius::test::ScopedTemporaryDirectory dir("sirius-develop");
+    auto path = [&](const char* name) { return (dir.path() / name).string(); };
+    auto bytes = [&](const char* name) {
+        std::ifstream file(path(name), std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    RenderCommand command;
+    GlobalOptions globals;
+    auto run = [&](std::vector<std::string> args) {
+        auto config = SiriusConfig::Defaults();
+        if (args.front() != "--develop")
+            args.insert(args.begin(), {"--cpu", "-m", "Minkowski", "--no-disk", "-w", "128", "-h",
+                                       "128", "-s", "1"});
+        return command.Execute(args, globals, config);
+    };
+    const auto program = path("grade.json");
+    std::ofstream(program) << R"({"fps":24,"frames":2,"shutter":{"angle":180,"samples":2},
+        "tracks":{"azimuth":[[0,0],[1,10]],"exposure":[[0,0.5],[1,1.5]],
+        "grain":[[0,0.04],[1,0.06]],"halation":[[0,0.1],[1,0.15]],"vignette":[[0,0.3]],
+        "bloom":[[0,0.1],[1,0.2]],"bloomThreshold":[[0,0.2],[1,0.6]],
+        "contrast":[[0,0.8],[1,1.2]],"saturation":[[0,0.4],[1,1.3]]}})";
+    const auto raw = path("raw-{frame}.exr");
+    ASSERT_EQ(run({"--sequence", program, "-o", raw}), 0);
+    ASSERT_EQ(run({"--sequence", program, "--film", "-o", path("direct-{frame}.png")}), 0);
+    const std::vector<std::string> develop{"--develop", raw,  "--sequence",           program,
+                                           "--film",    "-o", path("out-{frame}.png")};
+    const auto second = path("raw-00000001.exr");
+    std::filesystem::rename(second, path("saved.exr"));
+    std::filesystem::copy_file(path("raw-00000000.exr"), second);
+    EXPECT_NE(run(develop), 0);
+    EXPECT_FALSE(std::filesystem::exists(path("out-00000000.png")));
+    std::filesystem::remove(second);
+    std::filesystem::rename(path("saved.exr"), second);
+    ASSERT_EQ(run(develop), 0);
+    EXPECT_NE(run(develop), 0);
+    ASSERT_FALSE(bytes("out-00000000.png").empty());
+    EXPECT_EQ(bytes("out-00000000.png"), bytes("direct-00000000.png"));
+    EXPECT_EQ(bytes("out-00000001.png"), bytes("direct-00000001.png"));
+    EXPECT_NE(bytes("out-00000000.png"), bytes("out-00000001.png"));
+    std::ofstream(program) << R"({"fps":25,"frames":2,"tracks":{"exposure":[[0,1]]}})";
+    EXPECT_NE(run({"--develop", raw, "--sequence", program, "-o", path("wrong-{frame}.png")}), 0);
+    EXPECT_FALSE(std::filesystem::exists(path("wrong-00000000.png")));
+
+    ASSERT_EQ(run({"-o", path("still.exr")}), 0);
+    ASSERT_EQ(run({"--exposure", "0.7", "--no-bloom", "-o", path("still.png")}), 0);
+    EXPECT_NE(run({"--develop", path("still.exr"), "--fov", "50", "-o", path("copy.png")}), 0);
+    ASSERT_EQ(run({"--develop", path("still.exr"), "--exposure", "0.7", "--no-bloom", "-o",
+                   path("copy.png")}),
+              0);
+    EXPECT_EQ(bytes("copy.png"), bytes("still.png"));
+    std::filesystem::resize_file(path("still.exr"), 16);
+    EXPECT_NE(run({"--develop", path("still.exr"), "-o", path("bad.png")}), 0);
+    EXPECT_FALSE(std::filesystem::exists(path("bad.png")));
+}
+
 TEST(RenderCommandParse, SequencePreflightsAndReproducesAbsoluteStillFrames) {
     const sirius::test::ScopedTemporaryDirectory dir("sirius-sequence");
     const auto program = dir.path() / "camera.json";

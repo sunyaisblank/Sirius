@@ -72,6 +72,11 @@ std::string RenderCommand::Usage() const {
 
 Render a black hole visualization using geodesic ray tracing.
 
+Display development:
+  --develop <file.exr>      First option. Apply display settings to Sirius EXR without tracing.
+                            Use -o <file.png> and optionally --frames or --sequence with
+                            {frame} in both filenames. Only display tracks are applied.
+
 Sequence Options:
   --sequence <file>         Camera tracks or shots in JSON. Use {frame} in the output filename.
   --plan-sequence           Check the selected range and estimate orbit reuse without rendering
@@ -199,6 +204,19 @@ int RenderCommand::Execute(const std::vector<std::string>& args, const GlobalOpt
     frame_range_.reset();
     shot_name_.reset();
     gpu_backend_requested_ = IsGpuBackendName(config.backend.preferred);
+    if (!args.empty() && args.front() == "--develop") {
+        if (args.size() < 3)
+            return cli::CommandFailure(globals.json_output, "arguments",
+                                       "expected --develop input.exr -o output.png");
+        auto grade = SiriusConfig::Defaults();
+        grade.postprocess = config.postprocess;
+        grade.film = config.film;
+        grade.backend.preferred = "cpu";
+        grade.render.output_path.clear();
+        if (auto parsed = ParseArgs({args.begin() + 2, args.end()}, grade, true); !parsed)
+            return cli::CommandFailure(globals.json_output, "arguments", parsed.error());
+        return ExecuteDevelop(args[1], grade, globals);
+    }
     if (auto parsed = ParseArgs(args, config); !parsed)
         return cli::CommandFailure(globals.json_output, "arguments", parsed.error());
 
@@ -272,11 +290,31 @@ int RenderCommand::Execute(const std::vector<std::string>& args, const GlobalOpt
 }
 
 std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std::string>& args,
-                                                          SiriusConfig& config) {
+                                                          SiriusConfig& config, bool develop) {
     bool metric_overridden = false;
     bool mass_overridden = false;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string& arg = args[i];
+        if (develop) {
+            static constexpr std::string_view allowed[] = {"-o",
+                                                           "--output",
+                                                           "--frames",
+                                                           "--sequence",
+                                                           "--exposure",
+                                                           "--bloom",
+                                                           "--bloom-threshold",
+                                                           "--contrast",
+                                                           "--saturation",
+                                                           "--tonemapper",
+                                                           "--no-bloom",
+                                                           "--film",
+                                                           "--film-preset",
+                                                           "--grain",
+                                                           "--halation",
+                                                           "--vignette"};
+            if (std::ranges::find(allowed, arg) == std::end(allowed))
+                return std::unexpected("unsupported --develop option: " + arg);
+        }
 
         try {
             if ((arg == "-o" || arg == "--output") && i + 1 < args.size()) {

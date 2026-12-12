@@ -466,6 +466,8 @@ struct SessionConfig : SessionCamera {
 // and every enum/feature dependency are enforced before allocation or dispatch.
 [[nodiscard]] std::optional<std::string> SessionConfigIssue(const SessionConfig& config);
 
+int DisplayWorkers(const SessionConfig& config);
+
 // Same configured display-linear transformation for final output and a separate
 // provisional viewer snapshot. It never mutates the renderer's radiance owner.
 void ApplySessionDisplayPipeline(std::vector<float>& pixels, int width, int height,

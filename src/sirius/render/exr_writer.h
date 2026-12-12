@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <expected>
 #include <span>
 #include <sstream>
 #include <string>
@@ -43,6 +44,14 @@ struct EXRMetadata {
     std::string chromaticities = "unspecified";
     std::string sequence_frame;
 };
+
+// Native session output only. Header inspection leaves pixels empty.
+struct LinearExposure {
+    ImageBufferRGBA image;
+    std::string sequence_frame;
+};
+[[nodiscard]] std::expected<LinearExposure, std::string> ReadLinearExposure(
+    const std::string& path, bool header_only = false);
 
 // Static utility for writing EXR and explicit PPM/PFM files.
 class EXRWriter {

@@ -1647,6 +1647,8 @@ set_tests_properties(
     ProgressTrackerTest.WorkerCompletionBurstRetainsItsTracingTime
     RenderCommandParse.BackendVulkanDeclinesMetricOffTheRenderPath
     RenderCommandParse.CliCpuOverridesLowerLayerVulkanBackend
+    RenderCommandParse.DevelopGrainUsesAbsoluteFrameEvenWhenExtracted
+    RenderCommandParse.DevelopMatchesShutterAndStillAndPreflightsTheRange
     RenderCommandParse.ExplicitGpuRequestRunsVulkanWhenDevicePresent
     RenderCommandParse.ReusedCommandDoesNotRetainAnEarlierGpuRequest
     RenderCommandParse.SequenceNamedShotMatchesCrossCutRangeWithoutBleed

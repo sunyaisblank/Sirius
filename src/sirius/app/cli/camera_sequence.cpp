@@ -25,7 +25,16 @@ void SetObserver(SiriusConfig& config, double value) {
     config.observer.*Member = static_cast<std::remove_reference_t<Field>>(value);
 }
 
+template <auto Member>
+void SetFilm(SiriusConfig& config, double value) {
+    config.film.enabled = true;
+    config.film.*Member = static_cast<float>(value);
+}
+
 const std::map<std::string, Setter> kChannels = {
+    {"grain", SetFilm<&FilmFinishConfig::grain_intensity>},
+    {"halation", SetFilm<&FilmFinishConfig::halation_strength>},
+    {"vignette", SetFilm<&FilmFinishConfig::vignette_strength>},
     {"distance", SetObserver<&ObserverConfig::distance>},
     {"inclination", SetObserver<&ObserverConfig::inclination>},
     {"azimuth", SetObserver<&ObserverConfig::azimuth>},
@@ -51,6 +60,19 @@ const std::map<std::string, Setter> kChannels = {
     {"focusDistance", SetObserver<&ObserverConfig::focus_distance>},
     {"focalLength", SetObserver<&ObserverConfig::focal_length>},
     {"aperture", SetObserver<&ObserverConfig::aperture>},
+    {"contrast", [](SiriusConfig& c, double v) { c.postprocess.contrast = static_cast<float>(v); }},
+    {"saturation",
+     [](SiriusConfig& c, double v) { c.postprocess.saturation = static_cast<float>(v); }},
+    {"bloom",
+     [](SiriusConfig& c, double v) {
+         c.postprocess.enable_bloom = true;
+         c.postprocess.bloom_intensity = static_cast<float>(v);
+     }},
+    {"bloomThreshold",
+     [](SiriusConfig& c, double v) {
+         c.postprocess.enable_bloom = true;
+         c.postprocess.bloom_threshold = static_cast<float>(v);
+     }},
     {"exposure", [](SiriusConfig& config,
                     double value) { config.postprocess.exposure = static_cast<float>(value); }},
 };

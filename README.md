@@ -261,7 +261,12 @@ its endpoints, so the renderer checks sampled values during preflight.
   aberration independently of the camera path. Sirius does not infer a
   physical worldline or emission time from playback speed.
 - With `--lens ThinLens`, animate `focalLength`, `aperture` and `focusDistance`
-  in the same units as their CLI options. `exposure` affects PNG and PPM.
+  in the same units as their CLI options.
+- Animate `exposure`, `contrast`, `saturation`, `bloom`, `bloomThreshold`,
+  `grain`, `halation` and `vignette` for PNG and PPM. The bloom controls
+  enable bloom. The last three enable the film finish. All display tracks
+  use the frame centre after shutter integration. Film grain uses the
+  absolute frame index, so renders split across workers match a single run.
   EXR retains linear radiance and stores the display exposure, projected
   camera, frame index and playback rate in the JSON string attribute
   `siriusSequenceFrame`.
@@ -278,6 +283,32 @@ the sequence. Each frame has its own render session and workload controls.
 For flat-space texture previews without ray bundles, both backends compute
 one observer frame per camera pose. The lens still projects every sample,
 and the constant ray direction gives the exact escape direction.
+
+#### Regrade linear renders without tracing again
+
+Put `--develop` first after `render`. A still needs only its source EXR,
+a new PNG path and the desired display options. For a sequence, supply
+`--frames FIRST END` for a constant grade or `--sequence` for display
+tracks. Combine both to develop a subrange. This example assumes a
+72-frame EXR job from `scripts/scenes/kerr-flyby.json` at 24 fps.
+
+```bash
+sirius render --develop still.exr --exposure 0.65 --bloom 0.1 -o still.png
+sirius render --develop 'job/frame-{frame}.exr' --film \
+  --sequence scripts/scenes/kerr-grade.json -o 'grade-{frame}.png'
+python3 scripts/assemble-sequence.py 'grade-{frame}.png' --frames 0 72 --fps 24 -o grade.png
+```
+
+To reproduce a direct render, supply the original display options and
+sequence. The EXR records only part of the display configuration. The
+sequence supplies display tracks and their timing. Camera, shutter and
+emission changes require new radiance frames. Use trusted Sirius session
+EXRs with ZIP scanlines, float RGBA and the Sirius linear RGB tag.
+Development checks dimensions, frame numbers, rate, settings and unused
+destinations across the range before decoding one frame at a time. It
+does not establish that all frames belong to the same scene. Keep job
+checksums for that purpose. Publication requires hard links. After a
+decode or write failure, resume from the first missing output.
 
 #### Resuming a sequence or sharing it across workers
 

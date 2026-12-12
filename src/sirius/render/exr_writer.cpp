@@ -18,7 +18,9 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace sirius::render {
@@ -241,6 +243,63 @@ bool EXRWriter::WriteExrRgba(const std::string& path, int width, int height,
         return false;
 
     return WriteRgbaFloat(path, width, height, pixels.data(), meta);
+}
+
+std::expected<LinearExposure, std::string> ReadLinearExposure(const std::string& path,
+                                                              bool header_only) {
+    EXRVersion version{};
+    if (ParseEXRVersionFromFile(&version, path.c_str()) != TINYEXR_SUCCESS || version.tiled ||
+        version.multipart || version.non_image)
+        return std::unexpected("expected a single scanline EXR");
+    EXRHeader header{};
+    InitEXRHeader(&header);
+    if (ParseEXRHeaderFromFile(&header, &version, path.c_str(), nullptr) != TINYEXR_SUCCESS)
+        return std::unexpected("cannot read EXR header");
+    const std::unique_ptr<EXRHeader, decltype(&FreeEXRHeader)> release(&header, FreeEXRHeader);
+    const auto& box = header.data_window;
+    if (box.min_x != 0 || box.min_y != 0 || box.max_x < 0 || box.max_y < 0 || box.max_x >= 8192 ||
+        box.max_y >= 8192 || header.num_channels != 4 ||
+        header.compression_type != TINYEXR_COMPRESSIONTYPE_ZIP || header.line_order != 0)
+        return std::unexpected("unsupported EXR layout");
+    for (int c = 0; c < 4; ++c) {
+        const auto& channel = header.channels[c];
+        if (channel.name[0] != "ABGR"[c] || channel.name[1] != 0 || channel.x_sampling != 1 ||
+            channel.y_sampling != 1 || header.pixel_types[c] != TINYEXR_PIXELTYPE_FLOAT)
+            return std::unexpected("expected full resolution float RGBA");
+    }
+
+    LinearExposure result;
+    bool linear = false;
+    for (int i = 0; i < header.num_custom_attributes; ++i) {
+        const auto& a = header.custom_attributes[i];
+        if (std::strcmp(a.type, "string") != 0 || a.size <= 0) continue;
+        const std::string_view value(reinterpret_cast<const char*>(a.value),
+                                     static_cast<std::size_t>(a.size));
+        if (std::strcmp(a.name, "siriusColorSpace") == 0) linear = value == "Sirius linear RGB";
+        if (std::strcmp(a.name, "siriusSequenceFrame") == 0) result.sequence_frame = value;
+    }
+    if (!linear) return std::unexpected("expected Sirius linear RGB");
+    auto& image = result.image;
+    image.width = box.max_x + 1;
+    image.height = box.max_y + 1;
+    if (header_only) return result;
+
+    EXRImage planes{};
+    InitEXRImage(&planes);
+    if (LoadEXRImageFromFile(&planes, &header, path.c_str(), nullptr) != TINYEXR_SUCCESS)
+        return std::unexpected("cannot decode EXR pixels");
+    const std::unique_ptr<EXRImage, decltype(&FreeEXRImage)> cleanup(&planes, FreeEXRImage);
+    if (planes.width != image.width || planes.height != image.height || planes.num_channels != 4 ||
+        !planes.images)
+        return std::unexpected("inconsistent EXR image");
+    image.Allocate(planes.width, planes.height);
+    for (std::size_t i = 0; i < image.pixels.size(); i += 4) {
+        for (int c = 0; c < 4; ++c)
+            image.pixels[i + c] = reinterpret_cast<const float*>(planes.images[3 - c])[i / 4];
+    }
+    if (!AllFinite(image.pixels.data(), image.pixels.size()))
+        return std::unexpected("non-finite EXR pixels");
+    return result;
 }
 
 }  // namespace sirius::render

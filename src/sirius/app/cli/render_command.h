@@ -31,7 +31,9 @@ class RenderCommand : public Command {
     // Parse render-specific flags into config. Sets gpu_backend_requested_ when
     // an explicit GPU backend is selected.
     std::expected<void, std::string> ParseArgs(const std::vector<std::string>& args,
-                                               SiriusConfig& config);
+                                               SiriusConfig& config, bool develop = false);
+    int ExecuteDevelop(const std::string& input, const SiriusConfig& grade,
+                       const GlobalOptions& globals);
 
     // Print a human-readable configuration summary.
     void PrintConfig(const SiriusConfig& config, bool verbose);
