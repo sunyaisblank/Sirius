@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import hashlib
 import json
 import os
@@ -70,6 +71,81 @@ def ranges(first, end, size, worker):
         yield start, min(start + size, end)
 
 
+def lock_frames(stream, low, high, wait):
+    """Reserve one byte per frame, including when chunk boundaries overlap."""
+    if os.name == "nt":
+        import msvcrt
+        import time
+
+        stream.seek(low)
+        while True:
+            try:
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, high - low)
+                return True
+            except OSError as error:
+                if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                    raise
+                if not wait:
+                    return False
+                time.sleep(0.1)
+    else:
+        import fcntl
+
+        mode = fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB
+        try:
+            fcntl.lockf(stream, mode, high - low, low)
+            return True
+        except OSError as error:
+            if wait or error.errno not in (errno.EACCES, errno.EAGAIN):
+                raise
+            return False
+
+
+def schedule(root, first, end, args, process):
+    """Try independent work before waiting on any busy range."""
+    size = args.chunk_size
+    primary = ranges(first, end, size, args.worker)
+    if not args.balance:
+        for low, high in primary:
+            process(low, high)
+        return 0
+
+    lock = root / "checksums" / "schedule.lock"
+    if lock.is_symlink():
+        raise ValueError("unexpected link at schedule.lock")
+    index, count = args.worker
+    busy = []
+    assisted = 0
+
+    def attempt(low, high, other, wait=False):
+        nonlocal assisted
+        # The primary worker verifies published files. Peers need only
+        # look for gaps, avoiding a full reread of every EXR on every host.
+        if other and all(frame_paths(root, i, args.format)[0].is_file()
+                         for i in range(low, high)):
+            return
+        # Close releases the lock even on exceptions. Never hold a second
+        # range while waiting, or remove the shared lock file between runs.
+        with lock.open("a+b", buffering=0) as stream:
+            if not lock_frames(stream, low, high, wait):
+                busy.append((low, high, other))
+                return
+            # Recheck under the lock. The previous owner may have finished.
+            made = process(low, high)
+            if other:
+                assisted += made
+
+    for low, high in primary:
+        attempt(low, high, False)
+    # Work backwards to stay ahead of peers traversing their own ranges.
+    for low in reversed(range(first, end, size)):
+        if ((low - first) // size) % count != index:
+            attempt(low, min(low + size, end), True)
+    for low, high, other in busy:
+        attempt(low, high, other, wait=True)
+    return assisted
+
+
 def missing(first, end, ready):
     start = first
     for index in range(first, end):
@@ -96,6 +172,8 @@ def run(args):
     binary = (args.binary or preset_binary(args.preset, args.config)).resolve(strict=True)
     root = args.output.resolve()
     index, count = args.worker
+    if args.balance and args.verify_only:
+        raise ValueError("balance is for rendering, omit it when verifying")
     if args.chunk_size < 1 or not 0 <= index < count:
         raise ValueError("require positive chunk size and 0 <= worker index < worker count")
     flags = args.options
@@ -169,7 +247,10 @@ def run(args):
             return complete(root, job, i, args.format)
 
         rendered = assigned = 0
-        for low, high in ranges(first, end, args.chunk_size, args.worker):
+
+        def process(low, high):
+            nonlocal assigned, rendered
+            initial = rendered
             assigned += high - low
             for start, stop in missing(low, high, ready):
                 if args.verify_only:
@@ -193,10 +274,16 @@ def run(args):
                     publish(pending, image, checksum)
                     pending.unlink()
                     rendered += 1
+            return rendered - initial
+
+        assisted = schedule(root, first, end, args, process)
         if snapshot() != before:
             raise ValueError("inputs changed during the job")
-        return {"job": job, "assigned": assigned, "rendered": rendered,
-                "verified": assigned - rendered, "worker": index, "workers": count}
+        result = {"job": job, "assigned": assigned, "rendered": rendered,
+                  "verified": assigned - rendered, "worker": index, "workers": count}
+        if args.balance:
+            result["assisted"] = assisted
+        return result
 
 
 def main():
@@ -214,6 +301,8 @@ def main():
     parser.add_argument("--orbit-map-in", type=Path)
     parser.add_argument("--chunk-size", type=int, default=24, help="frames per invocation (default 24)")
     parser.add_argument("--worker", type=int, nargs=2, default=(0, 1), metavar=("INDEX", "COUNT"))
+    parser.add_argument("--balance", action="store_true",
+                        help="claim missing peer chunks using shared byte-range locks")
     parser.add_argument("--verify-only", action="store_true", help="check all assigned frame hashes without rendering")
     parser.add_argument("options", nargs=argparse.REMAINDER, help="-- followed by render flags")
     try:

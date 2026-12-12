@@ -64,13 +64,11 @@ class RenderWorkflowTest(unittest.TestCase):
         program.write_text("{}")
         output = self.root / "render"
         args = argparse.Namespace(binary=binary, output=output, sequence=program, backend="cpu",
-                                  chunk_size=3, worker=(1, 2), frames=(5, 13), options=["--", "-w", "128"],
+                                  chunk_size=3, worker=(1, 2), balance=False, frames=(5, 13), options=["--", "-w", "128"],
                                   format="exr", settings=None, orbit_map_in=None, verify_only=False)
         return job, args
 
-    def test_restartable_sequence_workers_verify_and_repartition(self):
-        job, args = self.sequence_fixture()
-        output = args.output
+    def sequence_renderer(self):
         calls = []
 
         def render(command, env):
@@ -84,6 +82,12 @@ class RenderWorkflowTest(unittest.TestCase):
                 Path(pattern.replace("{frame}", f"{index:08}")).write_bytes(bytes([index]))
             return {"sequence": {"first": first, "end": end, "completed": end - first}}
 
+        return calls, render
+
+    def test_restartable_sequence_workers_verify_and_repartition(self):
+        job, args = self.sequence_fixture()
+        output = args.output
+        calls, render = self.sequence_renderer()
         with patch.object(job, "invoke", render):
             self.assertEqual(job.run(args)["rendered"], 3)
             self.assertEqual(calls, [(8, 11)])
@@ -116,6 +120,62 @@ class RenderWorkflowTest(unittest.TestCase):
                 job.run(args)
             self.assertEqual(len(calls), 4)
             self.assertFalse(list(output.glob(".sirius-*")))
+
+    def test_balance_finishes_absent_workers_and_respects_published_frames(self):
+        job, args = self.sequence_fixture()
+        args.balance = True
+        calls, render = self.sequence_renderer()
+        with patch.object(job, "invoke", render):
+            result = job.run(args)
+            self.assertEqual(calls, [(8, 11), (11, 13), (5, 8)])
+            self.assertEqual((result["assisted"], result["rendered"]), (5, 8))
+            args.worker = (0, 2)
+            result = job.run(args)
+            self.assertEqual((result["verified"], result["rendered"]), (5, 0))
+            self.assertEqual(len(calls), 3)
+            args.verify_only = True
+            with self.assertRaisesRegex(ValueError, "balance"):
+                job.run(args)
+
+    def test_range_lock_skips_busy_frames_and_recovers_after_process_exit(self):
+        job, args = self.sequence_fixture()
+        args.balance = True
+        args.worker = (0, 1)
+        checksums = args.output / "checksums"
+        checksums.mkdir(parents=True)
+        lock = checksums / "schedule.lock"
+        source = """
+import importlib.util, sys, time
+sys.path.insert(0, sys.argv[1])
+spec = importlib.util.spec_from_file_location('job', sys.argv[2])
+job = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(job)
+with open(sys.argv[3], 'a+b', buffering=0) as stream:
+    assert job.lock_frames(stream, 6, 8, False)
+    print('ready', flush=True)
+    time.sleep(30)
+"""
+        scripts = ROOT / "scripts"
+        command = [sys.executable, "-c", source, str(scripts),
+                   str(scripts / "render-sequence.py"), str(lock)]
+        with subprocess.Popen(command, stdout=subprocess.PIPE) as holder:
+            try:
+                self.assertEqual(holder.stdout.readline(), b"ready\n")
+                calls = []
+
+                def process(first, end):
+                    calls.append((first, end))
+                    if len(calls) == 1:
+                        self.assertEqual((first, end), (8, 11))
+                        holder.kill()
+                        holder.wait(timeout=10)
+                    return end - first
+
+                job.schedule(args.output, 5, 13, args, process)
+                self.assertEqual(calls, [(8, 11), (11, 13), (5, 8)])
+            finally:
+                if holder.poll() is None:
+                    holder.kill()
 
     def test_sequence_worker_failure_never_promotes_partial_results(self):
         job, args = self.sequence_fixture()

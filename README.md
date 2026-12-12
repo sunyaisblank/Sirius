@@ -274,7 +274,36 @@ For two workers on shared storage, add `--worker 0 2` on the first and
 alternating chunks. Keep the same chunk size across simultaneous workers.
 After they stop, you can change worker count and chunk size. Omit
 `--worker` when verifying the entire job. Standard output reports the
-number of frames rendered and the number verified from previous runs.
+number of frames rendered and the number verified from existing files.
+
+**Balancing unequal workers.** Add `--balance` to every rendering worker
+to let a faster machine take over unstarted chunks. Each worker starts
+with its usual assignment. When it finishes, it searches backwards for
+gaps in peer assignments. A busy range is deferred while independent
+work remains. If a worker exits, its operating system releases the lock
+and another worker can fill the gap. The following commands run together
+on one host. For a shared job across hosts, run one command on each host
+with the same inputs and access to the same output directory.
+
+```bash
+SIRIUS_THREADS=1 python3 scripts/render-sequence.py --sequence scripts/scenes/orbit.json \
+  -o renders/shared-orbit --balance --worker 0 2 --chunk-size 8 -- -m Minkowski --no-disk -w 640 -h 360 -s 4 &
+first_worker=$!
+SIRIUS_THREADS=6 python3 scripts/render-sequence.py --sequence scripts/scenes/orbit.json \
+  -o renders/shared-orbit --balance --worker 1 2 --chunk-size 8 -- -m Minkowski --no-disk -w 640 -h 360 -s 4
+wait "$first_worker"
+python3 scripts/render-sequence.py --sequence scripts/scenes/orbit.json \
+  -o renders/shared-orbit --verify-only -- -m Minkowski --no-disk -w 640 -h 360 -s 4
+```
+
+Balancing requires shared byte-range locks that work between all workers.
+Keep `checksums/schedule.lock` in place. Use fixed assignment on filesystems
+without that support. In balanced mode `assisted` counts the subset of
+`rendered` frames taken from peers. A frame rendered by one worker can
+also be verified by the original assignee. Sum `rendered` to count new
+frames. Each worker checks hashes for its own ranges and looks for gaps
+elsewhere. Run the full `--verify-only` command after the workers finish,
+especially if a worker stopped before checking its existing frames.
 
 The launcher defaults to CPU and PNG. Put `--backend vulkan`,
 `--format exr`, `--frames FIRST END`, `--settings FILE` and
