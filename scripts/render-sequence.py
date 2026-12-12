@@ -7,6 +7,7 @@ import argparse
 from bisect import bisect_right
 import errno
 import hashlib
+import heapq
 import json
 import math
 import os
@@ -135,7 +136,7 @@ def ranges(first, end, size, worker):
         yield start, min(start + size, end)
 
 
-def sample_runs(plan, *, trace_weight=1, shared_keys=()):
+def sample_runs(plan, *, trace_weight=1, shared_keys=(), chunk_lengths=None):
     """Intersect independent spatial and temporal runs without expanding frames."""
     frames = plan["end"] - plan["first"]
     poses = plan.get("pose_runs")
@@ -157,6 +158,8 @@ def sample_runs(plan, *, trace_weight=1, shared_keys=()):
     # Price a continuous pass. Direct bands trace every spatial/temporal
     # sample. A fixed view traces one spatial set and replays it thereafter.
     # Charge a persistent map once even when the edit revisits the view.
+    chunks = iter(chunk_lengths) if chunk_lengths is not None else iter((frames,))
+    chunk_remaining = 0
     geometry = iter(plan["map_runs"]) if trace_weight != 1 else None
     seen = set()
     private = None
@@ -171,11 +174,17 @@ def sample_runs(plan, *, trace_weight=1, shared_keys=()):
                 row_remaining, per_row = next(row_stream)
             if per_row > count:
                 raise ValueError("row pose count exceeds frame pose count")
-            overlap = min(length, remaining, row_remaining)
+            restart = not chunk_remaining
+            if restart:
+                chunk_remaining = next(chunks)
+                private = None
+            overlap = min(length, remaining, row_remaining, chunk_remaining)
             cost = per_row * spp
             if geometry is not None:
-                if not map_remaining:
+                new_map = not map_remaining
+                if new_map:
                     map_remaining, key, _ = next(geometry)
+                if restart or new_map:
                     # A direct interval leaves the last private view resident.
                     # A shared file needs a separate process, so reset there.
                     cold = bool(key) and key != private and key not in seen
@@ -193,18 +202,25 @@ def sample_runs(plan, *, trace_weight=1, shared_keys=()):
                     cold = False
                 map_remaining -= overlap
             yield overlap, count, cost
+            chunk_remaining -= overlap
             row_remaining -= overlap
             length -= overlap
             remaining -= overlap
 
 
-def work_boundaries(plan, weights, *, trace_weight=1, shared_keys=()):
-    """Return cumulative frame, pose and work counts nearest each capacity target."""
+def sample_total(plan):
     total = plan.get("total_samples_per_pixel", plan.get("camera_poses"))
     planned = sum(length * cost for length, _, cost in sample_runs(plan))
     if type(total) is not int or total != planned or (
             "spatial_runs" in plan and "total_samples_per_pixel" not in plan):
         raise ValueError("invalid spatial sample total in sequence plan")
+
+    return total
+
+
+def work_boundaries(plan, weights, *, trace_weight=1, shared_keys=()):
+    """Return cumulative frame, pose and work counts nearest each capacity target."""
+    total = sample_total(plan)
 
     def work():
         return sample_runs(plan, trace_weight=trace_weight, shared_keys=shared_keys)
@@ -232,6 +248,52 @@ def work_boundaries(plan, weights, *, trace_weight=1, shared_keys=()):
         cuts.append((frame + offset, poses + offset * count, samples + offset * cost))
     cuts.append((plan["end"], plan["camera_poses"], total))
     return cuts
+
+
+def schedule_chunks(plan, weights, size, layout, trace_weight, shared_keys):
+    """Place expensive chunks first, predicting finish times in integer work units."""
+    # Validate totals before forming tasks. No task crosses an edit gap.
+    sample_total(plan)
+
+    def intervals():
+        spans = [(plan["first"], plan["end"])]
+        for first, end in (layout.expand(spans) if layout else spans):
+            yield from ranges(first, end, size, (0, 1))
+
+    stream = sample_runs(plan, trace_weight=trace_weight, shared_keys=shared_keys,
+                         chunk_lengths=(high - low for low, high in intervals()))
+    tasks = []
+    for low, high in intervals():
+        position, poses, work = low, 0, 0
+        while position < high:
+            length, count, cost = next(stream)
+            position += length
+            poses += length * count
+            work += length * cost
+        tasks.append((work, low, high, poses))
+
+    # Only the least loaded worker of each speed can win. Compare fractions by
+    # cross multiplication so all hosts agree even beyond double precision.
+    pools = {}
+    assignments = []
+    for worker, speed in enumerate(weights):
+        heapq.heappush(pools.setdefault(speed, []), (0, worker))
+        assignments.append(dict(worker=worker, weight=speed, work=0, poses=0, ranges=[]))
+    tasks.sort(key=lambda task: task[0], reverse=True)
+    for work, low, high, poses in tasks:
+        best = None
+        for speed, pool in pools.items():
+            load, worker = pool[0]
+            finish = load + work
+            if (best is None or finish * best_speed < best * speed
+                    or (finish * best_speed == best * speed and worker < chosen)):
+                best, best_speed, chosen = finish, speed, worker
+        heapq.heapreplace(pools[best_speed], (best, chosen))
+        item = assignments[chosen]
+        item["ranges"].append((low, high))
+        item["work"] = best
+        item["poses"] += poses
+    return assignments
 
 
 def pose_boundaries(plan, weights, **options):
@@ -419,13 +481,15 @@ def plan_edit(path, root, request, weights, shared, timeline=None):
     return plan, layout
 
 
-def schedule(root, first, end, args, process, cuts=None, layout=None):
+def schedule(root, first, end, args, process, cuts=None, layout=None, assignments=None):
     """Try independent work before waiting on any busy range."""
     size = args.chunk_size
     index, _ = args.worker
     primary = (ranges(first, end, size, args.worker) if cuts is None else
                ranges(cuts[index][0], cuts[index + 1][0], size, (0, 1)))
-    if layout:
+    if assignments:
+        primary = assignments[index]["ranges"]
+    elif layout:
         primary = layout.expand(primary)
     busy = []
     if not args.balance:
@@ -469,7 +533,12 @@ def schedule(root, first, end, args, process, cuts=None, layout=None):
         attempt(low, high, False)
     # Work backwards to stay ahead of peers traversing their own ranges.
     peers = peer_ranges(first, end, size, args.worker, cuts)
-    for low, high in (layout.expand(peers) if layout else peers):
+    if assignments:
+        peers = (interval for item in reversed(assignments) if item["worker"] != index
+                 for interval in reversed(item["ranges"]))
+    elif layout:
+        peers = layout.expand(peers)
+    for low, high in peers:
         attempt(low, high, True)
     for low, high, other in busy:
         attempt(low, high, other, wait=True)
@@ -529,7 +598,10 @@ def run(args):
         raise ValueError("choose planning or verification")
     map_plan = adaptive or args.shared_map_mib
     weights = args.worker_weights
-    if args.trace_weight is not None and weights is None:
+    by_cost = getattr(args, "schedule_chunks", False)
+    if by_cost and source:
+        raise ValueError("--schedule-chunks requires a tracing job")
+    if (by_cost or args.trace_weight is not None) and weights is None:
         weights = [1] * count
     if weights is not None and (len(weights) != count or any(w <= 0 for w in weights)):
         raise ValueError("worker weights require one positive integer per worker")
@@ -640,8 +712,11 @@ def run(args):
         if args.shared_map_mib:
             spec["shared_maps"] = {"mib": args.shared_map_mib,
                                    "identity": hashlib.sha256(encode(shared.files)).hexdigest()}
-        cuts = None
-        if weights and source:
+        cuts = assignments = None
+        if by_cost:
+            assignments = schedule_chunks(plan, weights, args.chunk_size, layout,
+                                          args.trace_weight or 1, shared.files if shared else ())
+        elif weights and source:
             # The same number of pixels per frame, independent of tracing cost.
             total, scale = end - first, sum(weights)
             cuts = [(first, 0, 0)]
@@ -671,11 +746,15 @@ def run(args):
         unit = "frames" if source else "poses"
         if source:
             result.update(source_job=source.job, width=source.shape[0], height=source.shape[1])
-        if cuts:
+        if assignments:
+            result["primary"] = assignments[index]
+        elif cuts:
             result["primary"] = allocation(cuts, index, layout, unit)
         if args.plan_only:
             result.update(state="Planned", frames=end - first, fps=plan["fps"])
-            if cuts:
+            if assignments:
+                result.update(allocations=assignments, chunk_size=args.chunk_size)
+            elif cuts:
                 result["allocations"] = [
                     dict(allocation(cuts, i, layout, unit), worker=i, weight=weight,
                          work=cuts[i + 1][2] - cuts[i][2])
@@ -757,7 +836,7 @@ def run(args):
             assigned += high - low
             return rendered - initial
 
-        assisted = schedule(root, first, end, args, process, cuts, layout)
+        assisted = schedule(root, first, end, args, process, cuts, layout, assignments)
         if snapshot() != before:
             raise ValueError("inputs changed during the job")
         result.update(assigned=assigned, rendered=rendered, verified=assigned - rendered)
@@ -797,6 +876,8 @@ def main():
     parser.add_argument("--worker", type=int, nargs=2, default=(0, 1), metavar=("INDEX", "COUNT"))
     parser.add_argument("--worker-weights", type=int, nargs="+", metavar="WEIGHT",
                         help="partition planned samples by relative worker speeds, one integer per worker")
+    parser.add_argument("--schedule-chunks", action="store_true",
+                        help="assign expensive chunks first using planned samples and worker speeds")
     parser.add_argument("--balance", action="store_true",
                         help="claim missing peer chunks using shared byte-range locks")
     parser.add_argument("--verify-only", action="store_true", help="check all assigned frame hashes without rendering")

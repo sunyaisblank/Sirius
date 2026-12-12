@@ -684,6 +684,60 @@ class RenderWorkflowTest(unittest.TestCase):
                     map_runs=[[size, key, 4]])
         self.assertEqual(job.pose_boundaries(huge, [1, 1], trace_weight=2**60)[1], (1, 1))
 
+    def test_expensive_chunks_first_accounts_for_restarts_and_resumes_under_new_weights(self):
+        job, args = self.sequence_fixture()
+        args.schedule_chunks, args.plan_only, args.chunk_size = True, True, 2
+        args.adaptive_orbit_mib, args.trace_weight, args.worker_weights = 1, 10, [1, 2]
+        key = "a" * 64
+        plan = dict(state="Planned", first=5, end=13, fps=24, camera_poses=16,
+                    pose_runs=[[8, 2]], row_pose_runs=[[8, 1]], spatial_runs=[[8, 1]],
+                    total_samples_per_pixel=8, map_runs=[[2, "", 0], [4, key, 4], [2, "", 0]])
+        calls, render = self.sequence_renderer()
+
+        def renderer(command, env):
+            if "--plan-sequence" in command:
+                self.assertIn("--pose-runs", command)
+                return plan
+            return render(command, env)
+
+        with patch.object(job, "invoke", renderer):
+            preview = job.run(args)
+            self.assertEqual(preview["allocations"], [
+                dict(worker=0, weight=1, ranges=[(11, 13)], work=20, poses=4),
+                dict(worker=1, weight=2, ranges=[(5, 7), (7, 9), (9, 11)], work=42, poses=12)])
+            self.assertEqual(preview["primary"], preview["allocations"][1])
+            self.assertFalse(calls)
+            args.plan_only = False
+            result = job.run(args)
+            self.assertEqual(calls, preview["primary"]["ranges"])
+            self.assertEqual(result["rendered"], 6)
+            args.worker, args.worker_weights, args.balance = (0, 2), [1, 1], True
+            resumed = job.run(args)
+            self.assertEqual(resumed["job"], preview["job"])
+            self.assertEqual((resumed["assisted"], resumed["rendered"]), (2, 2))
+            self.assertEqual(calls[-1], (11, 13))
+            args.worker, args.worker_weights = (0, 1), None
+            args.verify_only, args.balance, args.schedule_chunks = True, False, False
+            self.assertEqual(job.run(args)["verified"], 8)
+
+    def test_chunk_costs_split_at_edit_gaps_and_preserve_shared_reuse(self):
+        job, _ = self.sequence_fixture()
+        key = "c" * 64
+        layout = job.EditRanges([(10, 12), (20, 25)])
+        plan = dict(first=0, end=7, camera_poses=7, pose_runs=[[7, 1]],
+                    spatial_runs=[[7, 2]], total_samples_per_pixel=14,
+                    map_runs=[[2, key, 4], [1, "", 0], [4, key, 4]])
+        private = job.schedule_chunks(plan, [1], 3, layout, 5, ())[0]
+        self.assertEqual(private["ranges"], [(20, 23), (10, 12), (23, 25)])
+        self.assertEqual(private["work"], 22 + 12 + 12)
+        shared = job.schedule_chunks(plan, [1], 3, layout, 5, {key})[0]
+        self.assertEqual(shared["work"], 14 + 12 + 4)
+        self.assertEqual(shared["poses"], 7)
+        # Differences below double precision still assign the first task to the faster host.
+        workers = job.schedule_chunks(plan, [2**60, 2**60 + 1], 7, None, 1, ())
+        self.assertEqual(workers[1]["ranges"], [(0, 7)])
+        self.assertEqual(workers[0]["ranges"], [])
+
     def test_adaptive_planning_rejects_conflicts_before_publication(self):
         job, args = self.sequence_fixture()
         for values in [dict(adaptive_orbit_mib=-1), dict(trace_weight=2),

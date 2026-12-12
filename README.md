@@ -433,6 +433,28 @@ Process restarts, worker boundaries and encoding can change actual times.
 Keep the adaptive budget fixed throughout a job. Weights can change between
 runs without invalidating existing frames.
 
+**Scheduling expensive chunks first.** For alternating still and moving
+shots, add `--schedule-chunks` to each tracing worker. For example, preview
+the flyby above with two workers of different speeds.
+
+```bash
+flyby --plan-only --schedule-chunks --trace-weight 25 --worker 0 2 --worker-weights 1 2
+```
+
+The launcher splits each selected source span into chunks, prices them by
+sample count, then assigns the most expensive first to the worker predicted
+to finish it earliest. Each worker receives a list of source frame ranges
+in execution order. With `--trace-weight`, each chunk starts with an empty
+private cache. A shared map build is charged once at its first occurrence
+in source order. Actual build ownership depends on worker arrival. Startup,
+map transfers, missing frames on resume and cache evictions can change timings.
+
+Use the same scheduling options on all simultaneous workers. Combine with
+`--balance` to pick up unfinished peer chunks. Choose enough chunks to occupy
+all workers. Planning stores one entry per chunk. Scheduling choices do not
+change frame identity, so you can switch schedules between runs. EXR
+development continues to use frame counts.
+
 **Balancing unequal workers.** Add `--balance` to every rendering worker
 to let a faster machine take over unstarted chunks. Each worker starts
 with its usual assignment. When it finishes, it searches backwards for
