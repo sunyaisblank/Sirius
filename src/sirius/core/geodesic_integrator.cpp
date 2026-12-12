@@ -877,6 +877,29 @@ bool EvaluateVariationStage(IMetric& metric, const Vec4& position, const WideVec
     return true;
 }
 
+#ifdef SIRIUS_PACK_VARIATIONS
+// Each coordinate is independent here. Keep each stage in registers while
+// visiting the Dormand-Prince coefficients in their original order.
+__attribute__((target("avx2,fma"))) static void PackedVariationStage(
+    const PhaseVariations& initial, const std::array<PhaseVariations, 7>& derivatives,
+    std::size_t index, double node, const double (&weights)[7], double interval,
+    PhaseVariations& stage) {
+    for (std::size_t column = 0; column < stage.size(); ++column) {
+        auto dx = TwofoldLanes::Load(derivatives[0][column].x.values).Scaled(node);
+        auto dp = TwofoldLanes::Load(derivatives[0][column].p.values).Scaled(node);
+        for (std::size_t previous = 1; previous < index; ++previous) {
+            const auto& delta = derivatives[previous][column];
+            dx = dx + TwofoldLanes::Load(delta.x.values).Scaled(weights[previous]);
+            dp = dp + TwofoldLanes::Load(delta.p.values).Scaled(weights[previous]);
+        }
+        stage[column].x.values =
+            (TwofoldLanes::Load(initial[column].x.values) + dx.Scaled(interval)).Store();
+        stage[column].p.values =
+            (TwofoldLanes::Load(initial[column].p.values) + dp.Scaled(interval)).Store();
+    }
+}
+#endif
+
 SIRIUS_RK45_FMA
 bool VariationPair(IMetric& metric, const std::array<Vec4, 7>& positions,
                    const std::array<WideVector, 7>& tangents, const WideVector& initial_tangent,
@@ -930,16 +953,24 @@ bool VariationPair(IMetric& metric, const std::array<Vec4, 7>& positions,
     constexpr std::array<double, 7> nodes{0, c2, c3, c4, c5, c6, c7};
     derivatives[0] = workspace.initial_rhs;
     for (std::size_t index = 1; index < derivatives.size(); ++index) {
-        stage = initial;
-        for (std::size_t column = 0; column < stage.size(); ++column) {
-            WideVector dx = derivatives[0][column].x * nodes[index];
-            WideVector dp = derivatives[0][column].p * nodes[index];
-            for (std::size_t previous = 1; previous < index; ++previous) {
-                dx += derivatives[previous][column].x * weights[index][previous];
-                dp += derivatives[previous][column].p * weights[index][previous];
+#ifdef SIRIUS_PACK_VARIATIONS
+        if (detail::CanPackVariations()) {
+            PackedVariationStage(initial, derivatives, index, nodes[index], weights[index],
+                                 interval, stage);
+        } else
+#endif
+        {
+            stage = initial;
+            for (std::size_t column = 0; column < stage.size(); ++column) {
+                WideVector dx = derivatives[0][column].x * nodes[index];
+                WideVector dp = derivatives[0][column].p * nodes[index];
+                for (std::size_t previous = 1; previous < index; ++previous) {
+                    dx += derivatives[previous][column].x * weights[index][previous];
+                    dp += derivatives[previous][column].p * weights[index][previous];
+                }
+                stage[column].x += dx * interval;
+                stage[column].p += dp * interval;
             }
-            stage[column].x += dx * interval;
-            stage[column].p += dp * interval;
         }
         ++control.variation_stages;
         if (!EvaluateVariationStage(metric, positions[index], tangents[index], stage,

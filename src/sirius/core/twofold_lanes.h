@@ -34,22 +34,34 @@ struct TwofoldLanes {
 
     // Match Twofold * double, including canonical zero tails and the
     // extended-product fallback for nonzero values that underflow.
-    SIRIUS_PACKED TwofoldLanes Halved() const {
+    SIRIUS_PACKED TwofoldLanes Scaled(double factor) const {
         const auto zero = _mm256_setzero_pd();
-        const auto half = _mm256_set1_pd(.5);
-        const auto scaled = hi * half;
-        const auto zeros = _mm256_cmp_pd(hi, zero, _CMP_EQ_OQ);
+        const auto b = _mm256_set1_pd(factor);
+        const auto scaled = hi * b;
+        const auto zeros = _mm256_and_pd(
+            _mm256_cmp_pd(scaled, zero, _CMP_EQ_OQ),
+            _mm256_or_pd(_mm256_cmp_pd(hi, zero, _CMP_EQ_OQ), _mm256_cmp_pd(b, zero, _CMP_EQ_OQ)));
         if (_mm256_movemask_pd(_mm256_or_pd(NormalProducts(scaled), zeros)) != 15)
-            return ScalarHalf();
-        const auto low = lo * half;
-        return {_mm256_andnot_pd(zeros, scaled),
-                _mm256_andnot_pd(_mm256_cmp_pd(low, zero, _CMP_EQ_OQ), low)};
+            return ScalarScale(factor);
+        if (factor == 0) return {zero, zero};
+        const double magnitude = std::abs(factor);
+        TwofoldLanes result;
+        if (magnitude == 1) {
+            result = {scaled, lo * b};
+        } else if (magnitude == .5 || magnitude == 2) {
+            const auto low = lo * b;
+            result = {scaled, _mm256_andnot_pd(_mm256_cmp_pd(low, zero, _CMP_EQ_OQ), low)};
+        } else {
+            result = FastSum(scaled, _mm256_fmadd_pd(lo, b, _mm256_fmsub_pd(hi, b, scaled)));
+        }
+        return {_mm256_andnot_pd(zeros, result.hi), _mm256_andnot_pd(zeros, result.lo)};
     }
+    SIRIUS_PACKED TwofoldLanes Halved() const { return Scaled(.5); }
 
   private:
-    SIRIUS_PACKED __attribute__((noinline)) TwofoldLanes ScalarHalf() const {
+    SIRIUS_PACKED __attribute__((noinline)) TwofoldLanes ScalarScale(double factor) const {
         auto values = Store();
-        for (auto& v : values) v = v * .5;
+        for (auto& v : values) v = v * factor;
         return Load(values);
     }
     SIRIUS_PACKED static __m256d NormalProducts(__m256d p) {

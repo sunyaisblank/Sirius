@@ -379,8 +379,12 @@ dispatches the first-order metric arithmetic and RK45 contractions to FMA
 implementations on capable processors. Ordinary expression contraction
 remains disabled. On processors with AVX2 and FMA, four lanes compute
 independent connection components, momentum derivatives and Jacobian
-coefficients. The Jacobian then acts on the four film and pupil variations
-in parallel. Each lane keeps the scalar summation order and both limbs.
+coefficients. The Jacobian and the derivative of the null projection act
+on the four film and pupil variations in parallel. During Dormand-Prince
+stage assembly, each lane instead holds one coordinate of a single
+variation. Both layouts keep the scalar summation order and both limbs.
+Stage scaling preserves the scalar sign of zero tails for factors of
+one and minus one and canonicalizes zero tails for doubling and halving.
 The Hessian coefficients are halved before contraction, the connection
 after summation, and each momentum term before addition. Exact zero
 factors can share a group with normal products. Underflow from nonzero

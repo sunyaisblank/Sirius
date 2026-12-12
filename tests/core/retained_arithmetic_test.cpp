@@ -103,13 +103,13 @@ namespace {
 using Row = std::array<Twofold, 4>;
 
 // Keep the vector ABI inside the targeted function even in unoptimized tests.
-__attribute__((target("avx2,fma"), optimize("fp-contract=off"))) std::array<Row, 4>
+__attribute__((target("avx2,fma"), optimize("fp-contract=off"))) std::array<Row, 5>
 PackedArithmetic(Twofold factor, const Row& a, const Row& b) {
     using core::detail::TwofoldLanes;
     const auto left = TwofoldLanes::Load(a);
     const auto right = TwofoldLanes::Load(b);
     return {(factor * right).Store(), (left + right).Store(), (left - right).Store(),
-            right.Halved().Store()};
+            right.Halved().Store(), right.Scaled(factor.hi).Store()};
 }
 }  // namespace
 #endif
@@ -127,8 +127,9 @@ TEST(RetainedArithmetic, FourVariationLanesKeepScalarLimbsAndExceptionalProducts
     const auto verify = [&](Twofold scale, const Row& a, const Row& b) {
         const auto rows = PackedArithmetic(scale, a, b);
         for (int k = 0; k < 4; ++k) {
-            const Twofold expected[] = {scale * b[k], a[k] + b[k], a[k] - b[k], b[k] * .5};
-            for (int i = 0; i < 4; ++i) {
+            const Twofold expected[] = {scale * b[k], a[k] + b[k], a[k] - b[k], b[k] * .5,
+                                        b[k] * scale.hi};
+            for (int i = 0; i < 5; ++i) {
                 compare(rows[i][k].hi, expected[i].hi);
                 compare(rows[i][k].lo, expected[i].lo);
             }
@@ -141,7 +142,8 @@ TEST(RetainedArithmetic, FourVariationLanesKeepScalarLimbsAndExceptionalProducts
     const Row exceptional{0., -0., std::numeric_limits<double>::denorm_min(),
                           std::numeric_limits<double>::max()};
     for (const auto scale :
-         {Twofold(0), Twofold(-1), Twofold(1, 0x1p-400), Twofold(0x1p-900), Twofold(0x1p900)}) {
+         {Twofold(0), Twofold(-1), Twofold(-.5), Twofold(2), Twofold(-2), Twofold(1. / 5),
+          Twofold(1, 0x1p-400), Twofold(0x1p-900), Twofold(0x1p900)}) {
         verify(scale, ordinary, ordinary);
         verify(scale, ordinary, mixed);
         verify(scale, ordinary, limits);
