@@ -21,9 +21,14 @@ class CameraSequence {
     bool AnimatesTemperature() const { return temperature_; }
     bool AnimatesAtmosphere() const { return atmosphere_; }
     int Frames() const { return frames_; }
-    const std::vector<core::OrbitingSpot>& DiskSpots() const { return spots_; }
-    const std::optional<core::DiskEmission>& DiskEmission() const { return emission_; }
-    bool HasDiskClock() const { return emission_.has_value() || !spots_.empty(); }
+    const std::vector<core::OrbitingSpot>& DiskSpots(int frame = 0) const {
+        return spots_[FindShot(frame).lighting.spots].profiles;
+    }
+    const std::optional<core::DiskEmission>& DiskEmission(int frame = 0) const {
+        return emissions_[FindShot(frame).lighting.rings];
+    }
+    bool HasDiskClock() const { return timed_; }
+    bool MixedDiskClocks() const { return timed_ && steady_; }
     double SceneFrame(int frame, int sample = -1) const;
     double ObserverTime(int frame, int sample = -1) const;
     double Fps() const { return fps_; }
@@ -73,7 +78,19 @@ class CameraSequence {
         void (*apply)(SiriusConfig&, double);
         Keyframes curve;
     };
+    // Index zero means no heating. Each cut inherits the root indices
+    // independently, without copying profiles or borrowing JSON storage.
+    struct Lighting {
+        std::size_t spots = 0, rings = 0;
+        double step = 0;
+    };
+    struct SpotGroup {
+        std::vector<core::OrbitingSpot> profiles;
+        double max_radius = 0;
+    };
+    Lighting ParseLighting(const nlohmann::json& entry, const Lighting* defaults, double outer_m);
     struct Shot {
+        Lighting lighting;
         ShotInfo info;
         std::string lens;
         std::optional<double> mass, spin;
@@ -91,11 +108,9 @@ class CameraSequence {
     void ParseTracks(Shot& shot, const nlohmann::json& tracks);
     const Shot& FindShot(double frame) const;
     std::vector<Shot> shots_;
-    std::vector<core::OrbitingSpot> spots_;
-    std::optional<core::DiskEmission> emission_;
-    double DiskTimeStep() const {
-        return emission_ ? emission_->time_per_frame_m : spots_.front().time_per_frame_m;
-    }
+    std::vector<SpotGroup> spots_{{}};
+    std::vector<std::optional<core::DiskEmission>> emissions_{std::nullopt};
+    bool timed_ = false, steady_ = false;
     bool temperature_ = false, atmosphere_ = false;
     int frames_ = 0;
     double fps_ = 0;

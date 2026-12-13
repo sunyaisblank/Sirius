@@ -622,6 +622,21 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     EXPECT_TRUE(plan({"--shot", "fast"}).at("success").get<bool>());
     EXPECT_FALSE(plan({}).at("success").get<bool>());
 
+    std::ofstream(program) << R"({"fps":24,"shots":[
+        {"name":"steady","frames":1,"tracks":{"azimuth":[[0,0]]}},
+        {"name":"flare","frames":1,"tracks":{"azimuth":[[0,0]]},
+         "diskSpot":{"radiusM":8,"radialSigmaM":1,"angularSigmaDegrees":20,
+                     "initialAzimuthDegrees":90,"temperatureRatio":2,"timePerFrameM":1}},
+        {"name":"after","frames":1,"tracks":{"azimuth":[[0,0]]}}]})";
+    const auto relit = plan({"--orbit-cache-mib", "317", "--map-runs"});
+    EXPECT_EQ(relit.at("orbit_cache").at("builds_if_enabled"), 1);
+    EXPECT_EQ(relit.at("orbit_cache").at("hits_if_enabled"), 2);
+    ASSERT_EQ(relit.at("map_runs").size(), 1u);
+    for (const auto* name : {"steady", "flare", "after"}) {
+        const auto only = plan({"--orbit-cache-mib", "317", "--map-runs", "--shot", name});
+        EXPECT_EQ(only.at("map_runs")[0][1], relit.at("map_runs")[0][1]);
+    }
+
     // An uncached readout shades only its own rows. Each distinct field of
     // view would instead need an entire map if caching were enabled.
     std::ofstream(program) << R"({"fps":24,"frames":3,

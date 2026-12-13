@@ -952,7 +952,7 @@ holds. A single ring applies everywhere.
 The ratio multiplies the disk temperature including any hot spots.
 It changes both spectral colour and relative bolometric brightness.
 The existing `diskTemperature` camera track still sets the colour scale
-at each shutter phase. All rings and spots must use the same positive
+at each shutter phase. All rings and spots active in a shot must use the same positive
 `timePerFrameM`. The profiles prescribe emission in ingoing Kerr-Schild
 time. They do not simulate fluid dynamics. Both CPU and Vulkan use this
 model on Kerr and Schwarzschild TrueColor thin disks with texture skies.
@@ -999,8 +999,8 @@ python3 scripts/assemble-sequence.py 'renders/kerr-hotspot/hot-{frame}.png' \
 ```
 
 Add a top-level `diskSpot` object for one spot or a nonempty `diskSpots`
-array of these objects for several. Use one form per track program or
-shot timeline. All spots must share the same `timePerFrameM`.
+array of these objects for several. Use one form at the top level and at most
+one form in each shot. Spots active together must share `timePerFrameM`.
 By default observer time follows the global playback frame across cuts,
 holds and independently rendered ranges. Source frame zero sets the
 origin of observer time. The centred shutter can sample
@@ -1249,7 +1249,7 @@ orbiting hot spot through four one-second shots. The second shot sets
 spin to zero, the third increases the mass and narrows the disk, and
 the last returns to the first geometry. Observer distance stays in
 coordinate units. Disk radii and emission times scale with each shot's
-mass. Shared rings and spots must fit every outer edge. Sirius checks
+mass. Rings and spots must fit the disk in each shot that uses them. Sirius checks
 spot centres against the ISCO of each selected shot before publishing
 frames.
 
@@ -1268,6 +1268,33 @@ three maps resident for the return shot. With 32 MiB the return shot
 rebuilds its map. If a disk-free sequence switches between spherical
 and axial symmetry, the JSON plan reports `orbit_cache.symmetry` as
 `mixed` and prices each shot using its own symmetry.
+
+#### Relighting at cuts
+
+Each shot inherits the top-level hot spots and emission rings independently.
+A shot's `diskSpot` or `diskSpots` replaces the entire spot group. Its
+`diskEmission` replaces the rings. Set either source to `null` in a shot
+to clear it for that shot alone. To change `timePerFrameM`, replace or
+clear any inherited source that uses a different step. Use a `diskFrame`
+track to restart a flare at a cut. A steady shot cannot use that track.
+
+The [Kerr relighting sequence](scripts/scenes/kerr-relight.json) opens
+on a steady disk, adds a hot spot, switches to two spots, pulses a ring
+and returns to the original hot spot. All five shots share one orbit map.
+When a sequence mixes steady and timed lighting, even the steady shot
+retains disk crossing events so its map can relight later shots. This
+also works when rendering shots separately with `--shot`.
+
+```bash
+mkdir -p renders/kerr-relight
+sirius render --cpu -m Kerr -a 0.9 --disk-temperature 5400 --sky-gain 0.22 \
+  --exposure 0.68 --bloom 0.1 -w 640 -h 320 -s 4 --tile-size 16 \
+  --distance 36 --inclination 72 --fov 46 --camera-roll -6 \
+  --orbit-cache-mib 32 --sequence scripts/scenes/kerr-relight.json \
+  -o 'renders/kerr-relight/frame-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/kerr-relight/frame-{frame}.png' \
+  --frames 0 90 --fps 24 -o renders/kerr-relight/preview.png
+```
 
 **Full-sphere panoramas.** Use `--lens Equirectangular --fov 180`
 with a 2:1 frame for a complete sphere. The centre looks forward and the

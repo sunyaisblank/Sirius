@@ -153,6 +153,7 @@ set_tests_properties(
 )
 
 set_tests_properties(
+    CameraSequence.ShotLightingInheritsClearsAndRestoresIndependentSources
     CameraSequence.OuterDiskClockUsesTheConfiguredAnnulus
     CameraSequence.RollingShutterOffsetsAndLimits
     CameraSequence.ScanReversalUsesPlaybackTimeAndRestoresShotDefaults

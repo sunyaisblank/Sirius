@@ -12,6 +12,54 @@
 
 namespace sirius::app::test {
 
+TEST(CameraSequence, ShotLightingInheritsClearsAndRestoresIndependentSources) {
+    auto doc = nlohmann::json::parse(R"({"fps":24,
+        "diskSpot":{"timePerFrameM":2,"radiusM":25,"temperatureRatio":2,
+            "radialSigmaM":1,"angularSigmaDegrees":20,"initialAzimuthDegrees":90},
+        "diskEmission":{"timePerFrameM":2,"rings":[{"radiusM":13,"temperatureRatioM":[[0,1]]}]},
+        "shots":[
+            {"name":"steady","frames":1,"diskOuterM":15,"diskSpot":null,"diskEmission":null,
+             "tracks":{"azimuth":[[0,0]]}},
+            {"name":"both","frames":1,"diskOuterM":32,"tracks":{"azimuth":[[0,0]]}},
+            {"name":"local","frames":1,"diskEmission":null,"tracks":{"diskFrame":[[0,5]]}},
+            {"name":"rings","frames":1,"diskOuterM":15,"diskSpots":null,"tracks":{"azimuth":[[0,0]]}},
+            {"name":"again","frames":1,"diskOuterM":32,"tracks":{"azimuth":[[0,0]]}}]})");
+    auto spot = doc["diskSpot"];
+    spot["timePerFrameM"] = 3;
+    spot["radiusM"] = 8;
+    auto& shots = doc["shots"];
+    shots[2]["diskSpots"] = nlohmann::json::array({spot});
+    const auto parse = [&] {
+        std::istringstream input(doc.dump());
+        return CameraSequence::Read(input);
+    };
+    const auto seq = parse();
+    ASSERT_TRUE(seq) << seq.error();
+    EXPECT_TRUE(seq->MixedDiskClocks());
+    EXPECT_TRUE(seq->DiskSpots(0).empty());
+    EXPECT_FALSE(seq->DiskEmission(0));
+    EXPECT_EQ(seq->DiskSpots(1).size(), 1u);
+    EXPECT_TRUE(seq->DiskEmission(1));
+    EXPECT_DOUBLE_EQ(seq->ObserverTime(1), 2);
+    EXPECT_DOUBLE_EQ(seq->ObserverTime(2), 15);
+    EXPECT_FALSE(seq->DiskEmission(2));
+    EXPECT_TRUE(seq->DiskSpots(3).empty());
+    EXPECT_EQ(&seq->DiskEmission(3), &seq->DiskEmission(1));
+    EXPECT_EQ(&seq->DiskSpots(4), &seq->DiskSpots(1));
+    EXPECT_DOUBLE_EQ(seq->ObserverTime(4), 8);
+    shots[2].erase("diskEmission");
+    EXPECT_FALSE(parse());
+    shots[2]["diskEmission"] = nullptr;
+    shots[2]["diskSpot"] = nullptr;
+    EXPECT_FALSE(parse());
+    shots[2].erase("diskSpot");
+    shots[0]["tracks"]["diskFrame"] = {{0, 1}};
+    EXPECT_FALSE(parse());
+    shots[0]["tracks"].erase("diskFrame");
+    shots[4]["diskOuterM"] = 20;
+    EXPECT_FALSE(parse());
+}
+
 TEST(CameraSequence, OuterDiskClockUsesTheConfiguredAnnulus) {
     const auto parse = [](double outer) {
         std::istringstream source(R"({"frames":2,"fps":24,"tracks":{"azimuth":[[0,30]]},

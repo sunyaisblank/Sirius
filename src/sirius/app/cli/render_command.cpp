@@ -807,9 +807,12 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         if (index == first || index == info.first) {
             auto session = MakeSessionConfig(shot);
             if (!session) return fail(session.error().Description());
-            session->disk_spots = sequence->DiskSpots();
-            session->disk_emission = sequence->DiskEmission();
-            thermal = sequence->AnimatesTemperature() && !session->enable_volumetric_disk &&
+            session->disk_spots = sequence->DiskSpots(index);
+            session->disk_emission = sequence->DiskEmission(index);
+            // Even steady shots must retain crossing events if later cuts
+            // can relight them. The choice must survive range selection.
+            thermal = (sequence->AnimatesTemperature() || sequence->MixedDiskClocks()) &&
+                      session->enable_disk && !session->enable_volumetric_disk &&
                       (session->metric_id == core::MetricId::Kerr ||
                        session->metric_id == core::MetricId::Schwarzschild);
             session->cache_disk_events = thermal;
@@ -971,8 +974,8 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         auto session = MakeSessionConfig(sample(first));
         if (!session) return fail(session.error().Description());
         static_cast<render::SessionCamera&>(*session) = maps.CurrentKey().camera;
-        session->disk_spots = sequence->DiskSpots();
-        session->disk_emission = sequence->DiskEmission();
+        session->disk_spots = sequence->DiskSpots(first);
+        session->disk_emission = sequence->DiskEmission(first);
         session->cache_disk_events = thermal;
         session->orbit_cache = orbit_cache;
         if (auto issue = orbit_cache->Load(*session, *map_path_, plan_sequence_))
@@ -1072,8 +1075,8 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
         if (!frame->direct) session_config.orbit_cache = frame->orbit_cache;
         session_config.cache_disk_events = frame->thermal;
         const auto& program = frame->program;
-        session_config.disk_spots = program.DiskSpots();
-        session_config.disk_emission = program.DiskEmission();
+        session_config.disk_spots = program.DiskSpots(frame->index);
+        session_config.disk_emission = program.DiskEmission(frame->index);
         session_config.observer_time_m = program.ObserverTime(frame->index);
         auto& timing = session_config.frame_timing.emplace();
         timing.index = frame->index;

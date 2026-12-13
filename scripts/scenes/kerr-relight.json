@@ -1,0 +1,56 @@
+{
+  "fps": 24,
+  "shutter": {"angle": 180, "samples": 4},
+  "diskSpot": {
+    "radiusM": 8, "radialSigmaM": 1.1, "angularSigmaDegrees": 22,
+    "initialAzimuthDegrees": 80, "temperatureRatio": 2.1, "timePerFrameM": 2
+  },
+  "diskEmission": {
+    "timePerFrameM": 2,
+    "rings": [
+      {"radiusM": 4, "temperatureRatioM": [[0, 0.86]]},
+      {"radiusM": 12, "temperatureRatioM": [[0, 1.1]]},
+      {"radiusM": 20, "temperatureRatioM": [[0, 0.52]]}
+    ]
+  },
+  "shots": [
+    {
+      "name": "steady", "frames": 18,
+      "diskSpot": null, "diskEmission": null,
+      "tracks": {"azimuth": [[0, -40], [17, -24]]}
+    },
+    {
+      "name": "single", "frames": 18,
+      "tracks": {"azimuth": [[0, -24], [17, -8]]}
+    },
+    {
+      "name": "pair", "frames": 18,
+      "diskEmission": null,
+      "diskSpots": [
+        {"radiusM": 6, "radialSigmaM": 1.1, "angularSigmaDegrees": 20,
+         "initialAzimuthDegrees": 140, "temperatureRatio": 2, "timePerFrameM": 3},
+        {"radiusM": 13, "radialSigmaM": 1.6, "angularSigmaDegrees": 18,
+         "initialAzimuthDegrees": 15, "temperatureRatio": 2.7, "timePerFrameM": 3,
+         "rotation": "keplerian"}
+      ],
+      "tracks": {"azimuth": [[0, -8], [17, 8]], "diskFrame": [[0, 0], [17, 17]]}
+    },
+    {
+      "name": "pulse", "frames": 18,
+      "diskSpots": null,
+      "diskEmission": {
+        "timePerFrameM": 4,
+        "rings": [
+          {"radiusM": 4, "temperatureRatioM": [[0, 0.8]]},
+          {"radiusM": 10, "temperatureRatioM": [[-42, 0.8, "smooth"], [-8, 1.8, "smooth"], [24, 0.8]]},
+          {"radiusM": 16, "temperatureRatioM": [[0, 0.65]]}
+        ]
+      },
+      "tracks": {"azimuth": [[0, 8], [17, 24]], "diskFrame": [[0, 0], [17, 17]]}
+    },
+    {
+      "name": "return", "frames": 18,
+      "tracks": {"azimuth": [[0, 24], [17, 40]]}
+    }
+  ]
+}

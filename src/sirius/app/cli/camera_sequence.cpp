@@ -221,7 +221,69 @@ CameraSequence::Shutter ParseShutter(const Json& value) {
 
 }  // namespace
 
-std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& input, double outer_m) {
+CameraSequence::Lighting CameraSequence::ParseLighting(const Json& entry, const Lighting* defaults,
+                                                       double outer_m) {
+    Lighting result = defaults ? *defaults : Lighting{};
+    const bool single = entry.contains("diskSpot");
+    if (single && entry.contains("diskSpots"))
+        throw std::invalid_argument("choose diskSpot or diskSpots");
+    if (single || entry.contains("diskSpots")) {
+        const auto& source = entry.at(single ? "diskSpot" : "diskSpots");
+        if (defaults && source.is_null()) {
+            result.spots = 0;
+        } else {
+            result.spots = spots_.size();
+            auto& group = spots_.emplace_back();
+            const auto add = [&](const Json& profile) {
+                auto spot = ParseSpot(profile, outer_m);
+                if (!group.profiles.empty() &&
+                    spot.time_per_frame_m != group.profiles.front().time_per_frame_m)
+                    throw std::invalid_argument("all profiles must share timePerFrameM");
+                group.max_radius = std::max(group.max_radius, spot.radius_m);
+                group.profiles.push_back(std::move(spot));
+            };
+            if (single) {
+                add(source);
+            } else {
+                if (!source.is_array() || source.empty())
+                    throw std::invalid_argument("diskSpots requires a nonempty array of profiles");
+                for (const auto& profile : source) {
+                    try {
+                        add(profile);
+                    } catch (const std::exception& error) {
+                        throw std::invalid_argument("diskSpots[" +
+                                                    std::to_string(group.profiles.size()) +
+                                                    "]: " + error.what());
+                    }
+                }
+            }
+        }
+    }
+    if (entry.contains("diskEmission")) {
+        const auto& source = entry.at("diskEmission");
+        if (defaults && source.is_null()) {
+            result.rings = 0;
+        } else {
+            result.rings = emissions_.size();
+            emissions_.emplace_back(ParseDiskEmission(source, outer_m));
+        }
+    }
+    const auto& spots = spots_[result.spots];
+    const auto& rings = emissions_[result.rings];
+    if (spots.max_radius >= outer_m || (rings && rings->rings.back().radius_m > outer_m))
+        throw std::invalid_argument("disk heating exceeds the shot's disk outer edge");
+    result.step = rings ? rings->time_per_frame_m : 0;
+    if (!spots.profiles.empty()) {
+        const double step = spots.profiles.front().time_per_frame_m;
+        if (rings && step != result.step)
+            throw std::invalid_argument("diskEmission and spots must share timePerFrameM");
+        result.step = step;
+    }
+    return result;
+}
+
+std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& input,
+                                                                double outer_m) {
     try {
         if (!core::ValidDiskOuterM(outer_m))
             return std::unexpected("disk outer radius must be greater than 11 M and below 200 M");
@@ -239,8 +301,6 @@ std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& in
             !(root.at("fps").get<double>() > 0))
             return std::unexpected("fps must be positive");
         const bool timeline = root.contains("shots");
-        if (root.contains("diskSpot") && root.contains("diskSpots"))
-            return std::unexpected("choose diskSpot or diskSpots");
         const auto fields = (timeline ? 2u : 3u) + root.contains("shutter") +
                             root.contains("diskSpot") + root.contains("diskSpots") +
                             root.contains("diskEmission");
@@ -251,55 +311,17 @@ std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& in
                 "either shots or "
                 "frames and tracks");
 
-        // The heating program is shared. It must fit every shot, including
-        // those inheriting the caller's extent. Avoid rescanning every ring
-        // and spot at every cut.
-        if (timeline && root.at("shots").is_array() && !root.at("shots").empty()) {
-            double common = core::kDiskEscapeFloorM;
-            for (const auto& entry : root.at("shots")) {
-                if (!entry.contains("diskOuterM")) {
-                    common = std::min(common, outer_m);
-                    continue;
-                }
-                const auto& radius = entry.at("diskOuterM");
-                if (!TrackValue(radius) || !core::ValidDiskOuterM(radius.get<float>()))
-                    return std::unexpected("shot diskOuterM must be greater than 11 and below 200");
-                common = std::min(common, static_cast<double>(radius.get<float>()));
-            }
-            outer_m = common;
-        }
         CameraSequence sequence;
-        if (root.contains("diskSpot"))
-            sequence.spots_.push_back(ParseSpot(root.at("diskSpot"), outer_m));
-        if (root.contains("diskSpots")) {
-            const auto& profiles = root.at("diskSpots");
-            if (!profiles.is_array() || profiles.empty())
-                return std::unexpected("diskSpots requires a nonempty array of profiles");
-            for (const auto& profile : profiles) {
-                try {
-                    auto spot = ParseSpot(profile, outer_m);
-                    if (!sequence.spots_.empty() &&
-                        spot.time_per_frame_m != sequence.spots_.front().time_per_frame_m)
-                        throw std::invalid_argument("all profiles must share timePerFrameM");
-                    sequence.spots_.push_back(std::move(spot));
-                } catch (const std::exception& error) {
-                    return std::unexpected("diskSpots[" + std::to_string(sequence.spots_.size()) +
-                                           "]: " + error.what());
-                }
-            }
-        }
-        if (root.contains("diskEmission")) {
-            sequence.emission_ = ParseDiskEmission(root.at("diskEmission"), outer_m);
-            if (!sequence.spots_.empty() &&
-                sequence.DiskTimeStep() != sequence.spots_.front().time_per_frame_m)
-                return std::unexpected("diskEmission and spots must share timePerFrameM");
-        }
+        // Validate inherited profiles against each effective shot extent below.
+        const auto lighting = sequence.ParseLighting(
+            root, nullptr, timeline ? std::nextafter(core::kDiskEscapeFloorM, 0.f) : outer_m);
         sequence.fps_ = root.at("fps").get<double>();
         const auto shutter =
             root.contains("shutter") ? ParseShutter(root.at("shutter")) : Shutter{};
         std::set<std::string> names_seen;
         const auto append = [&](const Json& entry) {
             Shot shot;
+            shot.lighting = lighting;
             shot.info.first = sequence.frames_;
             shot.info.shutter = shutter;
             if (timeline) {
@@ -308,10 +330,12 @@ std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& in
                     !entry.contains("tracks") ||
                     entry.size() != 3u + entry.contains("shutter") + entry.contains("lensModel") +
                                         entry.contains("mass") + entry.contains("spin") +
-                                        entry.contains("diskOuterM"))
+                                        entry.contains("diskOuterM") + entry.contains("diskSpot") +
+                                        entry.contains("diskSpots") +
+                                        entry.contains("diskEmission"))
                     throw std::invalid_argument(
                         "expected name, frames, tracks and optional mass, spin, diskOuterM, "
-                        "lensModel and shutter");
+                        "lensModel, shutter, diskSpot or diskSpots, and diskEmission");
                 shot.info.name = entry.at("name").get<std::string>();
                 if (shot.info.name.empty() || !names_seen.insert(shot.info.name).second)
                     throw std::invalid_argument("shot names must be nonempty and unique");
@@ -329,8 +353,15 @@ std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& in
                         throw std::invalid_argument("shot spin must be between 0 and 0.998");
                     shot.spin = value.get<double>();
                 }
-                if (entry.contains("diskOuterM"))
-                    shot.disk_outer_m = entry.at("diskOuterM").get<float>();
+                if (entry.contains("diskOuterM")) {
+                    const auto& radius = entry.at("diskOuterM");
+                    if (!TrackValue(radius) || !core::ValidDiskOuterM(radius.get<float>()))
+                        throw std::invalid_argument(
+                            "shot diskOuterM must be greater than 11 and below 200");
+                    shot.disk_outer_m = radius.get<float>();
+                }
+                shot.lighting = sequence.ParseLighting(
+                    entry, &lighting, shot.disk_outer_m ? *shot.disk_outer_m : outer_m);
                 if (entry.contains("lensModel")) {
                     shot.lens = entry.at("lensModel").get<std::string>();
                     if (!core::ParseLensType(shot.lens))
@@ -345,10 +376,12 @@ std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& in
             if (shot.info.frames == 0 || shot.info.frames > 100000000 - sequence.frames_)
                 throw std::invalid_argument(
                     "shot duration must be positive and timeline at most 100000000 frames");
+            sequence.timed_ |= shot.lighting.step > 0;
+            sequence.steady_ |= shot.lighting.step == 0;
             sequence.ParseTracks(shot, entry.at("tracks"));
             sequence.frames_ += shot.info.frames;
-            if (!shot.disk_frame && !shot.scene_frame && sequence.HasDiskClock() &&
-                !std::isfinite(sequence.frames_ * sequence.DiskTimeStep()))
+            if (!shot.disk_frame && !shot.scene_frame && shot.lighting.step > 0 &&
+                !std::isfinite(sequence.frames_ * shot.lighting.step))
                 throw std::invalid_argument("disk time exceeds the represented range");
             sequence.shots_.push_back(std::move(shot));
         };
@@ -447,8 +480,8 @@ void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) {
                     if (!core::ValidSceneFrame(value))
                         throw std::invalid_argument(name +
                                                     " keys and controls must be in [0,99999999]");
-                    if (name == "sceneFrame" && !tracks.contains("diskFrame") && HasDiskClock() &&
-                        !std::isfinite((shot.info.first + value) * DiskTimeStep()))
+                    if (name == "sceneFrame" && !tracks.contains("diskFrame") && shot.lighting.step > 0 &&
+                        !std::isfinite((shot.info.first + value) * shot.lighting.step))
                         throw std::invalid_argument(
                             "sceneFrame exceeds the represented disk time range");
                 }
@@ -479,11 +512,11 @@ void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) {
         } else if (spatial) {
             shot.spatial_samples = std::move(track);
         } else if (name == "diskFrame") {
-            if (!HasDiskClock())
+            if (shot.lighting.step == 0)
                 throw std::invalid_argument(
                     "diskFrame requires diskEmission, diskSpot or diskSpots");
             // All supported curves stay within the convex hull of their keys and controls.
-            const double step = DiskTimeStep();
+            const double step = shot.lighting.step;
             for (const auto& key : track.keys)
                 for (double value : {key.value, key.control1, key.control2})
                     if (!std::isfinite(value * step))
@@ -525,8 +558,8 @@ double CameraSequence::SceneFrame(int frame, int sample) const {
 }
 
 double CameraSequence::ObserverTime(int frame, int sample) const {
-    if (!HasDiskClock()) return 0;
     const auto& shot = FindShot(frame);
+    if (shot.lighting.step == 0) return 0;
     const double offset = sample < 0 ? 0 : shot.ShutterAt(frame - shot.info.first).Offset(sample);
     const double scene = shot.SceneFrame((frame - shot.info.first) + offset);
     return DiskTime(shot, frame, offset, scene);
@@ -537,7 +570,7 @@ double CameraSequence::DiskTime(const Shot& shot, int frame, double offset, doub
     const double source = shot.disk_frame    ? shot.disk_frame->Evaluate(scene)
                           : shot.scene_frame ? shot.info.first + scene
                                              : frame + offset;
-    return source * DiskTimeStep();
+    return source * shot.lighting.step;
 }
 
 double CameraSequence::Shutter::Offset(int sample) const {
@@ -646,7 +679,7 @@ SiriusConfig CameraSequence::SampleShutter(const SiriusConfig& base, int frame, 
     auto config = shot.Evaluate(base, local, offset, timing);
     if (timing)
         timing->observer_time_m =
-            HasDiskClock() ? DiskTime(shot, frame, offset, timing->scene_frame) : 0;
+            shot.lighting.step > 0 ? DiskTime(shot, frame, offset, timing->scene_frame) : 0;
     return config;
 }
 
