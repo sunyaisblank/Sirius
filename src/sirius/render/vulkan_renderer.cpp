@@ -581,7 +581,8 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
                                            const std::function<bool()>& should_cancel,
                                            const CompletedTileCallback& on_completed_tile,
                                            bool& clean_cancellation,
-                                           std::shared_ptr<StarfieldTexture> texture) {
+                                           std::shared_ptr<StarfieldTexture> texture,
+                                           std::span<double> exposure_sum) {
     clean_cancellation = false;
     auto& device = *owner.device;
     auto& compute = owner.compute;
@@ -683,7 +684,7 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
     std::binary_semaphore completed_frame{0};
     RenderSession session(executor, static_cast<int>(workers), work_edge, std::move(texture),
                           std::move(orbit_device), replay, first_row,
-                          row_count == config.height ? 0 : row_count);
+                          row_count == config.height ? 0 : row_count, exposure_sum);
     auto worker_config = config;
     worker_config.write_output = false;
     worker_config.output_path = SessionConfig{}.output_path;
@@ -1086,12 +1087,15 @@ Expected<VulkanRenderStats> detail::RenderVulkanRows(
     const SessionConfig& config, DisplayBuffer& display, int first_row, int row_count,
     const std::function<void(int, int)>& on_tile, const std::function<bool()>& should_cancel,
     const CompletedTileCallback& on_completed_tile,
-    [[maybe_unused]] std::shared_ptr<StarfieldTexture> texture) {
+    [[maybe_unused]] std::shared_ptr<StarfieldTexture> texture, std::span<double> exposure_sum) {
     if (first_row < 0 || row_count < 1 || row_count > config.height ||
         first_row > config.height - row_count || display.GetHeight() < row_count ||
         display.GetWidth() < config.width ||
         (row_count != config.height &&
-         (config.orbit_cache || config.frame_timing || on_completed_tile)))
+         (config.orbit_cache || (config.frame_timing && exposure_sum.empty()) ||
+          on_completed_tile)) ||
+        (!exposure_sum.empty() && (!config.stream_orbit || on_completed_tile ||
+                                   exposure_sum.size() != 3ull * config.width * row_count)))
         return Fail(ErrorDomain::kConfiguration, "render Vulkan frame",
                     "invalid exposure row range");
     const auto start = std::chrono::steady_clock::now();
@@ -1130,7 +1134,7 @@ Expected<VulkanRenderStats> detail::RenderVulkanRows(
         bool clean_cancellation = false;
         auto result =
             RenderRetained(config, display, **owner, first_row, row_count, on_tile, should_cancel,
-                           on_completed_tile, clean_cancellation, std::move(texture));
+                           on_completed_tile, clean_cancellation, std::move(texture), exposure_sum);
         // RenderRetained has destroyed and joined its fresh session/executor.
         // Failed or unconfirmed work still retires the complete owner.
         if (result) result->device_index = *device_index;

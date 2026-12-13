@@ -967,7 +967,8 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
                 scratch.foreground = std::make_unique<OrbitCache::Foreground[]>(spp);
         }
         std::size_t output = 0;
-        for (int y = tile.y; y < tile.y + tile.height; ++y) {
+        const int first = first_row_ + tile.y;
+        for (int y = first; y < first + tile.height; ++y) {
             const auto& band = OrbitBandAt(y);
             const auto poses = std::span(orbit_poses_).subspan(band.start, band.count);
             auto slot = (static_cast<std::size_t>(y) * config_.width + tile.x) * spp;
@@ -1012,6 +1013,16 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
                             return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
                                               "non-finite accumulated radiance");
                         mean = {sum.r * inverse, sum.g * inverse, sum.b * inverse};
+                    }
+                    if (!exposure_sum_.empty()) {
+                        // The parent will normalize once after all groups.
+                        // Do not round a partial shutter mean to binary32.
+                        const auto index =
+                            3 * (static_cast<std::size_t>(y - first_row_) * config_.width + x);
+                        exposure_sum_[index] += pose.weight * mean.r;
+                        exposure_sum_[index + 1] += pose.weight * mean.g;
+                        exposure_sum_[index + 2] += pose.weight * mean.b;
+                        continue;
                     }
                     if (i == 0) {
                         if (poses.size() == 1) break;

@@ -404,12 +404,34 @@ in adaptive mode. The launcher can still manage shared files as shown below.
 
 When a full map exceeds the budget, the CPU and retained Vulkan renderers
 can trace each spatial sample once and reuse the event across shutter
-phases of the same pixel. This requires a common reference geometry for the frame
-centre and every phase, with multiple distinct poses in at least one band.
+phases of the same pixel. A common reference geometry for the frame
+centre and every phase lets Sirius process the whole exposure at once.
 The worker discards events when it advances to the next pixel. Each worker
 uses 40 bytes per spatial sample for events, or 56 with CPU volume transfer,
-independent of resolution. Camera moves that change ray geometry within
-the exposure still require independent traces.
+independent of resolution.
+
+When the geometry changes during an adaptive exposure, Sirius groups
+consecutive poses that share a reference camera within each row band.
+For example, at a stepped zoom with four azimuth samples before the lens
+change and four after, each pixel needs two sets of rays. All eight poses
+still contribute in order with their original weights. A continuous zoom
+that changes geometry at every phase still traces every phase. These
+groups leave resident maps intact and require a band accumulator.
+
+The [Kerr zoom](scripts/scenes/kerr-zoom.json) holds two lens settings
+while a flare orbits, then returns to the opening field of view. Three
+row bands each use eight weighted shutter phases. At each end of the two
+zoom moves, the lens stays still for part of the exposure. These four
+frames use grouped replay. The 20 MiB budget keeps both maps resident.
+
+```sh
+mkdir -p renders/kerr-zoom
+sirius render --cpu -m Kerr -a 0.9 -w 480 -h 240 -s 2 --tile-size 16 \
+  --exposure 0.68 --bloom 0.1 --adaptive-orbit-mib 20 \
+  --sequence scripts/scenes/kerr-zoom.json -o 'renders/kerr-zoom/frame-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/kerr-zoom/frame-{frame}.png' \
+  --frames 0 72 --fps 24 -o renders/kerr-zoom/preview.png
+```
 
 For example, plan the [Kerr relighting sequence](scripts/scenes/kerr-relight.json)
 at 1080p with a 32 MiB map budget. Replace `--gpu` with `--cpu` to compare
@@ -425,8 +447,9 @@ sirius --json render --gpu -m Kerr -a 0.9 -w 1920 -h 1080 -s 4 \
 ```
 
 In an adaptive plan, `direct_frames` counts all frames that bypass resident
-maps. Its subset `streamed_frames` uses this per-pixel reuse. The plan gives
-the peak event storage in `streamed_event_bytes_per_worker`. Worker tiles,
+maps. Its subset `streamed_frames` uses per-pixel reuse. Within this subset,
+`grouped_frames` counts exposures that stream individual runs of poses.
+The plan gives the peak event storage in `streamed_event_bytes_per_worker`. Worker tiles,
 disk shading scratch, shutter accumulators and display buffers are separate.
 Compare `peak_map_bytes_if_enabled` with the budget. `minimum_mib` describes
 the largest individual map, including skipped maps. Keep the same settings for

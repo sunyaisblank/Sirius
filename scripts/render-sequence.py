@@ -486,8 +486,9 @@ def plan_edit(path, root, request, weights, shared, timeline=None):
             for name in ("camera_poses", "total_samples_per_pixel"):
                 plan[name] = plan.get(name, 0) + part[name]
         if shared:
-            cache = plan.setdefault("orbit_cache", {"streamed_frames": 0})
-            cache["streamed_frames"] += part.get("orbit_cache", {}).get("streamed_frames", 0)
+            cache = plan.setdefault("orbit_cache", {})
+            for field in ("streamed_frames", "grouped_frames"):
+                cache[field] = cache.get(field, 0) + part.get("orbit_cache", {}).get(field, 0)
             SharedMaps(root, part, 0)
             plan.setdefault("map_runs", []).extend(part["map_runs"])
     return plan, layout
@@ -750,9 +751,10 @@ def run(args):
         if adaptive:
             direct = shared.direct_frames
             result["adaptive"] = {"direct_frames": direct, "cached_frames": end - first - direct}
-            streamed = plan.get("orbit_cache", {}).get("streamed_frames", 0)
-            if streamed:
-                result["adaptive"]["streamed_frames"] = streamed
+            for field in ("streamed_frames", "grouped_frames"):
+                frames = plan.get("orbit_cache", {}).get(field, 0)
+                if frames:
+                    result["adaptive"][field] = frames
         if args.trace_weight is not None:
             result["trace_weight"] = args.trace_weight
         if args.shared_map_mib:

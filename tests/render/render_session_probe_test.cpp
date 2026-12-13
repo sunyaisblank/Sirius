@@ -464,7 +464,10 @@ TEST(RenderSessionProbe, RollingShutterMatchesIndividualExposuresAcrossUnevenBan
         shot.write_output = true;
         shot.output_path = (directory.path() / (std::to_string(++index) + ".exr")).string();
         RenderSession session(texture);
-        EXPECT_TRUE(session.Configure(shot));
+        if (auto configured = session.Configure(shot); !configured) {
+            ADD_FAILURE() << configured.error().Description();
+            return std::vector<float>{};
+        }
         EXPECT_EQ(session.Execute(), SessionState::Complete) << session.GetErrorMessage();
         return session.GetDisplayBuffer().SnapshotFloatData();
     };
@@ -495,6 +498,21 @@ TEST(RenderSessionProbe, RollingShutterMatchesIndividualExposuresAcrossUnevenBan
     const auto meta = nlohmann::json::parse(SequenceFrameJson(shot));
     EXPECT_EQ(meta["shutter"]["poses"][2]["band"], 1);
     EXPECT_EQ(meta["shutter"]["samples"], 2);
+
+    // A lens change splits the upper band into two reusable views.
+    // The lower band mixes a singleton, a repeated hold and a view return.
+    auto c = a, d = b;
+    c.camera_fov = d.camera_fov = 46;
+    shot.orbit_cache.reset();
+    shot.frame_timing->camera_samples = {a, b, c, c, d, c, a, a, b, d};
+    shot.frame_timing->shutter_profile = {{.1, .17}, {.3, 1.3}, {.5, 2.9}, {.7, .7}, {.9, 5.1}};
+    const auto separate = render(shot);
+    ASSERT_EQ(separate.size(), 36u);
+    shot.stream_groups = true;
+    EXPECT_EQ(render(shot), separate);
+    EXPECT_TRUE(nlohmann::json::parse(SequenceFrameJson(shot)).at("streamed_orbit_groups"));
+    shot.stream_orbit = true;
+    EXPECT_TRUE(SessionConfigIssue(shot));
 }
 
 TEST(RenderSessionProbe, RetardedRingsMatchIndependentDiskTransferAndCachedShutter) {
@@ -819,6 +837,20 @@ TEST(RenderSessionProbe, DiskSpotVulkanRetainsEmissionTimeOnMapHits) {
         const auto evidence = nlohmann::json::parse(VulkanRenderEvidenceJson(scan, *streamed));
         EXPECT_EQ(evidence.at("streamed_orbit").at("event_bytes_per_worker"), 40);
         EXPECT_FALSE(evidence.contains("orbit_cache"));
+        // Stream each band through its own device session. The bottom
+        // row must use the original camera coordinates and a local sum.
+        auto grouped = scan;
+        grouped.stream_orbit = false;
+        grouped.stream_groups = true;
+        // Compare the same linear boundary as RenderVulkanToDisplay.
+        const ScopedTemporaryDirectory output("sirius-grouped-scan");
+        grouped.write_output = true;
+        grouped.output_path = (output.path() / "scan.exr").string();
+        RenderSession grouped_session(texture);
+        ASSERT_TRUE(grouped_session.Configure(grouped));
+        ASSERT_EQ(grouped_session.Execute(), SessionState::Complete)
+            << grouped_session.GetErrorMessage();
+        EXPECT_EQ(grouped_session.GetDisplayBuffer().SnapshotFloatData(), expected);
         scan.frame_timing->camera_samples.back().camera_fov += 1;
         EXPECT_FALSE(ValidateVulkanRenderConfig(scan));
         // Restore the single-pose reference for the file round trip.
@@ -1778,6 +1810,10 @@ TEST(RenderSessionProbe, NumericalRayFailureKeepsCpuTilesPrivateAndPreventsOutpu
             config.tile_size = 1;
             config.enable_parallel_rendering = parallel;
             config.thread_count = parallel ? 2 : 0;
+            // A charged rotating hole uses the Cartesian tracer even when the
+            // separated Kerr solver could resolve the same boosted camera.
+            config.metric_id = sirius::core::MetricId::KerrNewman;
+            config.black_hole_charge = 0.1;
             config.observer_distance = 30.0;
             config.observer_inclination = 80.0 * std::numbers::pi / 180.0;
             config.enable_disk = false;
@@ -1787,8 +1823,9 @@ TEST(RenderSessionProbe, NumericalRayFailureKeepsCpuTilesPrivateAndPreventsOutpu
             config.camera_beta_forward = -0.9999999999;
             // Obtain the diagnostic values from the real tracer independently of
             // the session's error formatting and callback routing.
-            sirius::core::KerrSchildFamily metric(sirius::core::KerrSchildParams::Kerr(
-                config.black_hole_mass, config.black_hole_spin));
+            sirius::core::KerrSchildFamily metric(sirius::core::KerrSchildParams::KerrNewman(
+                config.black_hole_mass, config.black_hole_spin * config.black_hole_mass,
+                config.black_hole_charge * config.black_hole_mass));
             const auto domain = sirius::render::BuildTraceDomainParameters(
                 {.metric_id = config.metric_id,
                  .metric_mass = config.black_hole_mass,

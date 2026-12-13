@@ -158,7 +158,10 @@ base::Expected<void> RenderSession::Configure(const SessionConfig& config) {
     }
     if (first_row_ < 0 || row_count_ < 0 || row_count_ > config.height ||
         first_row_ > config.height - row_count_ || (!row_count_ && first_row_) ||
-        (row_count_ && (config.orbit_cache || config.frame_timing)))
+        (row_count_ && (config.orbit_cache || (config.frame_timing && exposure_sum_.empty()))) ||
+        (!exposure_sum_.empty() &&
+         (!config.stream_orbit || config.frame_timing->bands != 1 ||
+          exposure_sum_.size() != 3ull * config.width * (row_count_ ? row_count_ : config.height))))
         return base::Fail(base::ErrorDomain::kConfiguration, "configure render session",
                           "invalid exposure row range");
     // All poses related by scene symmetries share the per-pixel events.
@@ -309,7 +312,11 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
     }
     if (config.stream_orbit && (config.orbit_cache || !SharesOrbit(config)))
         return "streamed shutter requires one shared camera geometry without a resident map";
-    if (config.orbit_cache || config.stream_orbit) {
+    if (config.stream_groups &&
+        (config.orbit_cache || config.stream_orbit || !config.frame_timing ||
+         config.frame_timing->camera_samples.empty()))
+        return "grouped shutter requires an independent exposure without a resident map";
+    if (config.orbit_cache || config.stream_orbit || config.stream_groups) {
         if (config.metric_id == MetricId::MorrisThorne && config.backend != RenderBackend::Cpu)
             return "Morris-Thorne orbit maps require the CPU tracer";
         if (!SupportsOrbitMap(config.metric_id) || config.point_starfield || config.ray_bundles ||
@@ -385,6 +392,7 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
             auto sample = config;
             sample.frame_timing.reset();
             sample.stream_orbit = false;
+            sample.stream_groups = false;
             for (const auto& camera : timing.camera_samples) {
                 if (camera.lens_type != config.lens_type) return "shutter cannot switch lens type";
                 static_cast<SessionCamera&>(sample) = camera;
@@ -1443,6 +1451,11 @@ void RenderSession::RenderExposure() {
     const auto& cameras = config_.frame_timing->camera_samples;
     auto shot = config_;
     shot.frame_timing.reset();
+    shot.stream_groups = false;
+    const auto reference = [&](const SessionCamera& camera) {
+        return OrbitCache::ReferenceCamera(camera, OrbitCache::Spherical(config_),
+                                           config_.cache_disk_events);
+    };
     shot.write_output = false;
     shot.output_path = SessionConfig{}.output_path;
     const auto pixels = static_cast<std::size_t>(shot.width) * shot.height;
@@ -1461,7 +1474,13 @@ void RenderSession::RenderExposure() {
         const int first_row = timing.FirstRow(band, shot.height);
         const int end_row = timing.FirstRow(band + 1, shot.height);
         while (end % stride != 0 && cameras[end] == camera) ++end;
-        const auto weight = timing.PoseWeight(start, end);
+        const auto first_end = end;
+        if (config_.stream_groups && end % stride != 0) {
+            const auto view = reference(camera);
+            while (end % stride != 0 && reference(cameras[end]) == view) ++end;
+        }
+        const bool grouped = end != first_end;
+        const auto weight = timing.PoseWeight(start, first_end);
         const auto begin = static_cast<std::size_t>(first_row) * shot.width;
         const auto count = static_cast<std::size_t>(end_row - first_row) * shot.width;
         if (start % stride == 0) {
@@ -1471,6 +1490,27 @@ void RenderSession::RenderExposure() {
         total_weight += weight;
         static_cast<SessionCamera&>(shot) = camera;
         auto sample = std::make_shared<RenderSession>(starfield_);
+        shot.stream_orbit = grouped;
+        shot.frame_timing.reset();
+        if (grouped) {
+            auto& group = shot.frame_timing.emplace();
+            group.index = timing.index;
+            group.fps = timing.fps;
+            group.shutter_angle = timing.shutter_angle;
+            group.camera_samples.assign(cameras.begin() + start, cameras.begin() + end);
+            if (!timing.shutter_profile.empty()) {
+                const auto phase = timing.shutter_profile.begin() + start % stride;
+                group.shutter_profile.assign(phase, phase + (end - start));
+            }
+            // Add weights in the same order as independent pose rendering.
+            for (auto i = first_end; i < end;) {
+                auto next = i + 1;
+                while (next < end && cameras[next] == cameras[i]) ++next;
+                total_weight += timing.PoseWeight(i, next);
+                i = next;
+            }
+            sample->exposure_sum_ = sum;
+        }
         sample->linear_only_ = true;
         if (timing.bands > 1 && !shot.orbit_cache) {
             sample->first_row_ = first_row;
@@ -1499,7 +1539,7 @@ void RenderSession::RenderExposure() {
             fsm_.Process(SessionEvent::Error);
             return;
         }
-        if (!sample->GetDisplayBuffer().ReadFloatData([&](std::span<const float> data) {
+        if (!grouped && !sample->GetDisplayBuffer().ReadFloatData([&](std::span<const float> data) {
                 if (data.size() != 4ull * shot.width * sample->RenderHeight()) return false;
                 const auto offset =
                     begin - static_cast<std::size_t>(sample->first_row_) * shot.width;
@@ -1676,7 +1716,8 @@ void RenderSession::RenderVulkanPath() {
             }
             progress_.CompleteTile(1);
         },
-        [this] { return progress_.GetCancellationToken().IsCancelled(); }, tile_outlet, starfield_);
+        [this] { return progress_.GetCancellationToken().IsCancelled(); }, tile_outlet, starfield_,
+        exposure_sum_);
 
     if (!stats) {
         if (progress_.GetCancellationToken().IsCancelled()) {

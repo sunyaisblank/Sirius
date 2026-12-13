@@ -48,6 +48,7 @@ class RenderCommand : public Command {
         bool thermal;
         bool direct;
         bool streamed;
+        bool grouped;
     };
     int ExecuteSequence(const SiriusConfig& config, const GlobalOptions& globals);
     std::optional<std::string> sequence_path_;

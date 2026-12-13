@@ -171,6 +171,7 @@ std::string SequenceFrameJson(const SessionConfig& config) {
     };
     record_disk(frame, config);
     if (config.stream_orbit) frame["streamed_orbit"] = true;
+    if (config.stream_groups) frame["streamed_orbit_groups"] = true;
     if (config.orbit_cache || config.stream_orbit) {
         frame["orbit_reference_azimuth_radians"] = 0.0;
         const auto reference = OrbitCache::ReferenceCamera(config, OrbitCache::Spherical(config));

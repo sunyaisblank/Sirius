@@ -380,6 +380,8 @@ struct SessionConfig : SessionCamera {
     std::shared_ptr<OrbitCache> orbit_cache;
     // CPU and retained Vulkan shutter replay use one pixel of events per worker.
     bool stream_orbit = false;
+    // The exposure owner streams consecutive compatible poses within each band.
+    bool stream_groups = false;
     std::vector<core::OrbitingSpot> disk_spots;
     std::optional<core::DiskEmission> disk_emission;
     bool HasDiskClock() const { return disk_emission.has_value() || !disk_spots.empty(); }
@@ -530,7 +532,7 @@ class RenderSession {
     RenderSession(backend::TraceStepExecutor& executor, int workers, int tile_edge,
                   std::shared_ptr<StarfieldTexture> texture = {},
                   std::optional<OrbitCache::Device> device = {}, bool replay_only = false,
-                  int first_row = 0, int row_count = 0)
+                  int first_row = 0, int row_count = 0, std::span<double> exposure_sum = {})
         : fsm_(kSessionConfig),
           external_step_executor_(&executor),
           device_workers_(workers),
@@ -540,6 +542,7 @@ class RenderSession {
         replay_only_ = replay_only;
         first_row_ = first_row;
         row_count_ = row_count;
+        exposure_sum_ = exposure_sum;
         SetupActions();
     }
     ~RenderSession();
@@ -612,6 +615,9 @@ class RenderSession {
     // An uncached exposure child stores only its band. Camera coordinates
     // and detector block anchors always refer to the full image.
     int first_row_ = 0, row_count_ = 0;
+    // Borrowed only until the owning exposure joins this child. Each
+    // worker updates disjoint pixel triples in shutter order.
+    std::span<double> exposure_sum_;
     int RenderHeight() const { return row_count_ ? row_count_ : config_.height; }
     std::atomic<std::shared_ptr<RenderSession>> active_sample_;
     void RenderTile(Tile* tile);

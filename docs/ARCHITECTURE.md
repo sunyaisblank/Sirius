@@ -643,6 +643,18 @@ a previous pixel's radiance. Resolve every phase of the active row band
 before reusing these slots. This path neither acquires a resident map
 lease nor evicts an entry. Its map identifier is empty.
 
+A mixed exposure can also share events between adjacent poses within
+a row band. After coalescing identical poses, split on changes to the
+reference camera and at every band boundary. A run containing multiple
+distinct poses uses the first pose as its reference input. Its child
+session projects full-frame coordinates but addresses a band-local slice
+of the owner's binary64 RGB accumulator. Workers add each weighted
+binary32 spatial mean directly to disjoint triples. The owner joins each
+child before starting the next run and divides once at the end of the
+band. This preserves shutter order and avoids rounding a run's mean.
+Singletons follow the independent trace path. Failure or cancellation
+discards the unpublished accumulator.
+
 Retained Vulkan still prepares kernels and traces on the selected device.
 Its host workers keep the event and disk shading arrays across work tiles,
 including single-pixel tiles. Completion evidence records `streamed_orbit`
@@ -655,8 +667,8 @@ speeds or trace cost changes only scheduling.
 The launcher intersects compressed pose, row, spatial, trace and geometry
 runs without expanding the timeline. If a fresh sample costs N replay units,
 a direct frame pays the row sample count plus (N − 1) per traced sample.
-For direct frames `trace_pose_runs` counts one pose per streamed pixel and
-the maximum row pose count for independent traces. A cold map adds
+For direct frames `trace_pose_runs` counts the maximum number of geometry
+runs across bands, including each independent trace. A cold map adds
 (N − 1) units per spatial sample to the ordinary replay cost. Revisited
 shared keys incur this charge only on first use. The estimator assumes a
 continuous pass and makes no prediction about the order of lock acquisition.

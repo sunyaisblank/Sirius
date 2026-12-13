@@ -814,6 +814,20 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     EXPECT_EQ(zoom.at("batched_shutter_frames"), 0);
     EXPECT_EQ(zoom.at("shutter_accumulator_bytes"), 49766400);
 
+    std::ofstream(program) << R"({"fps":24,"frames":3,
+        "shutter":{"angle":300,"samples":8,"bands":3,"readoutFrames":-0.2},
+        "tracks":{"fov":[[0,45,"hold"],[1,48],[2,48]],"azimuth":[[0,15],[2,70]]}})";
+    const auto grouped = plan({"--adaptive-orbit-mib", "317", "--frames", "1", "2",
+                               "--map-runs", "--pose-runs"});
+    EXPECT_EQ(grouped.at("orbit_cache").at("grouped_frames"), 1);
+    EXPECT_EQ(grouped.at("orbit_cache").at("streamed_frames"), 1);
+    EXPECT_EQ(grouped.at("orbit_cache").at("traced_samples_per_pixel_if_enabled"), 8);
+    EXPECT_EQ(grouped.at("total_samples_per_pixel"), 32);
+    EXPECT_EQ(grouped.at("trace_pose_runs"), nlohmann::json::parse("[[1,2]]"));
+    EXPECT_EQ(grouped.at("map_runs"), nlohmann::json::parse(R"([[1,"",0]])"));
+    EXPECT_EQ(grouped.at("shutter_accumulator_bytes"), 1920 * 360 * 24);
+    EXPECT_EQ(grouped.at("batched_shutter_frames"), 0);
+
     std::ofstream(program) << R"({"fps":24,"frames":3,"shutter":{"angle":180,"samples":4},
         "tracks":{"inclination":[[0,35],[2,145]],"azimuth":[[0,0],[2,60]]}})";
     const auto sphere =

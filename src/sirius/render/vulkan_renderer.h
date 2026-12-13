@@ -24,6 +24,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -181,7 +182,8 @@ namespace detail {
 [[nodiscard]] base::Expected<VulkanRenderStats> RenderVulkanRows(
     const SessionConfig& config, DisplayBuffer& display, int first_row, int row_count,
     const std::function<void(int, int)>& on_tile, const std::function<bool()>& should_cancel,
-    const CompletedTileCallback& on_completed_tile, std::shared_ptr<StarfieldTexture> texture);
+    const CompletedTileCallback& on_completed_tile, std::shared_ptr<StarfieldTexture> texture,
+    std::span<double> exposure_sum = {});
 }  // namespace detail
 
 }  // namespace sirius::render
