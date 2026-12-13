@@ -402,10 +402,21 @@ for the return shot within the same invocation. The scene and backend must
 support orbit caching. Omit `--orbit-cache-mib` and native map file options
 in adaptive mode. The launcher can still manage shared files as shown below.
 
-In an adaptive plan, `direct_frames` counts both reasons for bypassing the
-cache. Compare `peak_map_bytes_if_enabled` with the budget. `minimum_mib`
-describes the largest individual map, including skipped maps. Other memory
-such as the shutter accumulator is separate. Keep the same settings for
+For a CPU exposure whose full map exceeds the budget, Sirius can still
+trace each spatial sample once and reuse the event across shutter phases
+of the same pixel. This requires a common reference geometry for the frame
+centre and every phase, with multiple distinct poses in at least one band.
+The worker discards events when it advances to the next pixel. Each worker
+uses 40 bytes per spatial sample for events, or 56 with volume transfer,
+independent of resolution. Camera moves that change ray geometry within
+the exposure still require independent traces.
+
+In an adaptive plan, `direct_frames` counts all frames that bypass resident
+maps. Its subset `streamed_frames` uses this per-pixel reuse. The plan gives
+the peak event storage in `streamed_event_bytes_per_worker`. Worker tiles,
+disk shading scratch, shutter accumulators and display buffers are separate.
+Compare `peak_map_bytes_if_enabled` with the budget. `minimum_mib` describes
+the largest individual map, including skipped maps. Keep the same settings for
 reproducibility since direct and cached calculations can round differently.
 
 ```bash

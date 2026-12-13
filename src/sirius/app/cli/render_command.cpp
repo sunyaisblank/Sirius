@@ -728,10 +728,14 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     std::shared_ptr<render::OrbitCache> orbit_cache;
     std::uint64_t map_bytes = 0, poses = 0, builds = 0, samples = 0;
     std::uint64_t map_samples = 0, direct_samples = 0, direct_poses = 0;
-    int direct_frames = 0;
-    // Store only one routing bit per requested frame for adaptive execution.
-    std::vector<bool> direct;
-    if (adaptive_orbit_ && !plan_sequence_) direct.reserve(end - first);
+    int direct_frames = 0, streamed_frames = 0;
+    std::uint64_t stream_bytes = 0;
+    // Two bits per frame distinguish resident, streamed and independent poses.
+    std::vector<bool> direct, streamed;
+    if (adaptive_orbit_ && !plan_sequence_) {
+        direct.reserve(end - first);
+        streamed.reserve(end - first);
+    }
     // Dimensions, disk model and backend are fixed across this program. Use
     // the renderer's eviction order without allocating any ray records.
     using FileIdentity = std::pair<std::string, std::uint64_t>;
@@ -753,7 +757,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     bool spherical = false, mixed_symmetry = false, thermal = false;
     int shutter_frames = 0, batched_frames = 0, scanned_frames = 0;
     std::uint64_t accumulator_bytes = 0;
-    std::vector<std::pair<int, int>> row_pose_runs;
+    std::vector<std::pair<int, int>> row_pose_runs, trace_pose_runs;
     std::vector<std::pair<int, int>> pose_runs, spatial_runs;
     const auto append_run = [](auto& runs, int value) {
         if (runs.empty() || runs.back().second != value)
@@ -853,7 +857,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         std::optional<render::SessionCamera> first_reference;
         std::optional<render::SessionCamera> previous;
         std::optional<render::SessionCamera> shutter_reference;
-        if (plan_sequence_ && info.shutter.PoseCount() > 1) {
+        if ((plan_sequence_ || adaptive_orbit_) && info.shutter.PoseCount() > 1) {
             ++shutter_frames;
             if (orbit_budget_) {
                 auto centre = MakeSessionCamera(shot);
@@ -906,13 +910,26 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         // Decide only after the entire shutter has been inspected. A direct
         // exposure must never insert an entry or evict a previous reusable view.
         const bool bypass = adaptive_orbit_ && (!single_map || bytes > orbit_budget_);
+        // A CPU worker can replay a single geometry within a pixel even
+        // when the entire map would exceed the resident budget.
+        const bool stream = bypass && !gpu_backend_requested_ && shutter_reference && single_map &&
+                            max_row_poses > 1;
         if (adaptive_orbit_) {
-            if (!plan_sequence_) direct.push_back(bypass);
+            if (!plan_sequence_) {
+                direct.push_back(bypass);
+                streamed.push_back(stream);
+            }
             if (bypass) {
-                shutter_reference.reset();
+                if (stream) {
+                    ++streamed_frames;
+                    stream_bytes = std::max(stream_bytes, render::OrbitCache::RequiredBytes(
+                                                              1, 1, spp, shot.volumetric.enabled));
+                } else {
+                    shutter_reference.reset();
+                }
                 ++direct_frames;
                 direct_poses += poses - before;
-                direct_samples += static_cast<std::uint64_t>(max_row_poses) * spp;
+                direct_samples += static_cast<std::uint64_t>(stream ? 1 : max_row_poses) * spp;
             } else if (plan_sequence_ && !maps.Select(view(*first_reference), bytes)) {
                 ++builds;
                 map_samples += spp;
@@ -925,6 +942,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             append_run(pose_runs, static_cast<int>(poses - before));
             append_run(spatial_runs, spp);
             append_run(row_pose_runs, max_row_poses);
+            if (adaptive_orbit_) append_run(trace_pose_runs, stream ? 1 : max_row_poses);
         }
         if (map_runs_) {
             FileIdentity unavailable{};
@@ -1000,6 +1018,8 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
                 cache["adaptive"] = true;
                 cache["budget_bytes"] = orbit_budget_;
                 cache["direct_frames"] = direct_frames;
+                cache["streamed_frames"] = streamed_frames;
+                cache["streamed_event_bytes_per_worker"] = stream_bytes;
                 cache["direct_poses"] = direct_poses;
                 cache["direct_samples_per_pixel"] = direct_samples;
             }
@@ -1023,6 +1043,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
                 plan["pose_runs"] = pose_runs;
                 plan["spatial_runs"] = spatial_runs;
                 if (scanned_frames) plan["row_pose_runs"] = row_pose_runs;
+                if (streamed_frames) plan["trace_pose_runs"] = trace_pose_runs;
             }
             std::cout << plan.dump(2) << '\n';
         } else {
@@ -1035,7 +1056,8 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
                           << " peak bytes of shutter accumulation\n";
             if (adaptive_orbit_)
                 std::cout << "Adaptive orbit cache, " << direct_frames << " direct frames, "
-                          << maps.PeakBytes() << " peak map bytes, " << builds << " builds and "
+                          << streamed_frames << " streamed, " << maps.PeakBytes()
+                          << " peak map bytes, " << builds << " builds and "
                           << poses - direct_poses - builds << " hits, "
                           << map_samples + direct_samples << " traced samples per pixel\n";
             else if (cache_issue)
@@ -1056,7 +1078,8 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         if (!globals.json_output) PrintConfig(shot, globals.verbose);
         const int result = ExecuteSession(shot, globals, gpu_backend_requested_,
                                           Frame{index, first, end, *sequence, texture, orbit_cache,
-                                                thermal, adaptive_orbit_ && direct[index - first]});
+                                                thermal, adaptive_orbit_ && direct[index - first],
+                                                adaptive_orbit_ && streamed[index - first]});
         if (result != 0) return result;
     }
     return 0;
@@ -1073,6 +1096,7 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
     session_config.verbose_diagnostics = globals.verbose;
     if (frame) {
         if (!frame->direct) session_config.orbit_cache = frame->orbit_cache;
+        session_config.stream_orbit = frame->streamed;
         session_config.cache_disk_events = frame->thermal;
         const auto& program = frame->program;
         session_config.disk_spots = program.DiskSpots(frame->index);
@@ -1168,7 +1192,10 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
                 j["sequence"]["orbit_cache"] = {{"builds", cache->Builds()},
                                                 {"hits", cache->Hits()},
                                                 {"budget_bytes", cache->Budget()}};
-            if (adaptive_orbit_) j["sequence"]["orbit_cache"]["direct"] = frame->direct;
+            if (adaptive_orbit_) {
+                j["sequence"]["orbit_cache"]["direct"] = frame->direct;
+                j["sequence"]["orbit_cache"]["streamed"] = frame->streamed;
+            }
             const auto& info = frame->program.ShotAt(frame->index);
             if (info.scene_frame) j["sequence"]["scene_frame"] = *info.scene_frame;
             if (info.camera_frame) j["sequence"]["camera_frame"] = *info.camera_frame;

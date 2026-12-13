@@ -634,12 +634,21 @@ Frame receipts remain independent of derived cache availability.
 
 Adaptive sequence jobs use the native map identity to choose a rendering
 path for each frame before splitting the job. Frames spanning distinct
-geometries run without a map. Single-geometry frames use private memory
-or a selected shared file. The adaptive memory budget participates in
+geometries run without a map. Single-geometry frames that fit the budget
+use private memory or a selected shared file. An oversized CPU exposure
+can use the same reference meridian and the same weighted shutter reduction
+with a worker-local array of one pixel's events. Clear each slot before
+projection so inactive lens samples and empty volume paths cannot inherit
+a previous pixel's radiance. Resolve every phase of the active row band
+before reusing these slots. This path neither acquires a resident map
+lease nor evicts an entry. Its map identifier is empty.
+The adaptive memory budget participates in
 the job hash. Changing worker speeds or trace cost changes only scheduling.
-The launcher intersects compressed pose, row, spatial and geometry runs
-without expanding the timeline. If a fresh sample costs N replay units,
-a direct frame costs N times its row sample count. A cold map adds
+The launcher intersects compressed pose, row, spatial, trace and geometry
+runs without expanding the timeline. If a fresh sample costs N replay units,
+a direct frame pays the row sample count plus (N − 1) per traced sample.
+For direct frames `trace_pose_runs` counts one pose per streamed pixel and
+the maximum row pose count for independent traces. A cold map adds
 (N − 1) units per spatial sample to the ordinary replay cost. Revisited
 shared keys incur this charge only on first use. The estimator assumes a
 continuous pass and makes no prediction about the order of lock acquisition.

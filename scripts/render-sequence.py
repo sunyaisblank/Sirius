@@ -144,7 +144,9 @@ def sample_runs(plan, *, trace_weight=1, shared_keys=(), chunk_lengths=None):
     legacy = "spatial_runs" not in plan and "total_samples_per_pixel" not in plan
     spatial = [[frames, 1]] if legacy else plan.get("spatial_runs")
     rows = plan.get("row_pose_runs", poses)
-    for label, runs in (("pose", poses), ("spatial", spatial), ("row pose", rows)):
+    traces = plan.get("trace_pose_runs", rows)
+    for label, runs in (("pose", poses), ("spatial", spatial), ("row pose", rows),
+                        ("trace pose", traces)):
         if (not isinstance(runs, list) or not runs
                 or any(not isinstance(run, list) or len(run) != 2
                        or any(type(n) is not int or n <= 0 for n in run)
@@ -155,15 +157,16 @@ def sample_runs(plan, *, trace_weight=1, shared_keys=(), chunk_lengths=None):
             or sum(n * count for n, count in poses) != plan["camera_poses"]):
         raise ValueError("invalid pose runs in sequence plan")
 
-    # Price a continuous pass. Direct bands trace every spatial/temporal
-    # sample. A fixed view traces one spatial set and replays it thereafter.
+    # A streamed band traces one spatial set per pixel and replays the
+    # remaining phases. A resident map can also replay on later frames.
     # Charge a persistent map once even when the edit revisits the view.
     chunks = iter(chunk_lengths) if chunk_lengths is not None else iter((frames,))
     chunk_remaining = 0
     geometry = iter(plan["map_runs"]) if trace_weight != 1 else None
     seen = set()
     private = None
-    remaining = row_remaining = map_remaining = 0
+    remaining = row_remaining = trace_remaining = map_remaining = 0
+    trace_stream = iter(traces)
     row_stream = iter(rows)
     stream = iter(spatial)
     for length, count in poses:
@@ -172,13 +175,17 @@ def sample_runs(plan, *, trace_weight=1, shared_keys=(), chunk_lengths=None):
                 remaining, spp = next(stream)
             if not row_remaining:
                 row_remaining, per_row = next(row_stream)
+            if not trace_remaining:
+                trace_remaining, traced = next(trace_stream)
+            if traced > per_row:
+                raise ValueError("trace pose count exceeds row pose count")
             if per_row > count:
                 raise ValueError("row pose count exceeds frame pose count")
             restart = not chunk_remaining
             if restart:
                 chunk_remaining = next(chunks)
                 private = None
-            overlap = min(length, remaining, row_remaining, chunk_remaining)
+            overlap = min(length, remaining, row_remaining, trace_remaining, chunk_remaining)
             cost = per_row * spp
             if geometry is not None:
                 new_map = not map_remaining
@@ -195,7 +202,7 @@ def sample_runs(plan, *, trace_weight=1, shared_keys=(), chunk_lengths=None):
                         private = key
                 overlap = min(overlap, map_remaining)
                 if not key:
-                    cost *= trace_weight
+                    cost += (trace_weight - 1) * traced * spp
                 elif cold:
                     overlap = 1
                     cost += (trace_weight - 1) * spp
@@ -203,6 +210,7 @@ def sample_runs(plan, *, trace_weight=1, shared_keys=(), chunk_lengths=None):
                 map_remaining -= overlap
             yield overlap, count, cost
             chunk_remaining -= overlap
+            trace_remaining -= overlap
             row_remaining -= overlap
             length -= overlap
             remaining -= overlap
@@ -470,12 +478,16 @@ def plan_edit(path, root, request, weights, shared, timeline=None):
             if "spatial_runs" not in part or "total_samples_per_pixel" not in part:
                 raise ValueError("edit allocation requires spatial sample runs")
             pose_boundaries(part, [1])
-            plan.setdefault("row_pose_runs", []).extend(part.get("row_pose_runs", part["pose_runs"]))
+            rows = part.get("row_pose_runs", part["pose_runs"])
+            plan.setdefault("row_pose_runs", []).extend(rows)
+            plan.setdefault("trace_pose_runs", []).extend(part.get("trace_pose_runs", rows))
             for name in ("pose_runs", "spatial_runs"):
                 plan.setdefault(name, []).extend(part[name])
             for name in ("camera_poses", "total_samples_per_pixel"):
                 plan[name] = plan.get(name, 0) + part[name]
         if shared:
+            cache = plan.setdefault("orbit_cache", {"streamed_frames": 0})
+            cache["streamed_frames"] += part.get("orbit_cache", {}).get("streamed_frames", 0)
             SharedMaps(root, part, 0)
             plan.setdefault("map_runs", []).extend(part["map_runs"])
     return plan, layout
@@ -738,6 +750,9 @@ def run(args):
         if adaptive:
             direct = shared.direct_frames
             result["adaptive"] = {"direct_frames": direct, "cached_frames": end - first - direct}
+            streamed = plan.get("orbit_cache", {}).get("streamed_frames", 0)
+            if streamed:
+                result["adaptive"]["streamed_frames"] = streamed
         if args.trace_weight is not None:
             result["trace_weight"] = args.trace_weight
         if args.shared_map_mib:

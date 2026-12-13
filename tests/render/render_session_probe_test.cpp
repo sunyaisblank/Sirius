@@ -569,7 +569,10 @@ TEST(RenderSessionProbe, DiskSpotRetardedRadianceMatchesIndependentEventsAndCach
         auto cache = std::make_shared<OrbitCache>(OrbitCache::RequiredBytes(3, 3, 1));
         const auto render = [&](SessionConfig shot) {
             RenderSession session(texture);
-            EXPECT_TRUE(session.Configure(shot));
+            if (auto configured = session.Configure(shot); !configured) {
+                ADD_FAILURE() << configured.error().Description();
+                return std::vector<float>{};
+            }
             std::vector<float> pixels;
             session.SetCompletedTileCallback([&](int, int, int, int, std::span<const float> rgba) {
                 pixels.assign(rgba.begin(), rgba.end());
@@ -629,6 +632,22 @@ TEST(RenderSessionProbe, DiskSpotRetardedRadianceMatchesIndependentEventsAndCach
         ASSERT_EQ(shutter.Execute(), SessionState::Complete);
         EXPECT_EQ(cache->Hits(), 3u);
         EXPECT_EQ(cache->Builds(), 1u);
+        auto streamed = config;
+        streamed.write_output = false;
+        streamed.output_path = SessionConfig{}.output_path;
+        streamed.orbit_cache.reset();
+        streamed.stream_orbit = true;
+        streamed.samples_per_pixel = 9;
+        streamed.frame_timing->shutter_profile = {{.25, 1}, {.75, 3}};
+        auto resident = streamed;
+        resident.stream_orbit = false;
+        resident.orbit_cache = std::make_shared<OrbitCache>(OrbitCache::RequiredBytes(3, 3, 9));
+        const auto stream_meta = nlohmann::json::parse(SequenceFrameJson(streamed));
+        EXPECT_EQ(stream_meta.at("streamed_orbit"), true);
+        EXPECT_EQ(stream_meta.at("orbit_reference_azimuth_radians"), 0.);
+        const auto integrated = render(resident);
+        ASSERT_FALSE(integrated.empty());
+        EXPECT_EQ(render(streamed), integrated);
         auto shear = later;
         shear.observer_azimuth += .55;
         SetShearingSpot(shear);
@@ -3004,6 +3023,19 @@ TEST(RenderSessionProbe, OrbitCacheThermalShutterMatchesIndependentLinearExposur
         EXPECT_EQ(render(frame), expected);
         EXPECT_EQ(frame.orbit_cache->Builds(), volume ? 2u : 1u);
         EXPECT_EQ(frame.orbit_cache->Hits(), volume ? 2u : 3u);
+        auto streamed = frame;
+        streamed.stream_orbit = true;
+        EXPECT_TRUE(SessionConfigIssue(streamed));
+        streamed.orbit_cache.reset();
+        if (!volume) {
+            EXPECT_EQ(render(streamed), expected);
+        }
+        // A changed atmosphere or camera geometry requires separate rays.
+        if (!volume) streamed.frame_timing->camera_samples[1].observer_distance += 1;
+        RenderSession rejected(texture);
+        EXPECT_FALSE(rejected.Configure(streamed));
+        streamed.backend = RenderBackend::Vulkan;
+        EXPECT_TRUE(SessionConfigIssue(streamed));
         auto invalid = frame;
         invalid.frame_timing->camera_samples[1].disk_temperature_scale = 99;
         EXPECT_TRUE(SessionConfigIssue(invalid));
@@ -3067,6 +3099,17 @@ TEST(RenderSessionProbe, OrbitCacheVolumePreservesForegroundAndRejectsChangedAtm
     ASSERT_FALSE(config.orbit_cache->Load(config, file, true));
     ASSERT_FALSE(config.orbit_cache->Load(config, file));
     EXPECT_EQ(render(config), replay);
+    auto rotated = config;
+    rotated.observer_azimuth += .4;
+    auto scan = config;
+    scan.frame_timing = {1, 24, 180, {config, rotated, rotated, config}};
+    scan.frame_timing->bands = 2;
+    scan.frame_timing->readout_frames = .5;
+    scan.frame_timing->shutter_profile = {{.25, 1}, {.75, 3}};
+    const auto exposure = render(scan);
+    scan.orbit_cache.reset();
+    scan.stream_orbit = true;
+    EXPECT_EQ(render(scan), exposure);
     // A v1 file still has two padded 40-byte records per spatial sample.
     // Re-exporting the resident 56-byte representation must reproduce every bit.
     const auto copy = file + ".copy";

@@ -205,7 +205,8 @@ bool RenderSession::StoreOrbitSky(OrbitCache::Sample& sample, const TraceResult&
 }
 
 bool RenderSession::ResolveOrbitSample(const OrbitCache::Sample& sample, const OrbitPose& pose,
-                                       PixelResult& pixel, DiskScratch* previous) const {
+                                       PixelResult& pixel, const OrbitCache::Foreground* layer,
+                                       DiskScratch* previous) const {
     if (sample.scale == OrbitCache::Sample::kDisk) {
         const auto spot = ShadeDiskEvent(sample.disk, pose, previous);
         if (!spot) return false;
@@ -235,12 +236,11 @@ bool RenderSession::ResolveOrbitSample(const OrbitCache::Sample& sample, const O
                           sample.scale == OrbitCache::Sample::kOppositeSheet;
     const auto& sky = opposite ? pose.opposite_sky : pose.sky;
     SampleStarfield(sky, *direction, pixel.r, pixel.g, pixel.b);
-    if (orbit_key_->volume) {
-        const auto& layer = orbit_foreground_[&sample - orbit_samples_.data()];
-        const float transmission = std::exp(-layer.depth);
-        pixel.r = pixel.r * transmission + layer.rgb[0];
-        pixel.g = pixel.g * transmission + layer.rgb[1];
-        pixel.b = pixel.b * transmission + layer.rgb[2];
+    if (layer) {
+        const float transmission = std::exp(-layer->depth);
+        pixel.r = pixel.r * transmission + layer->rgb[0];
+        pixel.g = pixel.g * transmission + layer->rgb[1];
+        pixel.b = pixel.b * transmission + layer->rgb[2];
     }
     return true;
 }
@@ -517,7 +517,8 @@ bool RenderSession::UsesPhysicalPointDetector() const {
 }
 
 base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int height,
-                                               GeodesicTracer* tracer, PixelBlock& result) const {
+                                               GeodesicTracer* tracer, PixelBlock& result,
+                                               OrbitCache::Storage* scratch) const {
     // Reuse worker storage and clear only the active rectangle. The one-pixel
     // texture path must not initialize or copy a 1024-pixel detector buffer.
     result.x = result.y = -1;
@@ -611,10 +612,20 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                         return;
                     }
                     OrbitCache::Sample* slot = nullptr;
-                    if (orbit_) {
+                    OrbitCache::Foreground* layer = nullptr;
+                    if (scratch) {
+                        slot = &scratch->samples[current_sample];
+                        *slot = {};
+                        if (scratch->foreground) {
+                            layer = &scratch->foreground[current_sample];
+                            *layer = {};
+                        }
+                    } else if (orbit_) {
                         const auto pixel =
                             static_cast<std::size_t>(py_coord) * config_.width + px_coord;
-                        slot = &orbit_samples_[pixel * config_.samples_per_pixel + current_sample];
+                        const auto offset = pixel * config_.samples_per_pixel + current_sample;
+                        slot = &orbit_samples_[offset];
+                        if (orbit_key_->volume) layer = &orbit_foreground_[offset];
                     }
                     const bool timed_disk =
                         config_.HasDiskClock() || (slot && config_.cache_disk_events);
@@ -820,14 +831,14 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                                                                   hit.r, hit.temperature,
                                                                   hit.redshift};
                                 const auto value = ShadeDiskEvent(
-                                    event, orbit_ ? FirstOrbitPose(py_coord)
-                                                  : OrbitPose{.azimuth = 0,
-                                                              .time = config_.observer_time_m,
-                                                              .cosine = 1,
-                                                              .sine = 0,
-                                                              .weight = 1,
-                                                              .temperature_scale =
-                                                                  config_.disk_temperature_scale});
+                                    event, slot ? FirstOrbitPose(py_coord)
+                                                : OrbitPose{.azimuth = 0,
+                                                            .time = config_.observer_time_m,
+                                                            .cosine = 1,
+                                                            .sine = 0,
+                                                            .weight = 1,
+                                                            .temperature_scale =
+                                                                config_.disk_temperature_scale});
                                 if (!value) return fail_sample("invalid thermal disk radiance");
                                 if (slot) {
                                     slot->scale = OrbitCache::Sample::kDisk;
@@ -851,14 +862,13 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                                 if (slot) {
                                     if (!StoreOrbitSky(*slot, trace_result))
                                         return fail_sample("invalid orbit sky frame");
-                                    if (orbit_key_->volume && trace_result.volumetric_hit) {
-                                        auto& layer =
-                                            orbit_foreground_[slot - orbit_samples_.data()];
-                                        layer.depth = trace_result.optical_depth;
+                                    if (layer && trace_result.volumetric_hit) {
+                                        layer->depth = trace_result.optical_depth;
                                         for (int i = 0; i < 3; ++i)
-                                            layer.rgb[i] = trace_result.volumetric_emission[i];
+                                            layer->rgb[i] = trace_result.volumetric_emission[i];
                                     }
-                                    if (!ResolveOrbitSample(*slot, FirstOrbitPose(py_coord), esc))
+                                    if (!ResolveOrbitSample(*slot, FirstOrbitPose(py_coord), esc,
+                                                            layer))
                                         return fail_sample("invalid orbit sky projection");
                                 } else {
                                     esc = ShadeEscaped(trace_result);
@@ -937,7 +947,7 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
                                                             GeodesicTracer* tracer,
                                                             PixelBlock& cache) const {
     std::vector<float> pixels(static_cast<std::size_t>(tile.width) * tile.height * 4, 0);
-    if (reuse_orbit_ || orbit_poses_.size() > 1) {
+    if (reuse_orbit_ || config_.stream_orbit || orbit_poses_.size() > 1) {
         // Cold workers trace the first pose into their own map slots. Resolve
         // the remaining poses before advancing to the next pixel so no other
         // worker needs to wait on a partial map or read its neighbour's slots.
@@ -952,6 +962,14 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
             if (static_cast<std::size_t>(spp) > local.size()) overflow.resize(spp);
             colours = overflow.empty() ? local.data() : overflow.data();
         }
+        // A streamed exposure has no shared map. All samples of a
+        // pixel are consumed here before the next pixel overwrites them.
+        OrbitCache::Storage scratch;
+        if (config_.stream_orbit) {
+            scratch.samples = std::make_unique<OrbitCache::Sample[]>(spp);
+            if (orbit_key_->volume)
+                scratch.foreground = std::make_unique<OrbitCache::Foreground[]>(spp);
+        }
         std::size_t output = 0;
         for (int y = tile.y; y < tile.y + tile.height; ++y) {
             const auto& band = OrbitBandAt(y);
@@ -962,9 +980,16 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
                     return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
                                       "render cancelled");
                 if (!reuse_orbit_) {
-                    auto block = ShadeBlock(x, y, 1, 1, tracer, cache);
+                    auto block = ShadeBlock(x, y, 1, 1, tracer, cache,
+                                            config_.stream_orbit ? &scratch : nullptr);
                     if (!block) return std::unexpected(block.error());
                 }
+                const auto samples = config_.stream_orbit ? std::span(scratch.samples.get(),
+                                                                      static_cast<std::size_t>(spp))
+                                                          : orbit_samples_.subspan(slot, spp);
+                const auto* layers = config_.stream_orbit ? scratch.foreground.get()
+                                     : orbit_key_->volume ? &orbit_foreground_[slot]
+                                                          : nullptr;
                 PixelResult mean{};
                 std::array<double, 3> exposure{};
                 for (std::size_t i = 0; i < poses.size(); ++i) {
@@ -978,7 +1003,8 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
                                 return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
                                                   "render cancelled");
                             PixelResult value;
-                            if (!ResolveOrbitSample(orbit_samples_[slot + j], pose, value,
+                            if (!ResolveOrbitSample(samples[j], pose, value,
+                                                    layers ? layers + j : nullptr,
                                                     colours ? &colours[j] : nullptr))
                                 return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
                                                   "invalid cached radiance");
@@ -995,7 +1021,6 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
                         if (poses.size() == 1) break;
                         // A hold in sky orientation only needs repeated work
                         // for pixels containing evolving disk events.
-                        const auto samples = orbit_samples_.subspan(slot, spp);
                         if (std::ranges::none_of(samples, [&](const auto& event) {
                                 if (orbit_key_->metric == core::MetricId::MorrisThorne &&
                                     event.scale == OrbitCache::Sample::kOppositeSheet)

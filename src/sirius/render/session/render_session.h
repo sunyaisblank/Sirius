@@ -378,6 +378,8 @@ struct SessionConfig : SessionCamera {
     };
     std::optional<FrameTiming> frame_timing;
     std::shared_ptr<OrbitCache> orbit_cache;
+    // CPU shutter replay with one pixel of temporary events per worker.
+    bool stream_orbit = false;
     std::vector<core::OrbitingSpot> disk_spots;
     std::optional<core::DiskEmission> disk_emission;
     bool HasDiskClock() const { return disk_emission.has_value() || !disk_spots.empty(); }
@@ -640,7 +642,8 @@ class RenderSession {
     [[nodiscard]] bool UsesPhysicalPointDetector() const;
     [[nodiscard]] base::Expected<void> ShadeBlock(int x, int y, int width, int height,
                                                   backend::GeodesicTracer* tracer,
-                                                  PixelBlock& result) const;
+                                                  PixelBlock& result,
+                                                  OrbitCache::Storage* scratch = nullptr) const;
     [[nodiscard]] base::Expected<std::vector<float>> ShadeTile(const Tile& tile,
                                                                backend::GeodesicTracer* tracer,
                                                                PixelBlock& cache) const;
@@ -715,7 +718,7 @@ class RenderSession {
                                               const OrbitPose& pose,
                                               DiskScratch* previous = nullptr) const;
     [[nodiscard]] bool ResolveOrbitSample(const OrbitCache::Sample& sample, const OrbitPose& pose,
-                                          PixelResult& pixel,
+                                          PixelResult& pixel, const OrbitCache::Foreground* layer,
                                           DiskScratch* previous = nullptr) const;
     PixelBlock pixel_block_;
 

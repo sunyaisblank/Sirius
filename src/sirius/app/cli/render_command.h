@@ -47,6 +47,7 @@ class RenderCommand : public Command {
         std::shared_ptr<render::OrbitCache> orbit_cache;
         bool thermal;
         bool direct;
+        bool streamed;
     };
     int ExecuteSequence(const SiriusConfig& config, const GlobalOptions& globals);
     std::optional<std::string> sequence_path_;

@@ -154,11 +154,14 @@ base::Expected<void> RenderSession::Configure(const SessionConfig& config) {
     const bool exposure = config.frame_timing && !config.frame_timing->camera_samples.empty();
     const bool separate =
         exposure &&
-        (!config.orbit_cache ||
+        ((!config.orbit_cache && !config.stream_orbit) ||
          !std::ranges::all_of(config.frame_timing->camera_samples, [&](const auto& camera) {
              return OrbitCache::ReferenceCamera(camera, spherical, config.cache_disk_events) ==
                     OrbitCache::ReferenceCamera(config, spherical, config.cache_disk_events);
          }));
+    if (config.stream_orbit && (!exposure || separate))
+        return base::Fail(base::ErrorDomain::kConfiguration, "configure render session",
+                          "streamed shutter requires one shared camera geometry");
     if (external_step_executor_ &&
         (config.backend != RenderBackend::Vulkan || separate || device_workers_ < 1 ||
          device_workers_ > 256 || device_tile_edge_ < 1 || device_tile_edge_ > 4096))
@@ -301,7 +304,9 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
                 return "all disk spots must share timePerFrameM";
         }
     }
-    if (config.orbit_cache) {
+    if (config.stream_orbit && (config.orbit_cache || config.backend != RenderBackend::Cpu))
+        return "streamed shutter requires CPU rendering without a resident orbit cache";
+    if (config.orbit_cache || config.stream_orbit) {
         if (config.metric_id == MetricId::MorrisThorne && config.backend != RenderBackend::Cpu)
             return "Morris-Thorne orbit maps require the CPU tracer";
         if (!SupportsOrbitMap(config.metric_id) || config.point_starfield || config.ray_bundles ||
@@ -311,7 +316,7 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
                    "without bundles, Vulkan volume transfer or turbulence";
         const auto bytes = OrbitCache::RequiredBytes(
             config.width, config.height, config.samples_per_pixel, config.enable_volumetric_disk);
-        if (bytes > config.orbit_cache->Budget())
+        if (config.orbit_cache && bytes > config.orbit_cache->Budget())
             return "orbit cache requires " + std::to_string(bytes) + " bytes";
     }
     if (config.ray_bundles && config.metric_id != MetricId::Minkowski &&
@@ -987,14 +992,6 @@ base::Expected<void> RenderSession::PrepareOrbit() {
     if (external_step_executor_ && !orbit_device_)
         return base::Fail(base::ErrorDomain::kConfiguration, "prepare orbit cache",
                           "device identity is required for retained transport reuse");
-    auto& cache = *config_.orbit_cache;
-    if (cache.busy_.test_and_set())
-        return base::Fail(base::ErrorDomain::kConfiguration, "prepare orbit cache",
-                          "cache already in use by another render");
-    orbit_ = &cache;
-    // An unsuccessful request must not make Save export a different,
-    // older map that happened to survive eviction.
-    cache.exportable_ = false;
     orbit_key_ = OrbitCache::MakeKey(config_, orbit_device_);
     const auto append_pose = [&](const SessionCamera& camera, double weight) {
         const auto phi = camera.observer_azimuth;
@@ -1036,6 +1033,15 @@ base::Expected<void> RenderSession::PrepareOrbit() {
         orbit_bands_.push_back({0, 0, 0});
         append_pose(config_, 1);
     }
+    if (config_.stream_orbit) return {};
+    auto& cache = *config_.orbit_cache;
+    if (cache.busy_.test_and_set())
+        return base::Fail(base::ErrorDomain::kConfiguration, "prepare orbit cache",
+                          "cache already in use by another render");
+    orbit_ = &cache;
+    // An unsuccessful request must not make Save export a different,
+    // older map that happened to survive eviction.
+    cache.exportable_ = false;
     // A replay-only owner skipped kernel preparation. An explicit import
     // must never silently trace a different key or fall back to another map.
     if ((replay_only_ || cache.imported_) && !cache.maps_.Contains(*orbit_key_))
@@ -1103,7 +1109,7 @@ base::Expected<void> RenderSession::Initialise() {
         spot_frequencies_.push_back(*spot.Frequency(config_.black_hole_spin, config_.disk_outer_m));
     sky_ = core::SkyOrientation(config_.sky);
     opposite_sky_ = core::SkyOrientation(config_.opposite_sky);
-    if (config_.orbit_cache) {
+    if (config_.orbit_cache || config_.stream_orbit) {
         if (auto prepared = PrepareOrbit(); !prepared) return prepared;
     }
 
@@ -1126,10 +1132,10 @@ base::Expected<void> RenderSession::Initialise() {
     CameraConfig camera_config;
     camera_config.r = config_.observer_distance;
     camera_config.theta =
-        orbit_ ? orbit_key_->camera.observer_inclination : config_.observer_inclination;
-    camera_config.phi = orbit_ ? 0.0 : config_.observer_azimuth;
-    film_roll_ = core::FilmRoll(orbit_ ? orbit_key_->camera.camera_roll_degrees
-                                       : config_.camera_roll_degrees);
+        orbit_key_ ? orbit_key_->camera.observer_inclination : config_.observer_inclination;
+    camera_config.phi = orbit_key_ ? 0.0 : config_.observer_azimuth;
+    film_roll_ = core::FilmRoll(orbit_key_ ? orbit_key_->camera.camera_roll_degrees
+                                           : config_.camera_roll_degrees);
     camera_config.fov = config_.camera_fov;
     camera_config.width = config_.width;
     camera_config.height = config_.height;

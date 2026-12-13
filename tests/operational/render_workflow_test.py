@@ -645,9 +645,15 @@ class RenderWorkflowTest(unittest.TestCase):
                 offset = command.index("--frames")
                 first, end = map(int, command[offset + 1:offset + 3])
                 n = end - first
+                if first == 9:
+                    return dict(state="Planned", first=first, end=end, fps=24, camera_poses=4,
+                                pose_runs=[[1, 2], [2, 1]], spatial_runs=[[3, 1]],
+                                total_samples_per_pixel=4, trace_pose_runs=[[3, 1]],
+                                orbit_cache={"streamed_frames": 1},
+                                map_runs=[[1, "", 0], [2, key, 4]])
                 return dict(state="Planned", first=first, end=end, fps=24, camera_poses=n,
                             pose_runs=[[n, 1]], spatial_runs=[[n, 1]], total_samples_per_pixel=n,
-                            map_runs=[[n, key, 4]] if first == 5 else [[1, "", 0], [2, key, 4]])
+                            map_runs=[[n, key, 4]])
             if "--orbit-map-out" in command:
                 Path(command[command.index("--orbit-map-out") + 1]).write_bytes(b"data")
             if "--orbit-map-in" in command or "--orbit-map-out" in command:
@@ -659,11 +665,14 @@ class RenderWorkflowTest(unittest.TestCase):
             return render(command, env)
 
         with patch.object(job, "invoke", renderer):
+            args.plan_only = True
+            self.assertEqual(job.run(args)["allocations"][0]["work"], 14)
+            args.plan_only = False
             result = job.run(args)
             self.assertEqual(calls, [(5, 7), (9, 10), (10, 12)])
             self.assertEqual(result["shared_maps"], dict(selected=1, bytes=4, built=1, loaded=1))
             self.assertEqual(result["primary"]["ranges"], [(5, 7), (9, 12)])
-            self.assertEqual(result["adaptive"], dict(cached_frames=4, direct_frames=1))
+            self.assertEqual(result["adaptive"], dict(cached_frames=4, direct_frames=1, streamed_frames=1))
 
     def test_trace_cost_runs_preserve_integer_precision_and_count_shared_revisits_once(self):
         job, _ = self.sequence_fixture()
@@ -674,6 +683,11 @@ class RenderWorkflowTest(unittest.TestCase):
         priced = list(job.sample_runs(plan, trace_weight=6, shared_keys={key}))
         self.assertEqual(priced, [(1, 2, 21), (1, 2, 6), (2, 2, 36), (1, 2, 24), (3, 2, 4)])
         self.assertEqual(list(job.sample_runs(plan, trace_weight=6)), priced)
+        streamed = dict(plan, trace_pose_runs=[[2, 2], [3, 1], [3, 2]])
+        self.assertEqual(list(job.sample_runs(streamed, trace_weight=6)),
+                         [(1, 2, 21), (1, 2, 6), (2, 2, 21), (1, 2, 14), (3, 2, 4)])
+        with self.assertRaises(ValueError):
+            list(job.sample_runs(dict(plan, trace_pose_runs=[[8, 3]])))
         # A different private map can evict the old one. Price the return cold.
         other = "c" * 64
         changed = dict(plan, map_runs=[[2, key, 4], [3, other, 4], [3, key, 4]])

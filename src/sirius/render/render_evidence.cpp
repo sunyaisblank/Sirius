@@ -170,7 +170,8 @@ std::string SequenceFrameJson(const SessionConfig& config) {
                                     {"turbulence", config.enable_turbulence}};
     };
     record_disk(frame, config);
-    if (config.orbit_cache) {
+    if (config.stream_orbit) frame["streamed_orbit"] = true;
+    if (config.orbit_cache || config.stream_orbit) {
         frame["orbit_reference_azimuth_radians"] = 0.0;
         const auto reference = OrbitCache::ReferenceCamera(config, OrbitCache::Spherical(config));
         frame["orbit_reference_inclination_radians"] = reference.observer_inclination;

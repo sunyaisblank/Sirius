@@ -717,17 +717,20 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     EXPECT_FALSE(plan({"--map-runs"}).at("success").get<bool>());
     EXPECT_FALSE(
         plan({"--map-runs", "--orbit-cache-mib", "317", "--map-runs"}).at("success").get<bool>());
-    const auto adaptive = plan({"--map-runs", "--adaptive-orbit-mib", "80"});
+    const auto adaptive = plan({"--pose-runs", "--map-runs", "--adaptive-orbit-mib", "80"});
     const auto& limited = adaptive.at("orbit_cache");
     EXPECT_EQ(limited.at("direct_frames"), 2);
     EXPECT_EQ(limited.at("direct_poses"), 4);
-    EXPECT_EQ(limited.at("direct_samples_per_pixel"), 16);
-    EXPECT_EQ(limited.at("traced_samples_per_pixel_if_enabled"), 17);
+    EXPECT_EQ(limited.at("streamed_frames"), 2);
+    EXPECT_EQ(limited.at("streamed_event_bytes_per_worker"), 160);
+    EXPECT_EQ(adaptive.at("trace_pose_runs"), nlohmann::json::parse("[[1,2],[2,1],[1,2]]"));
+    EXPECT_EQ(limited.at("direct_samples_per_pixel"), 8);
+    EXPECT_EQ(limited.at("traced_samples_per_pixel_if_enabled"), 9);
     EXPECT_EQ(limited.at("peak_map_bytes_if_enabled"), 82944000);
     EXPECT_EQ(limited.at("builds_if_enabled"), 1);
     EXPECT_EQ(limited.at("hits_if_enabled"), 3);
-    EXPECT_EQ(adaptive.at("batched_shutter_frames"), 2);
-    EXPECT_EQ(adaptive.at("shutter_accumulator_bytes"), 49766400);
+    EXPECT_EQ(adaptive.at("batched_shutter_frames"), 4);
+    EXPECT_EQ(adaptive.at("shutter_accumulator_bytes"), 0);
     const auto& routes = adaptive.at("map_runs");
     ASSERT_EQ(routes.size(), 3u);
     EXPECT_EQ(routes[0], files[0]);
