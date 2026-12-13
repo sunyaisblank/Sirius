@@ -953,19 +953,15 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
         // worker needs to wait on a partial map or read its neighbour's slots.
         const int spp = config_.samples_per_pixel;
         const float inverse = 1.0f / static_cast<float>(spp);
-        // One slot per spatial sample keeps all phases of a pixel resident.
-        // Only evolving, multi-phase exposures need overflow storage.
-        std::array<DiskScratch, 8> local{};
-        std::vector<DiskScratch> overflow;
+        // Retained Vulkan work tiles can be single pixels. Keep scratch
+        // with the worker so allocations do not scale with the tile count.
         DiskScratch* colours = nullptr;
         if (orbit_key_->evolving && orbit_poses_.size() > orbit_bands_.size()) {
-            if (static_cast<std::size_t>(spp) > local.size()) overflow.resize(spp);
-            colours = overflow.empty() ? local.data() : overflow.data();
+            cache.colours.resize(spp);
+            colours = cache.colours.data();
         }
-        // A streamed exposure has no shared map. All samples of a
-        // pixel are consumed here before the next pixel overwrites them.
-        OrbitCache::Storage scratch;
-        if (config_.stream_orbit) {
+        auto& scratch = cache.events;
+        if (config_.stream_orbit && !scratch.samples) {
             scratch.samples = std::make_unique<OrbitCache::Sample[]>(spp);
             if (orbit_key_->volume)
                 scratch.foreground = std::make_unique<OrbitCache::Foreground[]>(spp);

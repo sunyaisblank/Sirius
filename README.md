@@ -402,14 +402,27 @@ for the return shot within the same invocation. The scene and backend must
 support orbit caching. Omit `--orbit-cache-mib` and native map file options
 in adaptive mode. The launcher can still manage shared files as shown below.
 
-For a CPU exposure whose full map exceeds the budget, Sirius can still
-trace each spatial sample once and reuse the event across shutter phases
-of the same pixel. This requires a common reference geometry for the frame
+When a full map exceeds the budget, the CPU and retained Vulkan renderers
+can trace each spatial sample once and reuse the event across shutter
+phases of the same pixel. This requires a common reference geometry for the frame
 centre and every phase, with multiple distinct poses in at least one band.
 The worker discards events when it advances to the next pixel. Each worker
-uses 40 bytes per spatial sample for events, or 56 with volume transfer,
+uses 40 bytes per spatial sample for events, or 56 with CPU volume transfer,
 independent of resolution. Camera moves that change ray geometry within
 the exposure still require independent traces.
+
+For example, plan the [Kerr relighting sequence](scripts/scenes/kerr-relight.json)
+at 1080p with a 32 MiB map budget. Replace `--gpu` with `--cpu` to compare
+plans. The 90 frames each trace four spatial samples per pixel and replay
+the remaining shutter phases. A 317 MiB budget fits this particular map
+and lets later frames use the first frame’s traces too.
+
+```sh
+mkdir -p renders/relight-hd
+sirius --json render --gpu -m Kerr -a 0.9 -w 1920 -h 1080 -s 4 \
+  --adaptive-orbit-mib 32 --sequence scripts/scenes/kerr-relight.json \
+  --plan-sequence --pose-runs -o 'renders/relight-hd/frame-{frame}.png'
+```
 
 In an adaptive plan, `direct_frames` counts all frames that bypass resident
 maps. Its subset `streamed_frames` uses this per-pixel reuse. The plan gives

@@ -591,10 +591,12 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
     const auto& info = device.Info();
     const bool certified_escape = CertifiedEscape(info, rung);
     std::optional<OrbitCache::Device> orbit_device;
-    if (config.orbit_cache)
+    if (config.orbit_cache || config.stream_orbit)
         orbit_device = OrbitCache::Device{info, owner.device_index, RungName(rung),
                                           certified_escape, owner.unique_identity};
-    const bool replay = orbit_device && config.orbit_cache->CanReplay(config, *orbit_device);
+    // A streamed shutter traces on the device and replays only within
+    // the active pixel. It must always prepare the transport kernels.
+    const bool replay = config.orbit_cache && config.orbit_cache->CanReplay(config, *orbit_device);
     // Reprojection only reads host samples. Keep device admission and budget
     // checks but skip kernel warm-up and schedule blocks instead of single rays.
     const auto work_edge = replay ? 32 : owner.plan.work_edge;
@@ -1013,7 +1015,8 @@ Expected<void> ValidateVulkanRenderConfig(const SessionConfig& config) {
         return Fail(ErrorDomain::kConfiguration, "validate Vulkan render configuration", *issue);
     }
     // Direct dispatch returns shaded pixels and cannot populate a host sky map.
-    if (config.orbit_cache && config.metric_id == core::MetricId::MorrisThorne)
+    if ((config.orbit_cache || config.stream_orbit) &&
+        config.metric_id == core::MetricId::MorrisThorne)
         return Fail(ErrorDomain::kConfiguration, "validate Vulkan render configuration",
                     "Morris-Thorne orbit maps require the CPU tracer");
     const SessionConfig defaults;

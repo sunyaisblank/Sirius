@@ -85,7 +85,7 @@ Sequence Options:
   --pose-runs               Include pose and spatial sample runs in a JSON sequence plan
   --orbit-map-in <file>     Verify and load a saved backend-specific map for the selected range
   --orbit-map-out <file>    Save the first completed map without overwriting
-  --adaptive-orbit-mib <MiB> Reuse maps that fit, trace larger or changing exposures directly
+  --adaptive-orbit-mib <MiB> Reuse maps that fit, stream compatible oversized shutters
   --orbit-cache-mib <MiB>   Reuse Kerr-Schild or CPU Ellis rays across compatible rotations
   --shot <name>             Render one named shot using global frame numbers
   --frames <first> <end>    Zero-based range with exclusive end (default: whole sequence)
@@ -910,10 +910,9 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         // Decide only after the entire shutter has been inspected. A direct
         // exposure must never insert an entry or evict a previous reusable view.
         const bool bypass = adaptive_orbit_ && (!single_map || bytes > orbit_budget_);
-        // A CPU worker can replay a single geometry within a pixel even
+        // A worker can replay a single geometry within a pixel even
         // when the entire map would exceed the resident budget.
-        const bool stream = bypass && !gpu_backend_requested_ && shutter_reference && single_map &&
-                            max_row_poses > 1;
+        const bool stream = bypass && shutter_reference && single_map && max_row_poses > 1;
         if (adaptive_orbit_) {
             if (!plan_sequence_) {
                 direct.push_back(bypass);

@@ -378,6 +378,14 @@ std::string VulkanRenderEvidenceJson(const SessionConfig& config, const VulkanRe
             {"read_buffer_bytes", timing.read_buffer_bytes},
             {"pipeline_creations", timing.pipeline_creations}};
     }
+    if (config.stream_orbit) {
+        evidence["streamed_orbit"] = {
+            {"reference_azimuth_radians", 0.0},
+            {"reference_inclination_radians",
+             OrbitCache::ReferenceCamera(config, OrbitCache::Spherical(config))
+                 .observer_inclination},
+            {"event_bytes_per_worker", OrbitCache::RequiredBytes(1, 1, config.samples_per_pixel)}};
+    }
     if (config.orbit_cache)
         evidence["orbit_cache"] = {
             {"reference_azimuth_radians", 0.0},

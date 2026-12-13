@@ -73,6 +73,18 @@ bool SupportsOrbitMap(core::MetricId id) {
            id == MetricId::MorrisThorne;
 }
 
+// Each phase must share the centre's reference camera. Check this before
+// opening a device even when the caller renders directly to a display.
+bool SharesOrbit(const SessionConfig& config) {
+    if (!config.frame_timing || config.frame_timing->camera_samples.empty()) return false;
+    const bool spherical = OrbitCache::Spherical(config);
+    const auto reference = OrbitCache::ReferenceCamera(config, spherical, config.cache_disk_events);
+    return std::ranges::all_of(config.frame_timing->camera_samples, [&](const auto& camera) {
+        return OrbitCache::ReferenceCamera(camera, spherical, config.cache_disk_events) ==
+               reference;
+    });
+}
+
 // A forwarding tile callback can be nested (inner retained session -> outer
 // session). Neither owner can join the thread currently executing its callback.
 struct TileCallbackFrame {
@@ -150,18 +162,9 @@ base::Expected<void> RenderSession::Configure(const SessionConfig& config) {
         return base::Fail(base::ErrorDomain::kConfiguration, "configure render session",
                           "invalid exposure row range");
     // All poses related by scene symmetries share the per-pixel events.
-    const bool spherical = OrbitCache::Spherical(config);
     const bool exposure = config.frame_timing && !config.frame_timing->camera_samples.empty();
     const bool separate =
-        exposure &&
-        ((!config.orbit_cache && !config.stream_orbit) ||
-         !std::ranges::all_of(config.frame_timing->camera_samples, [&](const auto& camera) {
-             return OrbitCache::ReferenceCamera(camera, spherical, config.cache_disk_events) ==
-                    OrbitCache::ReferenceCamera(config, spherical, config.cache_disk_events);
-         }));
-    if (config.stream_orbit && (!exposure || separate))
-        return base::Fail(base::ErrorDomain::kConfiguration, "configure render session",
-                          "streamed shutter requires one shared camera geometry");
+        exposure && !config.stream_orbit && (!config.orbit_cache || !SharesOrbit(config));
     if (external_step_executor_ &&
         (config.backend != RenderBackend::Vulkan || separate || device_workers_ < 1 ||
          device_workers_ > 256 || device_tile_edge_ < 1 || device_tile_edge_ > 4096))
@@ -304,8 +307,8 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
                 return "all disk spots must share timePerFrameM";
         }
     }
-    if (config.stream_orbit && (config.orbit_cache || config.backend != RenderBackend::Cpu))
-        return "streamed shutter requires CPU rendering without a resident orbit cache";
+    if (config.stream_orbit && (config.orbit_cache || !SharesOrbit(config)))
+        return "streamed shutter requires one shared camera geometry without a resident map";
     if (config.orbit_cache || config.stream_orbit) {
         if (config.metric_id == MetricId::MorrisThorne && config.backend != RenderBackend::Cpu)
             return "Morris-Thorne orbit maps require the CPU tracer";
@@ -381,6 +384,7 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
                 return "invalid camera shutter angle or sample count";
             auto sample = config;
             sample.frame_timing.reset();
+            sample.stream_orbit = false;
             for (const auto& camera : timing.camera_samples) {
                 if (camera.lens_type != config.lens_type) return "shutter cannot switch lens type";
                 static_cast<SessionCamera&>(sample) = camera;

@@ -378,7 +378,7 @@ struct SessionConfig : SessionCamera {
     };
     std::optional<FrameTiming> frame_timing;
     std::shared_ptr<OrbitCache> orbit_cache;
-    // CPU shutter replay with one pixel of temporary events per worker.
+    // CPU and retained Vulkan shutter replay use one pixel of events per worker.
     bool stream_orbit = false;
     std::vector<core::OrbitingSpot> disk_spots;
     std::optional<core::DiskEmission> disk_emission;
@@ -632,12 +632,21 @@ class RenderSession {
         float r = 0.0f, g = 0.0f, b = 0.0f;
     };
 
-    // Canonical screen blocks make shared detector work independent of tile
-    // scheduling. Each worker retains only one completed block, at most 1024 RGB
-    // values; storage does not grow with image size or samples per pixel.
+    struct DiskScratch {
+        core::OrbitingSpot::LocalFrequency frequency;
+        float radius = -1;
+        core::DiskEmission::RadialPair rings{};
+        float temperature = -1, redshift = 0, scale = 0;
+        PixelResult rgb;
+    };
+
+    // Each worker owns one fixed-size detector block. Shutter scratch
+    // is allocated lazily and bounded by one pixel of spatial samples.
     struct PixelBlock {
         int x = -1, y = -1, width = 0, height = 0;
         std::array<PixelResult, kPointDetectorBatchCapacity> pixels{};
+        OrbitCache::Storage events;
+        std::vector<DiskScratch> colours;
     };
     [[nodiscard]] bool UsesPhysicalPointDetector() const;
     [[nodiscard]] base::Expected<void> ShadeBlock(int x, int y, int width, int height,
@@ -707,13 +716,6 @@ class RenderSession {
     core::SkyOrientation sky_, opposite_sky_;
     bool stationary_sky_ = true, stationary_opposite_sky_ = true;
     [[nodiscard]] base::Expected<void> PrepareOrbit();
-    struct DiskScratch {
-        core::OrbitingSpot::LocalFrequency frequency;
-        float radius = -1;
-        core::DiskEmission::RadialPair rings{};
-        float temperature = -1, redshift = 0, scale = 0;
-        PixelResult rgb;
-    };
     std::optional<PixelResult> ShadeDiskEvent(const OrbitCache::DiskEvent& event,
                                               const OrbitPose& pose,
                                               DiskScratch* previous = nullptr) const;

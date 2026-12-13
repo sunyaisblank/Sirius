@@ -635,15 +635,23 @@ Frame receipts remain independent of derived cache availability.
 Adaptive sequence jobs use the native map identity to choose a rendering
 path for each frame before splitting the job. Frames spanning distinct
 geometries run without a map. Single-geometry frames that fit the budget
-use private memory or a selected shared file. An oversized CPU exposure
-can use the same reference meridian and the same weighted shutter reduction
-with a worker-local array of one pixel's events. Clear each slot before
+use private memory or a selected shared file. Oversized CPU and retained
+Vulkan exposures can use the same reference meridian and weighted shutter
+reduction with a worker-local array of one pixel's events. Clear each slot before
 projection so inactive lens samples and empty volume paths cannot inherit
 a previous pixel's radiance. Resolve every phase of the active row band
 before reusing these slots. This path neither acquires a resident map
 lease nor evicts an entry. Its map identifier is empty.
-The adaptive memory budget participates in
-the job hash. Changing worker speeds or trace cost changes only scheduling.
+
+Retained Vulkan still prepares kernels and traces on the selected device.
+Its host workers keep the event and disk shading arrays across work tiles,
+including single-pixel tiles. Completion evidence records `streamed_orbit`
+and the host event bytes per worker separately from device allocations.
+Only a resident map hit can skip device transport. Ellis maps and
+volume replay remain CPU-only.
+
+The adaptive memory budget participates in the job hash. Changing worker
+speeds or trace cost changes only scheduling.
 The launcher intersects compressed pose, row, spatial, trace and geometry
 runs without expanding the timeline. If a fresh sample costs N replay units,
 a direct frame pays the row sample count plus (N − 1) per traced sample.

@@ -880,7 +880,7 @@ def main():
                         help="select output frames of --edit, excluding END")
     parser.add_argument("--orbit-map-in", type=Path)
     parser.add_argument("--adaptive-orbit-mib", type=int, metavar="MIB",
-                        help="trace directly if a frame changes geometry or its map exceeds this MiB budget")
+                        help="reuse maps within this MiB budget and stream compatible oversized shutters")
     parser.add_argument("--trace-weight", type=int, metavar="N",
                         help="cost of tracing a sample relative to replay with --adaptive-orbit-mib")
     parser.add_argument("--plan-only", action="store_true",

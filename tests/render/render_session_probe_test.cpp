@@ -768,6 +768,7 @@ TEST(RenderSessionProbe, DiskSpotVulkanRetainsEmissionTimeOnMapHits) {
     DisplayBuffer display;
     display.Initialise(3, 3);
     auto texture = std::make_shared<StarfieldTexture>();
+    std::uint64_t traced_intervals = 0;
     for (double t : {8., 100., 65., 66., 67.}) {
         if (t == 66) config.disk_spots.push_back({8, 4, 1.7, -.3, 2.1, 2});
         if (t == 67) config.disk_emission = EmissionRings();
@@ -778,6 +779,7 @@ TEST(RenderSessionProbe, DiskSpotVulkanRetainsEmissionTimeOnMapHits) {
         config.observer_time_m = t;
         auto result = RenderVulkanToDisplay(config, display, {}, {}, {}, texture);
         ASSERT_TRUE(result) << result.error().Description();
+        if (t == 8) traced_intervals = result->accepted_intervals;
         EXPECT_EQ(result->camera_batches == 0, t != 8);
         ASSERT_NO_FATAL_FAILURE(CheckDiskComposition(config, display.SnapshotFloatData(),
                                                      DiskCompositionWitnesses(config),
@@ -789,6 +791,39 @@ TEST(RenderSessionProbe, DiskSpotVulkanRetainsEmissionTimeOnMapHits) {
     }
     EXPECT_EQ(config.orbit_cache->Builds(), 1u);
     EXPECT_EQ(config.orbit_cache->Hits(), 4u);
+    // The over-budget route should launch the same device geometry once
+    // and resolve both weighted row bands before advancing to another pixel.
+    {
+        auto scan = config;
+        auto early = config;
+        early.observer_time_m -= 35;
+        early.observer_azimuth -= .3;
+        scan.frame_timing = {2, 24, 180, {early, early, config, config, early, config}};
+        scan.frame_timing->shutter_profile = {{.1, 1}, {.4, 2}, {.9, 5}};
+        scan.frame_timing->bands = 2;
+        scan.frame_timing->readout_frames = -.75;
+        const auto replay = RenderVulkanToDisplay(scan, display, {}, {}, {}, texture);
+        ASSERT_TRUE(replay) << replay.error().Description();
+        EXPECT_EQ(replay->queue_submissions, 0u);
+        const auto expected = display.SnapshotFloatData();
+        scan.orbit_cache.reset();
+        scan.stream_orbit = true;
+        const auto streamed = RenderVulkanToDisplay(scan, display, {}, {}, {}, texture);
+        ASSERT_TRUE(streamed) << streamed.error().Description();
+        EXPECT_TRUE(streamed->retained_intervals);
+        EXPECT_GT(streamed->camera_batches, 0u);
+        EXPECT_GT(streamed->queue_submissions, 0u);
+        EXPECT_GT(traced_intervals, 0u);
+        EXPECT_EQ(streamed->accepted_intervals, traced_intervals);
+        EXPECT_EQ(display.SnapshotFloatData(), expected);
+        const auto evidence = nlohmann::json::parse(VulkanRenderEvidenceJson(scan, *streamed));
+        EXPECT_EQ(evidence.at("streamed_orbit").at("event_bytes_per_worker"), 40);
+        EXPECT_FALSE(evidence.contains("orbit_cache"));
+        scan.frame_timing->camera_samples.back().camera_fov += 1;
+        EXPECT_FALSE(ValidateVulkanRenderConfig(scan));
+        // Restore the single-pose reference for the file round trip.
+        ASSERT_TRUE(RenderVulkanToDisplay(config, display, {}, {}, {}, texture));
+    }
     if (OrbitCache::ResolveVulkanDevice()) {
         const ScopedTemporaryDirectory directory("sirius-vulkan-disk");
         const auto file = (directory.path() / "events.map").string();

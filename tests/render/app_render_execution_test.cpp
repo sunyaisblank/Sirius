@@ -721,6 +721,13 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     const auto& limited = adaptive.at("orbit_cache");
     EXPECT_EQ(limited.at("direct_frames"), 2);
     EXPECT_EQ(limited.at("direct_poses"), 4);
+#ifdef SIRIUS_HAS_VULKAN_BACKEND
+    const auto device_stream = plan({"--gpu", "--pose-runs", "--adaptive-orbit-mib", "80"});
+    ASSERT_TRUE(device_stream.at("success").get<bool>()) << device_stream.dump();
+    EXPECT_EQ(device_stream.at("orbit_cache"), limited);
+    EXPECT_EQ(device_stream.at("trace_pose_runs"), adaptive.at("trace_pose_runs"));
+    EXPECT_EQ(device_stream.at("shutter_accumulator_bytes"), 0);
+#endif
     EXPECT_EQ(limited.at("streamed_frames"), 2);
     EXPECT_EQ(limited.at("streamed_event_bytes_per_worker"), 160);
     EXPECT_EQ(adaptive.at("trace_pose_runs"), nlohmann::json::parse("[[1,2],[2,1],[1,2]]"));
