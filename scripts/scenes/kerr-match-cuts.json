@@ -1,0 +1,51 @@
+{
+  "fps": 24,
+  "shutter": {"angle": 180, "samples": 4},
+  "diskSpot": {
+    "radiusM": 9,
+    "radialSigmaM": 1.25,
+    "angularSigmaDegrees": 20,
+    "initialAzimuthDegrees": 65,
+    "temperatureRatio": 1.85,
+    "rotation": "keplerian",
+    "timePerFrameM": 1.8
+  },
+  "shots": [
+    {
+      "name": "wide",
+      "frames": 24,
+      "mass": 1, "spin": 0.9, "diskOuterM": 32,
+      "tracks": {
+        "distance": [[0, 42]], "inclination": [[0, 73]], "fov": [[0, 42]],
+        "azimuth": [[0, -32], [23, -16]], "cameraRoll": [[0, -6]]
+      }
+    },
+    {
+      "name": "nonrotating",
+      "frames": 24,
+      "mass": 1, "spin": 0, "diskOuterM": 32,
+      "tracks": {
+        "distance": [[0, 42]], "inclination": [[0, 73]], "fov": [[0, 42]],
+        "azimuth": [[0, -16], [23, 0]], "cameraRoll": [[0, -6]]
+      }
+    },
+    {
+      "name": "compact",
+      "frames": 24,
+      "mass": 1.5, "spin": 0.9, "diskOuterM": 15,
+      "tracks": {
+        "distance": [[0, 42]], "inclination": [[0, 73]], "fov": [[0, 42]],
+        "azimuth": [[0, 0], [23, 16]], "cameraRoll": [[0, -6]]
+      }
+    },
+    {
+      "name": "return",
+      "frames": 24,
+      "mass": 1, "spin": 0.9, "diskOuterM": 32,
+      "tracks": {
+        "distance": [[0, 42]], "inclination": [[0, 73]], "fov": [[0, 42]],
+        "azimuth": [[0, 16], [23, 32]], "cameraRoll": [[0, -6]]
+      }
+    }
+  ]
+}

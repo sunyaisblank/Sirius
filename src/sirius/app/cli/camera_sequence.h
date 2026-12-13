@@ -76,6 +76,8 @@ class CameraSequence {
     struct Shot {
         ShotInfo info;
         std::string lens;
+        std::optional<double> mass, spin;
+        std::optional<float> disk_outer_m;
         std::vector<Track> tracks, camera_tracks, grade_tracks;
         std::optional<Keyframes> scene_frame, camera_frame, grade_frame;
         double SceneFrame(double playback) const;

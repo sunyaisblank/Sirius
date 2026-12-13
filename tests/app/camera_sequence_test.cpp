@@ -855,12 +855,45 @@ TEST(CameraSequence, LateShutterSamplesExactlyReproduceStandaloneShot) {
                       b->SampleShutter(base, frame, i).observer.azimuth);
 }
 
+TEST(CameraSequence, PhysicalCutsResetAtBoundariesAndKeepEveryPhaseOnOneMetric) {
+    auto program = nlohmann::json::parse(R"({"fps":24,"shutter":{"samples":2,"angle":360},
+        "shots":[{"name":"a","frames":1,"mass":2,"spin":0.9,"diskOuterM":40,
+                  "tracks":{"azimuth":[[0,20]]}},
+                 {"name":"b","frames":1,"tracks":{"azimuth":[[0,30]]}}]})");
+    auto parse = [&] {
+        std::istringstream input(program.dump());
+        return CameraSequence::Read(input);
+    };
+    const auto sequence = parse();
+    ASSERT_TRUE(sequence) << sequence.error();
+    auto base = SiriusConfig::Defaults();
+    base.metric.name = "Kerr";
+    for (int i = 0; i < 2; ++i) {
+        const auto a = sequence->SampleShutter(base, 0, i);
+        EXPECT_EQ(a.metric.mass, 2);
+        EXPECT_EQ(a.metric.spin, .9);
+        EXPECT_EQ(a.metric.disk_outer_m, 40);
+        const auto b = sequence->SampleShutter(base, 1, i);
+        EXPECT_EQ(b.metric.mass, base.metric.mass);
+        EXPECT_EQ(b.metric.spin, base.metric.spin);
+        EXPECT_EQ(b.metric.disk_outer_m, base.metric.disk_outer_m);
+    }
+    program["diskEmission"] = nlohmann::json::parse(
+        R"({"timePerFrameM":1,"rings":[{"radiusM":30,"temperatureRatioM":[[0,1]]}]})");
+    EXPECT_FALSE(parse());
+    program["shots"][1]["diskOuterM"] = 30;
+    EXPECT_TRUE(parse());
+}
+
 TEST(CameraSequence, RejectsAmbiguousOrInvalidShotLists) {
     for (
         const auto* shots :
         {"[]", "{}", "[null]", R"([{"frames":1,"tracks":{"fov":[[0,40]]}}])",
          R"([{"name":"","frames":1,"tracks":{"fov":[[0,40]]}}])",
          R"([{"name":"a","frames":1,"tracks":{"fov":[[1,40]]}}])",
+         R"([{"name":"a","frames":1,"spin":1,"tracks":{"fov":[[0,40]]}}])",
+         R"([{"name":"a","frames":1,"mass":false,"tracks":{"fov":[[0,40]]}}])",
+         R"([{"name":"a","frames":1,"diskOuterM":11,"tracks":{"fov":[[0,40]]}}])",
          R"([{"name":"a","frames":1,"lensModel":"other","tracks":{"fov":[[0,40]]}}])",
          R"([{"name":"a","frames":1,"extra":true,"tracks":{"fov":[[0,40]]}}])",
          R"([{"name":"a","frames":1,"shutter":false,"tracks":{"fov":[[0,40]]}}])",

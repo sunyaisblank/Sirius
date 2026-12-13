@@ -179,6 +179,7 @@ set_tests_properties(
     CameraSequence.WeightedShutterSamplesShareCameraAndDiskTiming
     CameraSequence.CutsKeepLocalTracksOpticsAndShuttersIndependent
     CameraSequence.LateShutterSamplesExactlyReproduceStandaloneShot
+    CameraSequence.PhysicalCutsResetAtBoundariesAndKeepEveryPhaseOnOneMetric
     CameraSequence.RejectsAmbiguousOrInvalidShotLists
     CameraSequence.MonotoneRunsShareSpeedOnUnevenKeysAndStopAtTurns
     CameraSequence.BezierControlsUsePhysicalValuesAtFractionalTime

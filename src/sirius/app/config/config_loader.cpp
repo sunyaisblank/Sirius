@@ -368,22 +368,20 @@ std::vector<std::string> ConfigLoader::Validate(const SiriusConfig& config) {
         }
     }
 
-    constexpr double kMinMass = 0.1;
-    constexpr double kMaxMass = 100.0;
     const bool uses_mass = metric_id.has_value() && core::MetricUsesMass(*metric_id);
     if (finite(config.metric.mass, "metric.mass")) {
         if (metric_id.has_value() && !uses_mass && config.metric.mass != 0.0) {
             errors.push_back("metric.mass must be zero for metrics without a mass parameter");
         } else if ((!metric_id.has_value() || uses_mass) &&
-                   (config.metric.mass < kMinMass || config.metric.mass > kMaxMass)) {
+                   (config.metric.mass < MetricConfig::kMinMass ||
+                    config.metric.mass > MetricConfig::kMaxMass)) {
             errors.push_back("metric.mass must be between 0.1 and 100 (geometric units)");
         }
     }
 
     // Spin a/M capped at the near-extremal limit; extremal Kerr is singular.
-    constexpr double kMaxSpin = 0.998;
     if (finite(config.metric.spin, "metric.spin") &&
-        (config.metric.spin < 0 || config.metric.spin > kMaxSpin)) {
+        (config.metric.spin < 0 || config.metric.spin > MetricConfig::kMaxSpin)) {
         errors.push_back("metric.spin must be between 0 and 0.998 (near-extremal limit)");
     }
 

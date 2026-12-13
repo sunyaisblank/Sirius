@@ -251,8 +251,26 @@ std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& in
                 "either shots or "
                 "frames and tracks");
 
+        // The heating program is shared. It must fit every shot, including
+        // those inheriting the caller's extent. Avoid rescanning every ring
+        // and spot at every cut.
+        if (timeline && root.at("shots").is_array() && !root.at("shots").empty()) {
+            double common = core::kDiskEscapeFloorM;
+            for (const auto& entry : root.at("shots")) {
+                if (!entry.contains("diskOuterM")) {
+                    common = std::min(common, outer_m);
+                    continue;
+                }
+                const auto& radius = entry.at("diskOuterM");
+                if (!TrackValue(radius) || !core::ValidDiskOuterM(radius.get<float>()))
+                    return std::unexpected("shot diskOuterM must be greater than 11 and below 200");
+                common = std::min(common, static_cast<double>(radius.get<float>()));
+            }
+            outer_m = common;
+        }
         CameraSequence sequence;
-        if (root.contains("diskSpot")) sequence.spots_.push_back(ParseSpot(root.at("diskSpot"), outer_m));
+        if (root.contains("diskSpot"))
+            sequence.spots_.push_back(ParseSpot(root.at("diskSpot"), outer_m));
         if (root.contains("diskSpots")) {
             const auto& profiles = root.at("diskSpots");
             if (!profiles.is_array() || profiles.empty())
@@ -288,12 +306,31 @@ std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& in
                 if (!entry.is_object() || !entry.contains("name") ||
                     !entry.at("name").is_string() || !entry.contains("frames") ||
                     !entry.contains("tracks") ||
-                    entry.size() != 3u + entry.contains("shutter") + entry.contains("lensModel"))
+                    entry.size() != 3u + entry.contains("shutter") + entry.contains("lensModel") +
+                                        entry.contains("mass") + entry.contains("spin") +
+                                        entry.contains("diskOuterM"))
                     throw std::invalid_argument(
-                        "expected name, frames, tracks and optional lensModel and shutter");
+                        "expected name, frames, tracks and optional mass, spin, diskOuterM, "
+                        "lensModel and shutter");
                 shot.info.name = entry.at("name").get<std::string>();
                 if (shot.info.name.empty() || !names_seen.insert(shot.info.name).second)
                     throw std::invalid_argument("shot names must be nonempty and unique");
+                if (entry.contains("mass")) {
+                    const auto& value = entry.at("mass");
+                    if (!TrackValue(value) || value.get<double>() < MetricConfig::kMinMass ||
+                        value.get<double>() > MetricConfig::kMaxMass)
+                        throw std::invalid_argument("shot mass must be between 0.1 and 100");
+                    shot.mass = value.get<double>();
+                }
+                if (entry.contains("spin")) {
+                    const auto& value = entry.at("spin");
+                    if (!TrackValue(value) || value.get<double>() < 0 ||
+                        value.get<double>() > MetricConfig::kMaxSpin)
+                        throw std::invalid_argument("shot spin must be between 0 and 0.998");
+                    shot.spin = value.get<double>();
+                }
+                if (entry.contains("diskOuterM"))
+                    shot.disk_outer_m = entry.at("diskOuterM").get<float>();
                 if (entry.contains("lensModel")) {
                     shot.lens = entry.at("lensModel").get<std::string>();
                     if (!core::ParseLensType(shot.lens))
@@ -620,6 +657,9 @@ double CameraSequence::Shot::SceneFrame(double playback) const {
 SiriusConfig CameraSequence::Shot::Evaluate(const SiriusConfig& base, double local_frame,
                                             double offset, PoseTiming* timing) const {
     SiriusConfig config = base;
+    if (mass) config.metric.mass = *mass;
+    if (spin) config.metric.spin = *spin;
+    if (disk_outer_m) config.metric.disk_outer_m = *disk_outer_m;
     if (!lens.empty()) {
         config.observer.lens_model = lens;
         ApplyCompatibleLensDefaults(config.observer);

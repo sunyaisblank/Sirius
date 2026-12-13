@@ -741,9 +741,16 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     std::optional<render::OrbitCache::Device> map_device;
     std::optional<render::SessionConfig> map_scene;
     std::vector<std::tuple<int, std::string, std::uint64_t>> map_runs;
-    render::OrbitMapSet<std::pair<render::SessionCamera, int>, Estimate> maps(orbit_budget_);
+    struct View {
+        render::SessionCamera camera;
+        int spp;
+        double mass, spin;
+        float outer;
+        bool operator==(const View&) const = default;
+    };
+    render::OrbitMapSet<View, Estimate> maps(orbit_budget_);
     std::optional<std::string> cache_issue;
-    bool spherical = false, thermal = false;
+    bool spherical = false, mixed_symmetry = false, thermal = false;
     int shutter_frames = 0, batched_frames = 0, scanned_frames = 0;
     std::uint64_t accumulator_bytes = 0;
     std::vector<std::pair<int, int>> row_pose_runs;
@@ -770,39 +777,14 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             return fail("orbit map requires an existing destination directory and filename");
         destination = parent / path.filename();
     }
-    if (orbit_budget_ || plan_sequence_ || sequence->HasDiskClock()) {
-        auto session = MakeSessionConfig(sample(first));
-        if (!session) return fail(session.error().Description());
-        session->disk_spots = sequence->DiskSpots();
-        session->disk_emission = sequence->DiskEmission();
-        thermal = sequence->AnimatesTemperature() && !session->enable_volumetric_disk &&
-                  (session->metric_id == core::MetricId::Kerr ||
-                   session->metric_id == core::MetricId::Schwarzschild);
-        session->cache_disk_events = thermal;
-        if (auto issue = render::SessionConfigIssue(*session)) return fail(*issue);
-        spherical = render::OrbitCache::Spherical(*session);
-        // A plan can price an optional map without allocating it.
-        orbit_cache = std::make_shared<render::OrbitCache>(
-            orbit_budget_ ? orbit_budget_ : std::numeric_limits<std::size_t>::max());
-        // Validate scene eligibility separately from the per-frame size check.
-        session->orbit_cache =
-            adaptive_orbit_
-                ? std::make_shared<render::OrbitCache>(std::numeric_limits<std::size_t>::max())
-                : orbit_cache;
-        cache_issue = render::SessionConfigIssue(*session);
-        if (cache_issue && orbit_budget_) return fail(*cache_issue);
-        if (!orbit_budget_) orbit_cache.reset();
-        if (map_runs_) {
-            map_scene = std::move(*session);
+    if (orbit_budget_) orbit_cache = std::make_shared<render::OrbitCache>(orbit_budget_);
 #ifdef SIRIUS_HAS_VULKAN_BACKEND
-            if (gpu_backend_requested_) {
-                auto device = render::OrbitCache::ResolveVulkanDevice();
-                if (!device) return fail(device.error().Description());
-                map_device = std::move(*device);
-            }
-#endif
-        }
+    if (map_runs_ && gpu_backend_requested_) {
+        auto device = render::OrbitCache::ResolveVulkanDevice();
+        if (!device) return fail(device.error().Description());
+        map_device = std::move(*device);
     }
+#endif
 
     // Check every requested sample, including coupled intermediate lens and speed
     // constraints, before spending any render work. Keep only one frame in memory.
@@ -820,16 +802,42 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             map_bytes = std::max(map_bytes, bytes);
         }
         const auto& info = sequence->ShotAt(index);
-#ifdef SIRIUS_HAS_VULKAN_BACKEND
-        // Lens capability can change at a cut. Check each selected shot before writing any frame.
-        if (gpu_backend_requested_ && (index == first || index == info.first)) {
-            const auto session = MakeSessionConfig(shot);
+        // A cut can move the ISCO past a spot, change the symmetry group
+        // or select a lens unavailable on the requested backend.
+        if (index == first || index == info.first) {
+            auto session = MakeSessionConfig(shot);
             if (!session) return fail(session.error().Description());
-            if (auto compatible = render::ValidateVulkanRenderConfig(*session); !compatible)
-                return fail("frame " + std::to_string(index) + ": " +
-                            compatible.error().Description());
-        }
+            session->disk_spots = sequence->DiskSpots();
+            session->disk_emission = sequence->DiskEmission();
+            thermal = sequence->AnimatesTemperature() && !session->enable_volumetric_disk &&
+                      (session->metric_id == core::MetricId::Kerr ||
+                       session->metric_id == core::MetricId::Schwarzschild);
+            session->cache_disk_events = thermal;
+            if (auto issue = render::SessionConfigIssue(*session))
+                return fail("frame " + std::to_string(index) + ": " + *issue);
+#ifdef SIRIUS_HAS_VULKAN_BACKEND
+            if (gpu_backend_requested_) {
+                if (auto compatible = render::ValidateVulkanRenderConfig(*session); !compatible)
+                    return fail("frame " + std::to_string(index) + ": " +
+                                compatible.error().Description());
+            }
 #endif
+            if ((orbit_budget_ || plan_sequence_) && !cache_issue) {
+                // Map size is checked per frame above. Price any eligible
+                // scene even if the first adaptive frame must trace directly.
+                session->orbit_cache = std::make_shared<render::OrbitCache>(
+                    std::numeric_limits<std::size_t>::max());
+                cache_issue = render::SessionConfigIssue(*session);
+                if (cache_issue && orbit_budget_) return fail(*cache_issue);
+            }
+            const bool next = render::OrbitCache::Spherical(*session);
+            if (index != first && spherical != next) mixed_symmetry = true;
+            spherical = next;
+            if (map_runs_) map_scene = std::move(*session);
+        }
+        const auto view = [&](const render::SessionCamera& camera) {
+            return View{camera, spp, shot.metric.mass, shot.metric.spin, shot.metric.disk_outer_m};
+        };
         if (info.shutter.PoseCount() > 1 && shot.color_mode != "TrueColor")
             return fail("camera shutter requires TrueColor radiance");
         if (info.shutter.bands > shot.render.height)
@@ -887,7 +895,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
                 else if (*first_reference != reference)
                     single_map = false;
             }
-            if (!adaptive_orbit_ && !maps.Select({reference, spp}, bytes)) {
+            if (!adaptive_orbit_ && !maps.Select(view(reference), bytes)) {
                 ++builds;
                 map_samples += spp;
             }
@@ -902,7 +910,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
                 ++direct_frames;
                 direct_poses += poses - before;
                 direct_samples += static_cast<std::uint64_t>(max_row_poses) * spp;
-            } else if (plan_sequence_ && !maps.Select({*first_reference, spp}, bytes)) {
+            } else if (plan_sequence_ && !maps.Select(view(*first_reference), bytes)) {
                 ++builds;
                 map_samples += spp;
             }
@@ -919,7 +927,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             FileIdentity unavailable{};
             auto& file = single_map && !bypass ? maps.Current().file : unavailable;
             if (single_map && !bypass && file.first.empty()) {
-                static_cast<render::SessionCamera&>(*map_scene) = maps.CurrentKey().first;
+                static_cast<render::SessionCamera&>(*map_scene) = maps.CurrentKey().camera;
                 map_scene->samples_per_pixel = spp;
                 file = render::OrbitCache::FileIdentity(*map_scene, map_device);
             }
@@ -962,7 +970,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     if (load_map_) {
         auto session = MakeSessionConfig(sample(first));
         if (!session) return fail(session.error().Description());
-        static_cast<render::SessionCamera&>(*session) = maps.CurrentKey().first;
+        static_cast<render::SessionCamera&>(*session) = maps.CurrentKey().camera;
         session->disk_spots = sequence->DiskSpots();
         session->disk_emission = sequence->DiskEmission();
         session->cache_disk_events = thermal;
@@ -978,7 +986,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         if (cache_issue) {
             cache["reason"] = *cache_issue;
         } else {
-            cache["symmetry"] = spherical ? "spherical" : "axial";
+            cache["symmetry"] = mixed_symmetry ? "mixed" : spherical ? "spherical" : "axial";
             cache["map_bytes"] = map_bytes;
             cache["minimum_mib"] = mib;
             cache["peak_map_bytes_if_enabled"] = maps.PeakBytes();

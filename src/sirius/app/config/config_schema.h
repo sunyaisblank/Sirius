@@ -34,6 +34,9 @@ struct RenderConfig {
 };
 
 struct MetricConfig {
+    static constexpr double kMinMass = 0.1;
+    static constexpr double kMaxMass = 100.0;
+    static constexpr double kMaxSpin = 0.998;
     std::string name = "Schwarzschild";
     double mass = 1.0;  // Geometric coordinate length; zero when M is not a parameter.
     double spin = 0.0;

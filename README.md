@@ -960,7 +960,8 @@ model on Kerr and Schwarzschild TrueColor thin disks with texture skies.
 #### Disk extent
 
 Set `--disk-outer-m` or `metric.diskOuterM` in a settings file to move the
-physical outer edge for a still or an entire sequence. The default is 20 M.
+physical outer edge for a still or the default for a sequence. The default
+is 20 M.
 Use a value greater than 11 and below 200. This leaves more than one
 maximum device step between the largest retrograde ISCO and the outer
 edge and keeps the disk inside the minimum escape sphere. Changing the
@@ -1235,6 +1236,38 @@ determines the timeline length. Each shot starts from the original still
 settings, so a track in one shot cannot alter the next. An optional
 `lensModel` selects `Pinhole`, `ThinLens`, `Fisheye` or `Equirectangular`. Switching
 away from ThinLens resets its optical settings before applying tracks.
+
+**Changing physical parameters at cuts.** A shot can override `mass`
+(geometric M), `spin` (a/M), and `diskOuterM` (outer radius in M).
+Place these numbers alongside `name` and `frames`. Every shutter phase
+uses the same stationary metric. A cut compares separate physical scenes.
+The metric family stays fixed and the next shot inherits the original
+command settings unless it supplies its own overrides.
+
+The [Kerr comparison](scripts/scenes/kerr-match-cuts.json) follows an
+orbiting hot spot through four one-second shots. The second shot sets
+spin to zero, the third increases the mass and narrows the disk, and
+the last returns to the first geometry. Observer distance stays in
+coordinate units. Disk radii and emission times scale with each shot's
+mass. Shared rings and spots must fit every outer edge. Sirius checks
+spot centres against the ISCO of each selected shot before publishing
+frames.
+
+```bash
+mkdir -p renders/kerr-match-cuts
+sirius render --cpu -m Kerr --disk-temperature 5800 --sky-gain 0.24 \
+  --exposure 0.68 --bloom 0.1 -w 640 -h 320 -s 4 --tile-size 16 \
+  --orbit-cache-mib 96 --sequence scripts/scenes/kerr-match-cuts.json \
+  -o 'renders/kerr-match-cuts/frame-{frame}.png'
+python3 scripts/assemble-sequence.py 'renders/kerr-match-cuts/frame-{frame}.png' \
+  --frames 0 96 --fps 24 -o renders/kerr-match-cuts/preview.png
+```
+
+At this resolution each map needs 31.25 MiB. A 96 MiB budget keeps
+three maps resident for the return shot. With 32 MiB the return shot
+rebuilds its map. If a disk-free sequence switches between spherical
+and axial symmetry, the JSON plan reports `orbit_cache.symmetry` as
+`mixed` and prices each shot using its own symmetry.
 
 **Full-sphere panoramas.** Use `--lens Equirectangular --fov 180`
 with a 2:1 frame for a complete sphere. The centre looks forward and the

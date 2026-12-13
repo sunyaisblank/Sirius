@@ -595,6 +595,33 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     EXPECT_EQ(cut.at("camera_poses"), 2);
     EXPECT_EQ(cut.at("orbit_cache").at("builds_if_enabled"), 1);
 
+    std::ofstream(program) << R"({"fps":24,"shots":[
+        {"name":"start","frames":1,"tracks":{"azimuth":[[0,0]]}},
+        {"name":"spin","frames":1,"spin":0.9,"tracks":{"azimuth":[[0,0]]}},
+        {"name":"mass","frames":1,"mass":2,"tracks":{"azimuth":[[0,0]]}},
+        {"name":"outer","frames":1,"diskOuterM":48,"tracks":{"azimuth":[[0,0]]}},
+        {"name":"return","frames":1,"tracks":{"azimuth":[[0,0]]}}]})";
+    const auto cuts = plan({"-a", "0", "--map-runs", "--adaptive-orbit-mib", "1266"});
+    ASSERT_TRUE(cuts.at("success").get<bool>()) << cuts.dump();
+    EXPECT_EQ(cuts.at("orbit_cache").at("builds_if_enabled"), 4);
+    EXPECT_EQ(cuts.at("orbit_cache").at("hits_if_enabled"), 1);
+    const auto& identities = cuts.at("map_runs");
+    ASSERT_EQ(identities.size(), 5u);
+    EXPECT_EQ(identities[0], identities[4]);
+    for (int i = 0; i < 4; ++i) {
+        for (int j = 0; j < i; ++j) EXPECT_NE(identities[i][1], identities[j][1]);
+    }
+    const auto mixed = plan({"-a", "0", "--no-disk", "--frames", "0", "3"});
+    EXPECT_EQ(mixed.at("orbit_cache").at("symmetry"), "mixed");
+    EXPECT_FALSE(
+        plan({"--orbit-cache-mib", "1266", "--orbit-map-out", file}).at("success").get<bool>());
+    std::ofstream(program) << R"({"fps":24,"diskSpot":{"radiusM":4,"radialSigmaM":1,
+        "angularSigmaDegrees":20,"initialAzimuthDegrees":90,"temperatureRatio":2,"timePerFrameM":1},
+        "shots":[{"name":"fast","spin":0.9,"frames":1,"tracks":{"azimuth":[[0,0]]}},
+                 {"name":"slow","spin":0,"frames":1,"tracks":{"azimuth":[[0,0]]}}]})";
+    EXPECT_TRUE(plan({"--shot", "fast"}).at("success").get<bool>());
+    EXPECT_FALSE(plan({}).at("success").get<bool>());
+
     // An uncached readout shades only its own rows. Each distinct field of
     // view would instead need an entire map if caching were enabled.
     std::ofstream(program) << R"({"fps":24,"frames":3,
