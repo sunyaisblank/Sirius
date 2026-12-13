@@ -1142,6 +1142,42 @@ TEST(KerrFiniteImage, DensePhotonOrbitSurvivesStepRetryAndClockChanges) {
     }
 }
 
+TEST(KerrFiniteImage, TailFittedStepsMatchFreshDenseTransport) {
+    namespace image = relativity::kerr_image_detail;
+    for (double a : {-.998, .9}) {
+        const double aa = a * a, L = 3, B = 25, K = B + 2 * a * L + aa;
+        const image::Constants c{a, L, K, B, aa - B, aa * ((a + L) * (a + L) - K)};
+        for (double sign : {-1., 1.}) {
+            image::State s{.125, sign * std::sqrt(c.Radial(.125)), {1, 0, 0}, {0, 3, 4}, .2, -7};
+            ASSERT_TRUE(c.Consistent(s));
+            for (bool clock : {true, false}) {
+                image::Segment trial, fresh;
+                // Find the first failed trial to exercise a fractional
+                // reduction independently of spin and clock stiffness.
+                double h = .01;
+                while (h < .2 && trial.Prepare(s, c, h, clock)) h *= 1.1;
+                ASSERT_LT(h, .2);
+                ASSERT_TRUE(trial.FitStep(s, c, clock));
+                EXPECT_GT(trial.h, .5 * h);
+                EXPECT_LT(trial.h, h);
+                ASSERT_TRUE(fresh.Prepare(s, c, trial.h, clock));
+                for (double phase : {.125, .5, .875, 1.}) {
+                    const auto point = trial.At(phase), reference = fresh.At(phase);
+                    EXPECT_TRUE(c.Consistent(point));
+                    EXPECT_NEAR(point.u, reference.u, 1e-14);
+                    EXPECT_NEAR(point.w, reference.w, 1e-14);
+                    EXPECT_NEAR(point.twist, reference.twist, 1e-14);
+                    EXPECT_NEAR(point.time, reference.time, 1e-11);
+                    for (int axis = 0; axis < 3; ++axis) {
+                        EXPECT_NEAR(point.n[axis], reference.n[axis], 1e-14);
+                        EXPECT_NEAR(point.v[axis], reference.v[axis], 1e-13);
+                    }
+                }
+            }
+        }
+    }
+}
+
 TEST(KerrFiniteImage, HalfStepsMatchFreshRotatingSeries) {
     namespace image = relativity::kerr_image_detail;
     for (double a : {-.998, .9}) {

@@ -716,9 +716,9 @@ std::string OrbitCache::MapHeader(const Key& key) {
         out << "ellis-v2 " << std::hexfloat << key.throat_radius << ' '
             << (key.topology == WormholeTopology::TwoSheet ? "two " : "one ");
     else if (!key.device && key.metric == core::MetricId::Kerr)
-        out << (!key.disk      ? "kerr-image-v1 "
-                : key.evolving ? "kerr-retarded-v2 "
-                               : "kerr-stationary-v1 ");
+        out << (!key.disk      ? "kerr-image-v2 "
+                : key.evolving ? "kerr-retarded-v3 "
+                               : "kerr-stationary-v2 ");
     else if (!key.device && key.metric == core::MetricId::Schwarzschild && key.disk)
         out << "schwarzschild-disk-v1 ";
     else if (key.spherical)

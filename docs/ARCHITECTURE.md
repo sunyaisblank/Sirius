@@ -347,13 +347,27 @@ Timed CPU Kerr maps use a distinct solver version for these steps.
 Degree-18 local Taylor expansions supply dense positions and derivatives.
 Each convolution has a compile-time extent and sums products in ascending
 coefficient order. The angular force and ingoing clock share the coefficients
-of n_z². A spatial tail that already exceeds the combined tolerance rejects
-the step before twist and clock evaluation, since their contributions cannot
-reduce the tail.
-Check the last two terms and the radial, angular and normalisation
-constraints before accepting a step. Bound the angular step to isolate
-successive equatorial crossings. Search for the first opaque hit and
-localise escape on the finite Cartesian sphere. Both searches retain the
+of n_z². The CPU sky and thin-disk solver caps the trial angular advance
+at 0.6 radians under the bound on the vertical oscillation rate. Successive
+equatorial crossings require at least π radians under that same bound.
+A separate inward cap limits the change near the horizon.
+
+Check the sum of the absolute terms of degrees 17 and 18 in each series.
+The combined spatial and twist limit is 2×10⁻¹⁴. The clock limit is
+10⁻¹² × (1 + |t₁|), where t₁ is the first-order clock coefficient.
+For a rejected trial let R be the larger ratio of tail to limit. Reducing
+the step by a factor f scales each coefficient of degree i by fⁱ. The
+spatial tail ratio falls to at most f¹⁷ times its old value. The clock
+limit can decrease by a factor f, so f¹⁶ bounds the change in both ratios.
+For 1 ≤ R < 2¹⁶, choose the next strictly larger power of two 2ᵉ and
+try f = 2^(−e/16). Recheck the tails, horizon and conserved quantities
+before accepting the endpoint. Larger overruns and further retries use
+binary halving. Nonfinite expansions require fresh evaluation. Volume
+quadrature keeps its original 0.45 angular cap and binary retries because
+it uses the accepted intervals as integration cells.
+
+Search for the first opaque hit and localise escape on the finite
+Cartesian sphere. Both searches retain the
 midpoint of a sign bracket on the same 2⁻⁵² grid as 52 bisections. Up to
 eight secant estimates use the last two evaluations. Each probe stays at
 least one grid interval inside the bracket. A flat secant, an estimate
@@ -635,7 +649,7 @@ The v1 header encodes the requested key with exact hexadecimal floating
 point values. Each 40-byte little-endian record starts with a binary64
 scale. In axial maps positive values carry three binary64 direction
 components and shear. The spherical record format uses `spherical-v2`
-for CPU Schwarzschild sky maps. The `kerr-image-v1` tag binds CPU
+for CPU Schwarzschild sky maps. The `kerr-image-v2` tag binds CPU
 Kerr maps, including zero spin. Other spherical Kerr-Schild maps use
 `spherical-v1`. Its positive scale is h and its payload holds
 two octahedral direction pairs for n and v, each coordinate a binary64

@@ -184,33 +184,65 @@ struct Segment {
             }
         };
         ForCoefficients(transport, indices);
-        return Accurate();
+        return Error().Accurate();
     }
 
-    bool Accurate() const {
+    struct Tails {
+        double spatial, temporal, clock_limit;
+        bool Accurate() const { return spatial < 2e-14 && temporal < clock_limit; }
+    };
+
+    Tails Error() const {
         const auto tail = [](const Series& p) {
             return std::abs(p[order]) + std::abs(p[order - 1]);
         };
-        const double spatial_tail = tail(x) + tail(y) + tail(z) + tail(u);
-        return spatial_tail + tail(twist) < 2e-14 && tail(time) < 1e-12 * (1 + std::abs(time[1]));
+        return {tail(x) + tail(y) + tail(z) + tail(u) + tail(twist), tail(time),
+                1e-12 * (1 + std::abs(time[1]))};
     }
 
-    // Every coefficient of degree i is homogeneous in h^i, including
-    // twist and the regular part of the clock. Halving the trial step
-    // therefore requires only exact binary rescaling, with the same
-    // initial state, branch, error bounds and endpoint checks.
+    // For a step reduced by f in (0,1), both tail terms fall by at
+    // least f^(order-1). The clock tolerance shrinks by at most one
+    // additional power. Round the error ratio up to a power of two
+    // and recheck the scaled series before using it.
+    bool FitStep(const State& s, const Constants& c, bool clock) {
+        const auto error = Error();
+        const double ratio = std::max(error.spatial / 2e-14, error.temporal / error.clock_limit);
+        if (!std::isfinite(ratio) || !std::isfinite(error.temporal) || !(ratio >= 1))
+            return Retry(s, c, clock);
+        int exponent;
+        std::frexp(ratio, &exponent);
+        // A larger overrun may reflect a singular trial. Use the
+        // original binary retry path outside the tabulated range.
+        constexpr int bins = order - 2;
+        if (exponent > bins) return Retry(s, c, clock);
+        static const auto factors = [] {
+            std::array<Series, bins> table{};
+            for (int i = 0; i < bins; ++i)
+                table[i] = Powers(std::exp2(-double(i + 1) / bins));
+            return table;
+        }();
+        return Rescale(factors[exponent - 1]);
+    }
+
+    static constexpr Series Powers(double factor) {
+        Series values{};
+        values[0] = 1;
+        for (int i = 1; i <= order; ++i) values[i] = factor * values[i - 1];
+        return values;
+    }
+
     bool Retry(const State& s, const Constants& c, bool clock) {
-        // A nonfinite expansion cannot be recovered by scaling.
         if (!std::isfinite(std::abs(u[order]) + std::abs(x[order]) + std::abs(y[order]) +
                            std::abs(z[order]) + std::abs(twist[order]) + std::abs(time[order])))
             return Prepare(s, c, h * .5, clock);
-        h *= .5;
-        static constexpr auto factors = [] {
-            Series values{};
-            values[0] = 1;
-            for (int i = 1; i <= order; ++i) values[i] = .5 * values[i - 1];
-            return values;
-        }();
+        static constexpr auto halves = Powers(.5);
+        return Rescale(halves);
+    }
+
+    // Every coefficient of degree i is homogeneous in h^i, including
+    // twist and the regular part of the clock.
+    bool Rescale(const Series& factors) {
+        h *= factors[1];
         for (int i = 1; i <= order; ++i) {
             const double scale = factors[i];
             u[i] *= scale;
@@ -220,7 +252,7 @@ struct Segment {
             twist[i] *= scale;
             time[i] *= scale;
         }
-        return Accurate();
+        return Error().Accurate();
     }
 
     State At(double f) const {
@@ -396,13 +428,18 @@ template <class Visitor = std::nullptr_t>
             return KerrImageEvent{};
         // z'' = (a²-B-2a²z²)z bounds successive zeros at least pi/rate
         // apart. Keep each step well below that spacing.
-        double h = .45 / rate;
+        // Volume quadrature uses the accepted segments as integration
+        // cells. Preserve its existing mesh and binary retries.
+        double h = (volume ? .45 : .6) / rate;
         const bool clock = disk && timing == KerrDiskTime::Retarded &&
                            !(s.w > 0 && s.u < mass / outer && s.u < .04);
         if (s.w < 0) h = std::min(h, .45 * (horizon - s.u));
         if (!(h > 0)) return {};
         State next{};
         bool accurate = segment.Prepare(s, c, h, clock);
+        if constexpr (!volume) {
+            if (!accurate) accurate = segment.FitStep(s, c, clock);
+        }
         for (int attempt = 1;; ++attempt) {
             if (accurate) {
                 next = segment.End();

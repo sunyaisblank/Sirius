@@ -1498,6 +1498,7 @@ set_tests_properties(
     KerrFiniteImage.HalfStepsMatchFreshRotatingSeries
     KerrFiniteImage.RadialClockMatchesExactTravelAcrossLargeRadiusRatios
     KerrFiniteImage.RotatingLaunchesMatchIndependentSeparatedTransport
+    KerrFiniteImage.TailFittedStepsMatchFreshDenseTransport
     MorrisThorneTracerTest.CentralRayTerminatesAtExplicitThroatBoundary
     MorrisThorneTracerTest.DeflectionFallsQuadraticallyWithImpactParameter
     MorrisThorneTracerTest.EdgeRayEscapes

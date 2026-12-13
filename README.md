@@ -598,7 +598,7 @@ Rebuild older disk-free zero-spin maps that predate this projection.
 Disk-free Schwarzschild CPU texture shots without beams now use a
 finite-boundary elliptic integral for eligible rays outside the photon
 sphere. Rebuild saved CPU Schwarzschild sky maps with the new `spherical-v2`
-tag. Zero-spin CPU Kerr uses `kerr-image-v1`. Other spherical Kerr-Schild metrics retain `spherical-v1`.
+tag. Zero-spin CPU Kerr uses `kerr-image-v2`. Other spherical Kerr-Schild metrics retain `spherical-v1`.
 
 A spherical map can also replay different camera rolls for a pinhole,
 fisheye or equirectangular lens when both transverse camera velocities are zero.
@@ -866,9 +866,9 @@ python3 scripts/assemble-sequence.py 'renders/kerr-transit/transit-{frame}.png' 
 ```
 
 For TrueColor texture shots the CPU solves the separated Kerr equations
-and preserves the finite sky boundary. Sky-only maps use `kerr-image-v1`.
-Rebuild older thin-disk maps. Stationary shading uses `kerr-stationary-v1`,
-while moving sources and reusable temperature events use `kerr-retarded-v2`
+and preserves the finite sky boundary. Sky-only maps use `kerr-image-v2`.
+Rebuild older CPU Kerr sky and thin-disk maps. Stationary shading uses `kerr-stationary-v2`,
+while moving sources and reusable temperature events use `kerr-retarded-v3`
 to preserve ingoing emission times. Beams, point catalogues, polarisation
 and volumes keep their own transport paths.
 
