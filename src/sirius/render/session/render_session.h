@@ -610,7 +610,12 @@ class RenderSession {
 
     [[nodiscard]] base::Expected<void> Initialise();
     void ScheduleNextTile();
+    void RunSession();
+    void RequestStop();
     void RenderExposure();
+    struct ExposureWorkers;
+    // Borrowed by a synchronous CPU sample until its last tile finishes.
+    ExposureWorkers* exposure_workers_ = nullptr;
     bool linear_only_ = false;
     // An uncached exposure child stores only its band. Camera coordinates
     // and detector block anchors always refer to the full image.

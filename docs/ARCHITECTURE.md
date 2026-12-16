@@ -558,6 +558,10 @@ adds its exposure offset before camera retiming and disk clock evaluation.
 Coalescing and linear weight normalisation restart at each band boundary.
 The shared orbit path selects a pose span by row. Uncached exposures
 schedule tiles and allocate linear image storage in band coordinates.
+The exposure coordinator drives each private sample synchronously. CPU
+samples reuse a team of tile workers for the exposure. All workers must
+finish a pose before its tracers or tile storage can be released. Cancellation
+reaches the published sample even before its first state transition.
 CPU and retained Vulkan workers translate back to full-frame rows before
 anchoring detector blocks. Direct Vulkan dispatch uses the absolute row
 origin and translates readback into the band's local buffer. Projection,

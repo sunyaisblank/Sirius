@@ -510,6 +510,14 @@ TEST(RenderSessionProbe, RollingShutterMatchesIndividualExposuresAcrossUnevenBan
     ASSERT_EQ(separate.size(), 36u);
     shot.stream_groups = true;
     EXPECT_EQ(render(shot), separate);
+    // Alternate grouped and independent generations on the same workers.
+    // The two-row band uses private scanlines, the last uses plain tiles.
+    shot.enable_parallel_rendering = true;
+    shot.thread_count = 4;
+    shot.tile_size = 4;
+    EXPECT_EQ(render(shot), separate);
+    shot.tile_size = 1;
+    EXPECT_EQ(render(shot), separate);
     EXPECT_TRUE(nlohmann::json::parse(SequenceFrameJson(shot)).at("streamed_orbit_groups"));
     shot.stream_orbit = true;
     EXPECT_TRUE(SessionConfigIssue(shot));
@@ -1899,6 +1907,23 @@ TEST(RenderSessionProbe, NumericalRayFailureKeepsCpuTilesPrivateAndPreventsOutpu
             const auto frame = session.GetDisplayBuffer().SnapshotFloatData();
             ASSERT_EQ(frame.size(), 4u);
             EXPECT_EQ(frame, std::vector<float>(4, 0.0f));
+            if (parallel && !with_callback) {
+                // A later generation must discard the successful first pose
+                // and propagate the same physical failure to the parent.
+                auto good = config;
+                good.camera_beta_forward = 0;
+                config.frame_timing = {1, 24, 180, {good, config}};
+                RenderSession exposure;
+                ASSERT_TRUE(exposure.Configure(config));
+                int finished = 0;
+                exposure.SetProgressCallback(
+                    [&](float, int done, int, double) { finished = done; });
+                ASSERT_EQ(exposure.Execute(), SessionState::Failed);
+                EXPECT_EQ(finished, 1);
+                EXPECT_NE(exposure.GetErrorMessage().find(diagnostic), std::string::npos);
+                EXPECT_TRUE(exposure.GetDisplayBuffer().SnapshotFloatData().empty());
+                EXPECT_FALSE(std::filesystem::exists(config.output_path));
+            }
         }
     }
 }
@@ -1912,19 +1937,22 @@ TEST(RenderSessionProbe, ExhaustedNonKerrRayCannotPublishACompletedBlackFrame) {
         config.samples_per_pixel = 1;
         config.enable_parallel_rendering = parallel;
         config.thread_count = parallel ? 2 : 0;
-        config.metric_id = sirius::core::MetricId::MorrisThorne;
-        config.black_hole_mass = 0.0;
+        config.metric_id = sirius::core::MetricId::ReissnerNordstrom;
+        config.black_hole_mass = 1.0;
+        config.black_hole_spin = 0.0;
+        config.black_hole_charge = 0.5;
         config.enable_disk = false;
         config.enable_bloom = false;
         config.observer_distance = 1000.0;
         config.camera_beta_forward = 0.9999;
         config.output_path =
             (temporary_directory.path() / (parallel ? "parallel.ppm" : "sequential.ppm")).string();
-        // This receding observer gives the central past ray coordinate speed
-        // sqrt((1-beta)/(1+beta)), about 0.0071. It cannot reach either the
-        // unit throat or enclosing escape sphere in 20000 two-unit attempts.
-        // This exercises the production work envelope without reducing it or
-        // replacing the tracer with a failed callback.
+        // A charged static hole uses the Cartesian tracer rather than a
+        // separated sky solver. This receding observer gives the central past
+        // ray coordinate speed sqrt((1-beta)/(1+beta)), about 0.0071, so it
+        // cannot reach either the horizon or enclosing escape sphere in 20000
+        // attempts. This exercises the production work envelope without
+        // reducing it or replacing the tracer with a failed callback.
         RenderSession session;
         SessionState callback_state = SessionState::Idle;
         std::string message;
@@ -3321,7 +3349,11 @@ TEST(RenderSessionProbe, SharedCpuRowsPublishWholeClippedTilesOnce) {
 
     // The centre pixel reproduces the minimum-step failure even when another
     // worker has already finished a different row of this same tile.
+    // A charged rotating hole uses the Cartesian tracer even when the
+    // separated Kerr solver could resolve the same boosted camera.
     auto bad = ProbeConfig((directory.path() / "failed.exr").string());
+    bad.metric_id = sirius::core::MetricId::KerrNewman;
+    bad.black_hole_charge = 0.1;
     bad.width = 1;
     bad.height = 3;
     bad.tile_size = 4;

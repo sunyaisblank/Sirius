@@ -33,6 +33,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <exception>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -186,31 +187,33 @@ bool RenderSession::Start() {
     progress_.GetCancellationToken().Reset();
     stop_workers_ = false;
     try {
-        render_thread_ = std::thread([this] {
-            try {
-                if (!fsm_.Process(SessionEvent::Start)) {
-                    error_message_ = "render session could not enter Initialising";
-                    fsm_.ForceState(SessionState::Failed);
-                    OnSessionEnd(SessionState::Failed);
-                }
-            } catch (const std::exception& error) {
-                error_message_ = std::string("unhandled render exception: ") + error.what();
-                if (!IsTerminal(fsm_.GetState())) {
-                    fsm_.ForceState(SessionState::Failed);
-                    OnSessionEnd(SessionState::Failed);
-                }
-            } catch (...) {
-                error_message_ = "unhandled non-standard render exception";
-                if (!IsTerminal(fsm_.GetState())) {
-                    fsm_.ForceState(SessionState::Failed);
-                    OnSessionEnd(SessionState::Failed);
-                }
-            }
-        });
+        render_thread_ = std::thread([this] { RunSession(); });
     } catch (...) {
         return false;
     }
     return true;
+}
+
+void RenderSession::RunSession() {
+    try {
+        if (!fsm_.Process(SessionEvent::Start)) {
+            error_message_ = "render session could not enter Initialising";
+            fsm_.ForceState(SessionState::Failed);
+            OnSessionEnd(SessionState::Failed);
+        }
+    } catch (const std::exception& error) {
+        error_message_ = std::string("unhandled render exception: ") + error.what();
+        if (!IsTerminal(fsm_.GetState())) {
+            fsm_.ForceState(SessionState::Failed);
+            OnSessionEnd(SessionState::Failed);
+        }
+    } catch (...) {
+        error_message_ = "unhandled non-standard render exception";
+        if (!IsTerminal(fsm_.GetState())) {
+            fsm_.ForceState(SessionState::Failed);
+            OnSessionEnd(SessionState::Failed);
+        }
+    }
 }
 
 bool RenderSession::Cancel() {
@@ -224,10 +227,16 @@ bool RenderSession::Cancel() {
             return false;
         }
     }
+    RequestStop();
+    return true;
+}
+
+void RenderSession::RequestStop() {
     progress_.GetCancellationToken().Cancel();
     stop_workers_ = true;
-    if (auto sample = active_sample_.load()) (void)sample->Cancel();
-    return true;
+    // A published sample may still be Idle. Its token must stay cancelled
+    // even when it has not yet entered the first state transition.
+    if (auto sample = active_sample_.load()) sample->RequestStop();
 }
 
 void RenderSession::WaitForCompletion() {
@@ -1086,8 +1095,26 @@ base::Expected<void> RenderSession::Initialise() {
         std::clog << "  Tile size:  " << config_.tile_size << std::endl;
     }
 
+    // Resolve the immutable background once for the whole CPU exposure.
+    // Device dispatch owns its resource lookup in the source worker.
+    const bool source = config_.backend == RenderBackend::Cpu || external_step_executor_;
+    if ((source || separate_exposure_) && !starfield_)
+        starfield_ = std::make_shared<StarfieldTexture>();
+    if (source && !config_.point_starfield && !exposure_workers_) {
+        const auto starfield = base::ResolveResource("assets/Starfield.png");
+        if (!starfield || !starfield_->Load(starfield->string(), verbose)) {
+            return base::Fail(
+                base::ErrorDomain::kIo, "load render resource",
+#if SIRIUS_RELEASE_RESOURCE_LOCKED
+                "assets/Starfield.png is missing or unreadable in the packaged Sirius volume");
+#else
+                "assets/Starfield.png is missing or unreadable (set SIRIUS_RESOURCE_DIR to an "
+                "installed share/sirius directory)");
+#endif
+        }
+    }
+
     if (separate_exposure_) {
-        if (!starfield_) starfield_ = std::make_shared<StarfieldTexture>();
         progress_.Start();
         progress_.SetTotals(static_cast<int>(config_.frame_timing->camera_samples.size()), 1);
         fsm_.Process(SessionEvent::Ready);
@@ -1319,24 +1346,6 @@ base::Expected<void> RenderSession::Initialise() {
         std::clog << "[Session] Color mode: " << mode_name << std::endl;
     }
 
-    // The background texture is a physics input, not decorative packaging:
-    // substituting grey changes every escaped ray. Missing resources
-    // therefore fail initialisation instead of quietly changing the scene.
-    if (!starfield_) starfield_ = std::make_shared<StarfieldTexture>();
-    const auto starfield =
-        config_.point_starfield ? std::nullopt : base::ResolveResource("assets/Starfield.png");
-    if (!config_.point_starfield &&
-        (!starfield || !starfield_->Load(starfield->string(), verbose))) {
-        return base::Fail(
-            base::ErrorDomain::kIo, "load render resource",
-#if SIRIUS_RELEASE_RESOURCE_LOCKED
-            "assets/Starfield.png is missing or unreadable in the packaged Sirius volume");
-#else
-            "assets/Starfield.png is missing or unreadable (set SIRIUS_RESOURCE_DIR to an "
-            "installed share/sirius directory)");
-#endif
-    }
-
     // Filtered point-source star field (P3): build the deterministic catalogue
     // once. The beam footprint (ray bundles on) or a pinhole sigma (bundles
     // off) filters it per escaping ray.
@@ -1445,6 +1454,70 @@ base::Expected<void> RenderSession::Initialise() {
 // =============================================================================
 // Tile scheduling.
 // =============================================================================
+// Only the tile workers survive a change of pose. Each generation owns
+// fresh tracers, camera, scheduler and publication state. The last worker
+// hands the entire sample back before the parent reads or releases it.
+struct RenderSession::ExposureWorkers {
+    std::mutex mutex;
+    std::condition_variable ready, done;
+    std::vector<std::jthread> threads;
+    RenderSession* sample = nullptr;
+    TileRows* rows = nullptr;
+    unsigned generation = 0;
+    int remaining = 0;
+    bool closing = false;
+    std::exception_ptr failure;
+
+    ~ExposureWorkers() {
+        {
+            std::lock_guard lock(mutex);
+            closing = true;
+        }
+        ready.notify_all();
+        threads.clear();
+    }
+
+    void Run(RenderSession& session, TileRows* work) {
+        std::unique_lock lock(mutex);
+        if (threads.empty()) {
+            threads.reserve(session.num_threads_);
+            for (int i = 0; i < session.num_threads_; ++i)
+                threads.emplace_back([this, i] { Serve(i); });
+        }
+        SIRIUS_ASSERT(threads.size() == static_cast<std::size_t>(session.num_threads_));
+        sample = &session;
+        rows = work;
+        remaining = session.num_threads_;
+        ++generation;
+        ready.notify_all();
+        done.wait(lock, [&] { return remaining == 0; });
+        sample = nullptr;
+        rows = nullptr;
+        if (auto error = std::exchange(failure, {})) std::rethrow_exception(error);
+    }
+
+    void Serve(int id) {
+        unsigned seen = 0;
+        std::unique_lock lock(mutex);
+        for (;;) {
+            ready.wait(lock, [&] { return closing || seen != generation; });
+            if (closing) return;
+            seen = generation;
+            lock.unlock();
+            std::exception_ptr error;
+            try {
+                sample->WorkerThread(id, rows);
+            } catch (...) {
+                sample->stop_workers_ = true;
+                error = std::current_exception();
+            }
+            lock.lock();
+            if (error && !failure) failure = error;
+            if (--remaining == 0) done.notify_one();
+        }
+    }
+};
+
 // Resolve only complete linear samples. The outer session owns the sole display
 // transform and output, and retains no per-sample images between iterations.
 void RenderSession::RenderExposure() {
@@ -1463,6 +1536,7 @@ void RenderSession::RenderExposure() {
     std::vector<float> assembled;
     const auto& timing = *config_.frame_timing;
     const auto stride = timing.SamplesPerBand();
+    auto workers = std::make_unique<ExposureWorkers>();
     double total_weight = 0;
     for (std::size_t start = 0; start < cameras.size();) {
         if (IsStopping()) break;
@@ -1521,14 +1595,12 @@ void RenderSession::RenderExposure() {
             fsm_.Process(SessionEvent::Error);
             return;
         }
-        if (!sample->Start()) {
-            error_message_ = "could not start camera shutter sample";
-            fsm_.Process(SessionEvent::Error);
-            return;
-        }
+        if (shot.backend == RenderBackend::Cpu) sample->exposure_workers_ = workers.get();
+        // The exposure already runs asynchronously. Drive its private
+        // child here so there is no extra coordinator thread per pose.
         active_sample_.store(sample);
-        if (IsStopping()) (void)sample->Cancel();
-        sample->WaitForCompletion();
+        if (IsStopping()) sample->RequestStop();
+        sample->RunSession();
         active_sample_.store(nullptr);
         if (IsStopping()) break;
         if (sample->GetState() != SessionState::Complete) {
@@ -1564,6 +1636,7 @@ void RenderSession::RenderExposure() {
         }
         for (; start < end && !IsStopping(); ++start) progress_.CompleteTile();
     }
+    workers.reset();
     // The completion transition can immediately enter the display pipeline.
     std::vector<double>().swap(sum);
     if (!IsStopping() &&
@@ -1993,25 +2066,22 @@ void RenderSession::RenderTilesParallel() {
     active_workers_ = 0;
     worker_errors_.assign(static_cast<std::size_t>(num_threads_), std::nullopt);
 
-    worker_threads_.clear();
-    worker_threads_.reserve(num_threads_);
-
     // Bound staging to fewer full tiles than the ordinary per-worker path.
     std::shared_ptr<TileRows> rows;
     if (!external_step_executor_ && !UsesPhysicalPointDetector() && RenderHeight() > 1 &&
         config_.tile_size > 1 && tiles_.GetTileCount() < num_threads_)
         rows = std::make_shared<TileRows>(tiles_);
 
-    for (int i = 0; i < num_threads_; ++i) {
-        worker_threads_.emplace_back([this, i, rows] { WorkerThread(i, rows.get()); });
+    if (exposure_workers_) {
+        exposure_workers_->Run(*this, rows.get());
+    } else {
+        worker_threads_.clear();
+        worker_threads_.reserve(num_threads_);
+        for (int i = 0; i < num_threads_; ++i)
+            worker_threads_.emplace_back([this, i, rows] { WorkerThread(i, rows.get()); });
+        for (auto& thread : worker_threads_) thread.join();
+        worker_threads_.clear();
     }
-
-    for (auto& thread : worker_threads_) {
-        if (thread.joinable()) {
-            thread.join();
-        }
-    }
-    worker_threads_.clear();
 
     if (progress_.GetCancellationToken().IsCancelled()) {
         fsm_.Process(SessionEvent::Cancel);
