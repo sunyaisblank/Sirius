@@ -715,19 +715,20 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
             const auto completed = tiles.GetCompletedCount();
             const auto detector_batches = session.GetActivePointDetectorBatches();
             const std::array counters{static_cast<std::uint64_t>(completed),
-                                      progress.camera_batches, progress.sample_batches,
-                                      progress.accepted_intervals, progress.rejected_intervals,
+                                      progress.camera_batches,
+                                      progress.sample_batches,
+                                      progress.accepted_intervals,
+                                      progress.rejected_intervals,
                                       static_cast<std::uint64_t>(detector_batches)};
             if (last_progress != counters || config.verbose_diagnostics) {
-                std::clog
-                    << std::format(
-                           "[Vulkan] Retained progress: {}/{} work tiles, {} camera batches, "
-                           "{} accepted intervals, {} rejected intervals, {} sample batches, "
-                           "{} active point-detector batches\n",
-                           completed, tiles.GetTileCount(), progress.camera_batches,
-                           progress.accepted_intervals, progress.rejected_intervals,
-                           progress.sample_batches, detector_batches)
-                    << std::flush;
+                std::clog << std::format(
+                                 "[Vulkan] Retained progress: {}/{} work tiles, {} camera batches, "
+                                 "{} accepted intervals, {} rejected intervals, {} sample batches, "
+                                 "{} active point-detector batches\n",
+                                 completed, tiles.GetTileCount(), progress.camera_batches,
+                                 progress.accepted_intervals, progress.rejected_intervals,
+                                 progress.sample_batches, detector_batches)
+                          << std::flush;
                 last_progress = counters;
                 reported_unchanged = false;
             } else if (!reported_unchanged) {

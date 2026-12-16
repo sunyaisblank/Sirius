@@ -391,8 +391,8 @@ struct SessionConfig : SessionCamera {
     core::MetricId metric_id = core::MetricId::Schwarzschild;
     double black_hole_mass = 1.0;  // Geometric coordinate length; zero if M is not a parameter.
     double black_hole_spin = 0.0;
-    double black_hole_charge = 0.0;        // Q/M (Reissner-Nordstrom, Kerr-Newman).
-    double cosmological_constant = 0.0;    // Lambda (de Sitter family, spin = 0 only).
+    double black_hole_charge = 0.0;      // Q/M (Reissner-Nordstrom, Kerr-Newman).
+    double cosmological_constant = 0.0;  // Lambda (de Sitter family, spin = 0 only).
 
     // Disk temperature model.
     DiskTemperatureModel temperature_model = DiskTemperatureModel::NovikovThorne;

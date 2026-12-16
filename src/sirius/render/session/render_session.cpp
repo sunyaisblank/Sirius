@@ -356,9 +356,9 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
     } else if (config.point_starfield_config != defaults.point_starfield_config) {
         return "point-starfield parameters require point-starfield mode";
     }
-    if (config.frame_timing && (config.frame_timing->index < 0 ||
-                                !std::isfinite(config.frame_timing->fps) ||
-                                config.frame_timing->fps <= 0.0))
+    if (config.frame_timing &&
+        (config.frame_timing->index < 0 || !std::isfinite(config.frame_timing->fps) ||
+         config.frame_timing->fps <= 0.0))
         return "sequence timing requires a nonnegative frame and finite positive fps";
     if (config.frame_timing) {
         const auto& timing = *config.frame_timing;

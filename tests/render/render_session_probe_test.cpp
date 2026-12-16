@@ -2065,8 +2065,8 @@ TEST(RenderSessionProbe, LaterGoodCameraSampleCannotEraseCpuNumericalFailure) {
 TEST(RenderSessionProbe, FlatTextureRefusesFailedDeviceLaunchWithoutPublishing) {
     struct RefusingExecutor final : sirius::backend::TraceStepExecutor {
         int launches = 0;
-        std::optional<sirius::core::CameraLaunch> Launch(
-            sirius::core::IMetric&, double, const sirius::core::CameraRay&) override {
+        std::optional<sirius::core::CameraLaunch> Launch(sirius::core::IMetric&, double,
+                                                         const sirius::core::CameraRay&) override {
             ++launches;
             return std::nullopt;
         }
@@ -2086,11 +2086,13 @@ TEST(RenderSessionProbe, FlatTextureRefusesFailedDeviceLaunchWithoutPublishing) 
     config.write_output = false;
     RenderSession session(executor, 1, 1);
     ASSERT_TRUE(session.Configure(config));
-    session.SetCompletedTileCallback(
-        [](int, int, int, int, std::span<const float>) { ADD_FAILURE() << "published failed ray"; });
+    session.SetCompletedTileCallback([](int, int, int, int, std::span<const float>) {
+        ADD_FAILURE() << "published failed ray";
+    });
     EXPECT_EQ(session.Execute(), SessionState::Failed);
     EXPECT_EQ(executor.launches, 1);
-    EXPECT_NE(session.GetErrorMessage().find("invalid flat-space camera launch"), std::string::npos);
+    EXPECT_NE(session.GetErrorMessage().find("invalid flat-space camera launch"),
+              std::string::npos);
 }
 
 TEST(RenderSessionProbe, FullFisheyeMatchesIntegratedRaysAndMasksOnlyBeyondAntipode) {

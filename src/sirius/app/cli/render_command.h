@@ -11,7 +11,7 @@
 namespace sirius::render {
 class StarfieldTexture;
 class OrbitCache;
-}
+}  // namespace sirius::render
 
 namespace sirius::app {
 

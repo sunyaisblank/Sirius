@@ -833,8 +833,8 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             if ((orbit_budget_ || plan_sequence_) && !cache_issue) {
                 // Map size is checked per frame above. Price any eligible
                 // scene even if the first adaptive frame must trace directly.
-                session->orbit_cache = std::make_shared<render::OrbitCache>(
-                    std::numeric_limits<std::size_t>::max());
+                session->orbit_cache =
+                    std::make_shared<render::OrbitCache>(std::numeric_limits<std::size_t>::max());
                 cache_issue = render::SessionConfigIssue(*session);
                 if (cache_issue && orbit_budget_) return fail(*cache_issue);
             }

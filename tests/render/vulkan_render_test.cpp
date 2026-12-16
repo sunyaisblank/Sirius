@@ -1797,8 +1797,7 @@ TEST(VulkanRenderSession, FlatTextureUsesDeviceLaunchAndMatchesIntegratedMovingT
     const auto expected = reference.GetDisplayBuffer().SnapshotFloatData();
     ASSERT_EQ(actual.size(), 140u);
     ASSERT_EQ(actual.size(), expected.size());
-    for (std::size_t i = 0; i < actual.size(); ++i)
-        EXPECT_NEAR(actual[i], expected[i], 1e-6) << i;
+    for (std::size_t i = 0; i < actual.size(); ++i) EXPECT_NEAR(actual[i], expected[i], 1e-6) << i;
 }
 
 TEST(VulkanRenderSession, ContinuationRendererPublishesOnlyCompleteFramesWithinActualBudget) {

@@ -480,7 +480,8 @@ void CameraSequence::ParseTracks(Shot& shot, const Json& tracks) {
                     if (!core::ValidSceneFrame(value))
                         throw std::invalid_argument(name +
                                                     " keys and controls must be in [0,99999999]");
-                    if (name == "sceneFrame" && !tracks.contains("diskFrame") && shot.lighting.step > 0 &&
+                    if (name == "sceneFrame" && !tracks.contains("diskFrame") &&
+                        shot.lighting.step > 0 &&
                         !std::isfinite((shot.info.first + value) * shot.lighting.step))
                         throw std::invalid_argument(
                             "sceneFrame exceeds the represented disk time range");

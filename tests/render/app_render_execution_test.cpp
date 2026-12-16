@@ -8,11 +8,11 @@
 #include "sirius/app/viewer/interactive_viewer.h"
 
 #include <gtest/gtest.h>
-#include <nlohmann/json.hpp>
-#include <tinyexr.h>
 
 #include "support/scoped_environment.h"
 #include "support/scoped_temporary_directory.h"
+#include <nlohmann/json.hpp>
+#include <tinyexr.h>
 
 #include <fstream>
 
@@ -749,10 +749,10 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     EXPECT_EQ(direct.at("orbit_cache").at("peak_map_bytes_if_enabled"), 0);
     EXPECT_EQ(direct.at("orbit_cache").at("hits_if_enabled"), 0);
     EXPECT_EQ(direct.at("map_runs"), nlohmann::json::parse(R"([[2,"",0]])"));
-    EXPECT_FALSE(plan({"--adaptive-orbit-mib", "80", "--orbit-map-out", file})
-                     .at("success").get<bool>());
-    EXPECT_FALSE(plan({"--adaptive-orbit-mib", "80", "--orbit-cache-mib", "317"})
-                     .at("success").get<bool>());
+    EXPECT_FALSE(
+        plan({"--adaptive-orbit-mib", "80", "--orbit-map-out", file}).at("success").get<bool>());
+    EXPECT_FALSE(
+        plan({"--adaptive-orbit-mib", "80", "--orbit-cache-mib", "317"}).at("success").get<bool>());
     const auto roomy = plan({"--orbit-cache-mib", "396"});
     EXPECT_EQ(roomy.at("orbit_cache").at("minimum_mib"), 317);
     EXPECT_EQ(roomy.at("orbit_cache").at("peak_map_bytes_if_enabled"), 414720000);
@@ -817,8 +817,8 @@ TEST(RenderCommandParse, SequencePlanPricesOrbitWithoutPublishingFrames) {
     std::ofstream(program) << R"({"fps":24,"frames":3,
         "shutter":{"angle":300,"samples":8,"bands":3,"readoutFrames":-0.2},
         "tracks":{"fov":[[0,45,"hold"],[1,48],[2,48]],"azimuth":[[0,15],[2,70]]}})";
-    const auto grouped = plan({"--adaptive-orbit-mib", "317", "--frames", "1", "2",
-                               "--map-runs", "--pose-runs"});
+    const auto grouped =
+        plan({"--adaptive-orbit-mib", "317", "--frames", "1", "2", "--map-runs", "--pose-runs"});
     EXPECT_EQ(grouped.at("orbit_cache").at("grouped_frames"), 1);
     EXPECT_EQ(grouped.at("orbit_cache").at("streamed_frames"), 1);
     EXPECT_EQ(grouped.at("orbit_cache").at("traced_samples_per_pixel_if_enabled"), 8);
@@ -1060,12 +1060,12 @@ TEST(RenderCommandParse, SequencePreflightsAndReproducesAbsoluteStillFrames) {
     GlobalOptions globals;
     auto run = [&](std::vector<std::string> args) {
         SiriusConfig config = SiriusConfig::Defaults();
-        args.insert(args.begin(), {"--cpu", "--metric", "Minkowski", "--no-disk", "--width",
-                                   "128", "--height", "128", "--samples", "1"});
+        args.insert(args.begin(), {"--cpu", "--metric", "Minkowski", "--no-disk", "--width", "128",
+                                   "--height", "128", "--samples", "1"});
         return command.Execute(args, globals, config);
     };
-    const std::vector<std::string> range{"--sequence", program.string(), "--frames", "1", "3",
-                                         "--output", pattern};
+    const std::vector<std::string> range{"--sequence", program.string(), "--frames", "1",
+                                         "3",          "--output",       pattern};
     std::ofstream(program) << R"({"fps":24,"frames":3,"tracks":{"fov":[[0,40],[2,180]]}})";
     EXPECT_NE(run(range), 0);
     EXPECT_FALSE(std::filesystem::exists(middle));
@@ -1098,7 +1098,8 @@ TEST(RenderCommandParse, SequencePreflightsAndReproducesAbsoluteStillFrames) {
         "tracks":{"fov":[[0,40],[2,80]],"azimuth":[[0,-10],[2,40]],"samplesPerPixel":[[0,1],[1,3]]}})";
     const auto exr = (dir.path() / "hdr-00000001.exr").string();
     ASSERT_EQ(run({"--sequence", program.string(), "--frames", "1", "2", "--output",
-                   (dir.path() / "hdr-{frame}.exr").string()}), 0);
+                   (dir.path() / "hdr-{frame}.exr").string()}),
+              0);
     EXRVersion version{};
     ASSERT_EQ(ParseEXRVersionFromFile(&version, exr.c_str()), TINYEXR_SUCCESS);
     EXRHeader header{};

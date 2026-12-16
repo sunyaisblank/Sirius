@@ -185,7 +185,9 @@ std::string SequenceFrameJson(const SessionConfig& config) {
     if (timing.grade_frame) frame["grade_frame"] = *timing.grade_frame;
     if (timing.shot) {
         const auto& shot = *timing.shot;
-        frame["shot"] = {{"name", shot.name}, {"first", shot.first}, {"frames", shot.frames},
+        frame["shot"] = {{"name", shot.name},
+                         {"first", shot.first},
+                         {"frames", shot.frames},
                          {"frame", timing.index - shot.first}};
     }
     if (!timing.camera_samples.empty()) {

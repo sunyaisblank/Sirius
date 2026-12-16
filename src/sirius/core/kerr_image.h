@@ -217,8 +217,7 @@ struct Segment {
         if (exponent > bins) return Retry(s, c, clock);
         static const auto factors = [] {
             std::array<Series, bins> table{};
-            for (int i = 0; i < bins; ++i)
-                table[i] = Powers(std::exp2(-double(i + 1) / bins));
+            for (int i = 0; i < bins; ++i) table[i] = Powers(std::exp2(-double(i + 1) / bins));
             return table;
         }();
         return Rescale(factors[exponent - 1]);

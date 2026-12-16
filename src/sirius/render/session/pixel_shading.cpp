@@ -534,403 +534,396 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
           config_.metric_id == core::MetricId::Schwarzschild && !config_.enable_disk) ||
          (config_.backend == RenderBackend::Vulkan && config_.enable_disk &&
           !config_.enable_volumetric_disk && !config_.enable_polarisation));
-    const int samples_taken =
-        ForEachCameraSample(config_.samples_per_pixel, [&](const CameraSample& sample) {
-            const int current_sample = sample_index++;
-            if (sample_error) return;
-            // The group subdivides declined envelopes without changing any
-            // original footprint or pupil. A failed leaf withholds the block.
-            std::optional<PointDetectorBatchResult> shared;
-            if (physical_point_detector && !IsStopping()) {
-                const ActivePointDetectorBatch active(active_point_detector_batches_);
-                auto batch = SharedPointSources(
-                    *camera_, film_roll_, *tracer, *star_index_,
-                    config_.point_starfield_config.brightness_scale,
-                    pixel_angular_size_ * (config_.ray_bundles ? 1.0 : .3), x, y, width, height,
-                    sample, [&] { return IsStopping(); }, probe_workers_.get(),
-                    kerr_detector_catalogue_.get());
-                if (batch) {
-                    shared = std::move(*batch);
-                } else {
-                    const auto& error = batch.error();
-                    const auto& work = error.statistics;
-                    const auto resource = error.work_limit ? DetectorResourceName(*error.work_limit)
-                                                           : std::string_view{};
-                    const auto shared_reason =
-                        error.shared_failure ? DetectorFailureName(error.shared_failure->reason)
-                                             : std::string_view{};
-                    const auto shared_resource =
-                        error.shared_failure && error.shared_failure->work_limit
-                            ? DetectorResourceName(*error.shared_failure->work_limit)
-                            : std::string_view{};
+    const int samples_taken = ForEachCameraSample(config_.samples_per_pixel, [&](const CameraSample&
+                                                                                     sample) {
+        const int current_sample = sample_index++;
+        if (sample_error) return;
+        // The group subdivides declined envelopes without changing any
+        // original footprint or pupil. A failed leaf withholds the block.
+        std::optional<PointDetectorBatchResult> shared;
+        if (physical_point_detector && !IsStopping()) {
+            const ActivePointDetectorBatch active(active_point_detector_batches_);
+            auto batch = SharedPointSources(
+                *camera_, film_roll_, *tracer, *star_index_,
+                config_.point_starfield_config.brightness_scale,
+                pixel_angular_size_ * (config_.ray_bundles ? 1.0 : .3), x, y, width, height, sample,
+                [&] { return IsStopping(); }, probe_workers_.get(), kerr_detector_catalogue_.get());
+            if (batch) {
+                shared = std::move(*batch);
+            } else {
+                const auto& error = batch.error();
+                const auto& work = error.statistics;
+                const auto resource =
+                    error.work_limit ? DetectorResourceName(*error.work_limit) : std::string_view{};
+                const auto shared_reason = error.shared_failure
+                                               ? DetectorFailureName(error.shared_failure->reason)
+                                               : std::string_view{};
+                const auto shared_resource =
+                    error.shared_failure && error.shared_failure->work_limit
+                        ? DetectorResourceName(*error.shared_failure->work_limit)
+                        : std::string_view{};
+                sample_error.emplace(
+                    base::ErrorDomain::kPhysics, "shade block",
+                    std::format(
+                        "block ({}, {}), sample {}: point detector failure reason={}{}{}, "
+                        "probes={}, cells={}, candidate_visits={}{}{}{}{}",
+                        x, y, current_sample, DetectorFailureName(error.reason),
+                        resource.empty() ? "" : " resource=", resource, work.probes, work.cells,
+                        work.candidate_visits,
+                        shared_reason.empty() ? "" : ", shared_reason=", shared_reason,
+                        shared_resource.empty() ? "" : ", shared_resource=", shared_resource));
+                return;
+            }
+        }
+        // With no emitting foreground, the point-image integral is the
+        // entire radiance. The camera footprints were validated above and
+        // every contributing image has its own physical trace. An extra
+        // centre geodesic supplies no term in this observable.
+        if (shared && !config_.enable_disk) {
+            for (int i = 0; i < width * height; ++i) {
+                auto& accumulated = result.pixels[i];
+                accumulated.r += static_cast<float>(shared->samples[i].rgb[0]);
+                accumulated.g += static_cast<float>(shared->samples[i].rgb[1]);
+                accumulated.b += static_cast<float>(shared->samples[i].rgb[2]);
+                if (IsStopping() || !std::isfinite(accumulated.r) ||
+                    !std::isfinite(accumulated.g) || !std::isfinite(accumulated.b)) {
                     sample_error.emplace(
                         base::ErrorDomain::kPhysics, "shade block",
-                        std::format(
-                            "block ({}, {}), sample {}: point detector failure reason={}{}{}, "
-                            "probes={}, cells={}, candidate_visits={}{}{}{}{}",
-                            x, y, current_sample, DetectorFailureName(error.reason),
-                            resource.empty() ? "" : " resource=", resource, work.probes, work.cells,
-                            work.candidate_visits,
-                            shared_reason.empty() ? "" : ", shared_reason=", shared_reason,
-                            shared_resource.empty() ? "" : ", shared_resource=", shared_resource));
+                        IsStopping() ? "render cancelled" : "non-finite accumulated radiance");
                     return;
                 }
             }
-            // With no emitting foreground, the point-image integral is the
-            // entire radiance. The camera footprints were validated above and
-            // every contributing image has its own physical trace. An extra
-            // centre geodesic supplies no term in this observable.
-            if (shared && !config_.enable_disk) {
-                for (int i = 0; i < width * height; ++i) {
-                    auto& accumulated = result.pixels[i];
-                    accumulated.r += static_cast<float>(shared->samples[i].rgb[0]);
-                    accumulated.g += static_cast<float>(shared->samples[i].rgb[1]);
-                    accumulated.b += static_cast<float>(shared->samples[i].rgb[2]);
-                    if (IsStopping() || !std::isfinite(accumulated.r) ||
-                        !std::isfinite(accumulated.g) || !std::isfinite(accumulated.b)) {
-                        sample_error.emplace(
-                            base::ErrorDomain::kPhysics, "shade block",
-                            IsStopping() ? "render cancelled" : "non-finite accumulated radiance");
-                        return;
-                    }
+            return;
+        }
+        for (int pixel_index = 0; pixel_index < width * height; ++pixel_index) {
+            const int px_coord = x + pixel_index % width;
+            const int py_coord = y + pixel_index / width;
+            // Keep a sample's early-return semantics local to its pixel. Every
+            // pixel accumulates float radiance in the original SPP order.
+            const auto shade_sample = [&] {
+                const auto fail_sample = [&](const std::string& reason) {
+                    sample_error.emplace(base::ErrorDomain::kPhysics, "shade pixel",
+                                         std::format("pixel ({}, {}), sample {}: {}", px_coord,
+                                                     py_coord, current_sample, reason));
+                };
+                if (IsStopping()) {
+                    fail_sample("render cancelled");
+                    return;
                 }
-                return;
-            }
-            for (int pixel_index = 0; pixel_index < width * height; ++pixel_index) {
-                const int px_coord = x + pixel_index % width;
-                const int py_coord = y + pixel_index / width;
-                // Keep a sample's early-return semantics local to its pixel. Every
-                // pixel accumulates float radiance in the original SPP order.
-                const auto shade_sample = [&] {
-                    const auto fail_sample = [&](const std::string& reason) {
-                        sample_error.emplace(base::ErrorDomain::kPhysics, "shade pixel",
-                                             std::format("pixel ({}, {}), sample {}: {}", px_coord,
-                                                         py_coord, current_sample, reason));
-                    };
-                    if (IsStopping()) {
-                        fail_sample("render cancelled");
+                OrbitCache::Sample* slot = nullptr;
+                OrbitCache::Foreground* layer = nullptr;
+                if (scratch) {
+                    slot = &scratch->samples[current_sample];
+                    *slot = {};
+                    if (scratch->foreground) {
+                        layer = &scratch->foreground[current_sample];
+                        *layer = {};
+                    }
+                } else if (orbit_) {
+                    const auto pixel =
+                        static_cast<std::size_t>(py_coord) * config_.width + px_coord;
+                    const auto offset = pixel * config_.samples_per_pixel + current_sample;
+                    slot = &orbit_samples_[offset];
+                    if (orbit_key_->volume) layer = &orbit_foreground_[offset];
+                }
+                const bool timed_disk =
+                    config_.HasDiskClock() || (slot && config_.cache_disk_events);
+                const auto projection =
+                    camera_->ProjectFilmForObserver(static_cast<double>(px_coord) + sample.image_u,
+                                                    static_cast<double>(py_coord) + sample.image_v,
+                                                    sample.pupil_u, sample.pupil_v, film_roll_);
+                if (!projection) {
+                    fail_sample("camera projection is not represented");
+                    return;
+                }
+                const CameraRay& camera_ray = projection->ray;
+                SIRIUS_ASSERT(core::IsRepresentedCameraRay(camera_ray));
+                if (!camera_ray.active) return;
+                // The packet centre and all its offset probes must consume the same
+                // infinity map. Their surface/volume contributions still finish before
+                // an outward vacuum handoff can succeed.
+                TraceResult trace_result;
+                if (probe_workers_) {
+                    auto traced = probe_workers_->Execute(std::span(&camera_ray, 1));
+                    if (!traced) {
+                        fail_sample(traced.error().Description());
                         return;
                     }
-                    OrbitCache::Sample* slot = nullptr;
-                    OrbitCache::Foreground* layer = nullptr;
-                    if (scratch) {
-                        slot = &scratch->samples[current_sample];
-                        *slot = {};
-                        if (scratch->foreground) {
-                            layer = &scratch->foreground[current_sample];
-                            *layer = {};
-                        }
-                    } else if (orbit_) {
-                        const auto pixel =
-                            static_cast<std::size_t>(py_coord) * config_.width + px_coord;
-                        const auto offset = pixel * config_.samples_per_pixel + current_sample;
-                        slot = &orbit_samples_[offset];
-                        if (orbit_key_->volume) layer = &orbit_foreground_[offset];
-                    }
-                    const bool timed_disk =
-                        config_.HasDiskClock() || (slot && config_.cache_disk_events);
-                    const auto projection = camera_->ProjectFilmForObserver(
-                        static_cast<double>(px_coord) + sample.image_u,
-                        static_cast<double>(py_coord) + sample.image_v, sample.pupil_u,
-                        sample.pupil_v, film_roll_);
-                    if (!projection) {
-                        fail_sample("camera projection is not represented");
+                    // Disk-free detector shading already returned above.
+                    // This foreground trace must carry an actual state.
+                    if (!traced->front()) {
+                        fail_sample("foreground ray returned only detector visibility");
                         return;
                     }
-                    const CameraRay& camera_ray = projection->ray;
-                    SIRIUS_ASSERT(core::IsRepresentedCameraRay(camera_ray));
-                    if (!camera_ray.active) return;
-                    // The packet centre and all its offset probes must consume the same
-                    // infinity map. Their surface/volume contributions still finish before
-                    // an outward vacuum handoff can succeed.
-                    TraceResult trace_result;
-                    if (probe_workers_) {
-                        auto traced = probe_workers_->Execute(std::span(&camera_ray, 1));
-                        if (!traced) {
-                            fail_sample(traced.error().Description());
-                            return;
+                    trace_result = std::move(*traced->front());
+                } else if (fixed_launch_frame_ || separated_sky_) {
+                    core::Vec4 position = fixed_launch_position_;
+                    std::optional<core::Vec4> tangent;
+                    if (fixed_launch_frame_) {
+                        const auto& n = camera_ray.direction;
+                        tangent = core::relativity::PastDirectedCameraRay(*fixed_launch_frame_,
+                                                                          {n(1), n(2), n(3)});
+                    } else {
+                        // A finite aperture displaces the observer. Retain the
+                        // same metric-aware launch as the Cartesian tracer.
+                        const auto launch = core::LaunchCameraRay(
+                            *metric_, config_.black_hole_spin * config_.black_hole_mass,
+                            camera_ray);
+                        if (launch) {
+                            position = launch->position;
+                            tangent = launch->tangent;
                         }
-                        // Disk-free detector shading already returned above.
-                        // This foreground trace must carry an actual state.
-                        if (!traced->front()) {
-                            fail_sample("foreground ray returned only detector visibility");
-                            return;
-                        }
-                        trace_result = std::move(*traced->front());
-                    } else if (fixed_launch_frame_ || separated_sky_) {
-                        core::Vec4 position = fixed_launch_position_;
-                        std::optional<core::Vec4> tangent;
-                        if (fixed_launch_frame_) {
-                            const auto& n = camera_ray.direction;
-                            tangent = core::relativity::PastDirectedCameraRay(*fixed_launch_frame_,
-                                                                              {n(1), n(2), n(3)});
-                        } else {
-                            // A finite aperture displaces the observer. Retain the
-                            // same metric-aware launch as the Cartesian tracer.
-                            const auto launch = core::LaunchCameraRay(
-                                *metric_, config_.black_hole_spin * config_.black_hole_mass,
-                                camera_ray);
-                            if (launch) {
-                                position = launch->position;
-                                tangent = launch->tangent;
-                            }
-                        }
-                        if (!tangent || !((*tangent)(0) < 0)) {
-                            fail_sample("invalid camera launch");
-                            return;
-                        }
-                        if (separated_sky_ && config_.enable_volumetric_disk) {
-                            auto volume = tracer->TraceKerrVolumeImage(position, *tangent);
-                            trace_result = volume ? std::move(*volume) : tracer->Trace(camera_ray);
-                        } else if (separated_sky_ && config_.metric_id == core::MetricId::Kerr) {
-                            const auto& settings = tracer->GetConfig();
-                            using Timing = core::relativity::KerrDiskTime;
-                            const auto event = core::relativity::KerrFiniteImage(
-                                position, *tangent, config_.black_hole_mass,
-                                config_.black_hole_spin, settings.escape_radius,
-                                settings.enable_disk ? settings.disk_inner : 0,
-                                settings.enable_disk ? settings.disk_outer : 0, nullptr,
-                                timed_disk ? Timing::Retarded : Timing::Stationary);
-                            using Kind = core::relativity::KerrImageEvent::Kind;
-                            if (event && event->kind == Kind::Capture) {
-                                trace_result.outcome = TraceResult::Outcome::Horizon;
-                            } else if (event && (event->kind == Kind::Disk ||
-                                                 event->kind == Kind::StationaryDisk)) {
-                                const auto hit =
-                                    tracer->SampleKerrDisk(event->position, event->tangent);
-                                if (hit) {
-                                    trace_result.outcome = TraceResult::Outcome::DiskHit;
-                                    trace_result.final_position = event->position;
-                                    trace_result.num_disk_crossings = 1;
-                                    trace_result.disk_crossings[0] = *hit;
-                                } else
-                                    trace_result = tracer->Trace(camera_ray);
-                            } else if (event) {
-                                const auto direction = GeodesicTracer::ProjectTerminalSky(
-                                    *metric_, event->position, event->tangent);
-                                if (direction) {
-                                    trace_result.outcome = TraceResult::Outcome::Escaped;
-                                    trace_result.final_position = event->position;
-                                    trace_result.final_direction = *direction;
-                                } else
-                                    trace_result = tracer->Trace(camera_ray);
+                    }
+                    if (!tangent || !((*tangent)(0) < 0)) {
+                        fail_sample("invalid camera launch");
+                        return;
+                    }
+                    if (separated_sky_ && config_.enable_volumetric_disk) {
+                        auto volume = tracer->TraceKerrVolumeImage(position, *tangent);
+                        trace_result = volume ? std::move(*volume) : tracer->Trace(camera_ray);
+                    } else if (separated_sky_ && config_.metric_id == core::MetricId::Kerr) {
+                        const auto& settings = tracer->GetConfig();
+                        using Timing = core::relativity::KerrDiskTime;
+                        const auto event = core::relativity::KerrFiniteImage(
+                            position, *tangent, config_.black_hole_mass, config_.black_hole_spin,
+                            settings.escape_radius, settings.enable_disk ? settings.disk_inner : 0,
+                            settings.enable_disk ? settings.disk_outer : 0, nullptr,
+                            timed_disk ? Timing::Retarded : Timing::Stationary);
+                        using Kind = core::relativity::KerrImageEvent::Kind;
+                        if (event && event->kind == Kind::Capture) {
+                            trace_result.outcome = TraceResult::Outcome::Horizon;
+                        } else if (event && (event->kind == Kind::Disk ||
+                                             event->kind == Kind::StationaryDisk)) {
+                            const auto hit =
+                                tracer->SampleKerrDisk(event->position, event->tangent);
+                            if (hit) {
+                                trace_result.outcome = TraceResult::Outcome::DiskHit;
+                                trace_result.final_position = event->position;
+                                trace_result.num_disk_crossings = 1;
+                                trace_result.disk_crossings[0] = *hit;
                             } else
                                 trace_result = tracer->Trace(camera_ray);
-                        } else if (separated_sky_ &&
-                                   config_.metric_id == core::MetricId::Schwarzschild) {
-                            const auto sky = core::relativity::SchwarzschildFiniteSky(
-                                position, *tangent, config_.black_hole_mass,
-                                tracer->GetConfig().escape_radius);
-                            std::optional<core::relativity::SchwarzschildDiskEvent> disk;
-                            std::optional<TraceResult::DiskCrossing> crossing;
-                            if (sky && config_.enable_disk) {
-                                const auto& settings = tracer->GetConfig();
-                                disk = core::relativity::SchwarzschildFirstDisk(
-                                    position, *tangent, config_.black_hole_mass,
-                                    settings.disk_inner, settings.disk_outer, *sky);
-                                if (disk && disk->hit)
-                                    crossing =
-                                        tracer->SampleKerrDisk(disk->position, disk->tangent);
-                            }
-                            if (!sky ||
-                                (config_.enable_disk && (!disk || (disk->hit && !crossing)))) {
-                                auto traced = tracer->TraceImageRay(camera_ray);
-                                if (!traced) return;
-                                trace_result = std::move(*traced);
-                            } else if (crossing) {
-                                trace_result.outcome = TraceResult::Outcome::DiskHit;
-                                trace_result.num_disk_crossings = 1;
-                                trace_result.disk_crossings[0] = *crossing;
-                                trace_result.final_position = disk->position;
-                            } else if (sky->captured) {
-                                trace_result.outcome = TraceResult::Outcome::Horizon;
-                            } else {
+                        } else if (event) {
+                            const auto direction = GeodesicTracer::ProjectTerminalSky(
+                                *metric_, event->position, event->tangent);
+                            if (direction) {
                                 trace_result.outcome = TraceResult::Outcome::Escaped;
-                                trace_result.final_position = sky->position;
-                                trace_result.final_direction = sky->direction;
-                            }
-                        } else if (separated_sky_) {
-                            const auto sky = core::relativity::EllisFiniteSky(
-                                position, *tangent, config_.throat_radius,
-                                tracer->GetConfig().escape_radius);
-                            if (!sky) {
+                                trace_result.final_position = event->position;
+                                trace_result.final_direction = *direction;
+                            } else
                                 trace_result = tracer->Trace(camera_ray);
-                            } else if (sky->opposite && config_.wormhole_topology ==
-                                                            WormholeTopology::OneSheetCapture) {
-                                trace_result.outcome = TraceResult::Outcome::Throat;
-                            } else {
-                                trace_result.outcome = TraceResult::Outcome::Escaped;
-                                trace_result.final_direction = sky->direction;
-                                if (sky->opposite)
-                                    trace_result.asymptotic_sheet =
-                                        TraceResult::AsymptoticSheet::Opposite;
-                            }
+                        } else
+                            trace_result = tracer->Trace(camera_ray);
+                    } else if (separated_sky_ &&
+                               config_.metric_id == core::MetricId::Schwarzschild) {
+                        const auto sky = core::relativity::SchwarzschildFiniteSky(
+                            position, *tangent, config_.black_hole_mass,
+                            tracer->GetConfig().escape_radius);
+                        std::optional<core::relativity::SchwarzschildDiskEvent> disk;
+                        std::optional<TraceResult::DiskCrossing> crossing;
+                        if (sky && config_.enable_disk) {
+                            const auto& settings = tracer->GetConfig();
+                            disk = core::relativity::SchwarzschildFirstDisk(
+                                position, *tangent, config_.black_hole_mass, settings.disk_inner,
+                                settings.disk_outer, *sky);
+                            if (disk && disk->hit)
+                                crossing = tracer->SampleKerrDisk(disk->position, disk->tangent);
+                        }
+                        if (!sky || (config_.enable_disk && (!disk || (disk->hit && !crossing)))) {
+                            auto traced = tracer->TraceImageRay(camera_ray);
+                            if (!traced) return;
+                            trace_result = std::move(*traced);
+                        } else if (crossing) {
+                            trace_result.outcome = TraceResult::Outcome::DiskHit;
+                            trace_result.num_disk_crossings = 1;
+                            trace_result.disk_crossings[0] = *crossing;
+                            trace_result.final_position = disk->position;
+                        } else if (sky->captured) {
+                            trace_result.outcome = TraceResult::Outcome::Horizon;
                         } else {
-                            // The flat Cartesian tangent remains constant through escape.
                             trace_result.outcome = TraceResult::Outcome::Escaped;
-                            for (int axis = 1; axis <= 3; ++axis)
-                                trace_result.final_direction(axis) =
-                                    (*tangent)(axis) / -(*tangent)(0);
+                            trace_result.final_position = sky->position;
+                            trace_result.final_direction = sky->direction;
                         }
-                    } else if (certify_dark_capture) {
-                        auto traced = tracer->TraceImageRay(camera_ray);
-                        if (!traced) return;
-                        trace_result = std::move(*traced);
+                    } else if (separated_sky_) {
+                        const auto sky = core::relativity::EllisFiniteSky(
+                            position, *tangent, config_.throat_radius,
+                            tracer->GetConfig().escape_radius);
+                        if (!sky) {
+                            trace_result = tracer->Trace(camera_ray);
+                        } else if (sky->opposite &&
+                                   config_.wormhole_topology == WormholeTopology::OneSheetCapture) {
+                            trace_result.outcome = TraceResult::Outcome::Throat;
+                        } else {
+                            trace_result.outcome = TraceResult::Outcome::Escaped;
+                            trace_result.final_direction = sky->direction;
+                            if (sky->opposite)
+                                trace_result.asymptotic_sheet =
+                                    TraceResult::AsymptoticSheet::Opposite;
+                        }
                     } else {
-                        trace_result = physical_point_detector
-                                           ? tracer->TracePointSource(camera_ray)
-                                           : tracer->Trace(camera_ray);
+                        // The flat Cartesian tangent remains constant through escape.
+                        trace_result.outcome = TraceResult::Outcome::Escaped;
+                        for (int axis = 1; axis <= 3; ++axis)
+                            trace_result.final_direction(axis) = (*tangent)(axis) / -(*tangent)(0);
                     }
-                    if (trace_result.cancelled) {
-                        fail_sample("ray cancelled");
-                        return;
-                    }
-                    if (trace_result.numerical_failure) {
-                        const char* reason =
-                            trace_result.coupled_failure == core::CoupledStepFailure::WorkLimit
-                                ? "ray work limit exhausted"
-                                : "numerical ray failure";
-                        fail_sample(std::format(
-                            "{} (coupled failure: {}, integrator termination: {}, attempts: {}, "
-                            "accepted affine distance: {})",
-                            reason, core::CoupledStepFailureName(trace_result.coupled_failure),
-                            trace_result.integrator_termination, trace_result.steps_taken,
-                            trace_result.affine_length));
-                        return;
-                    }
-                    if (trace_result.outcome == TraceResult::Outcome::Escaped) {
-                        for (int component = 0; component < 4; ++component) {
-                            if (!std::isfinite(trace_result.final_direction(component))) {
-                                fail_sample("non-finite escaped direction");
-                                return;
-                            }
-                        }
-                    }
-                    if (trace_result.volumetric_hit && !std::isfinite(trace_result.optical_depth)) {
-                        fail_sample("non-finite optical depth");
-                        return;
-                    }
-
-                    float sr = 0.0f, sg = 0.0f, sb = 0.0f;
-
-                    switch (trace_result.outcome) {
-                        case TraceResult::Outcome::Horizon:
-                        case TraceResult::Outcome::Throat:
-                            break;
-
-                        case TraceResult::Outcome::DiskHit: {
-                            if (timed_disk) {
-                                if (trace_result.terminal_chart !=
-                                        TraceResult::TerminalChart::MetricNative ||
-                                    trace_result.num_disk_crossings != 1 ||
-                                    !trace_result.disk_crossings[0].valid)
-                                    return fail_sample("invalid thermal disk event");
-                                const auto& x = trace_result.final_position;
-                                const auto& hit = trace_result.disk_crossings[0];
-                                const OrbitCache::DiskEvent event{x(0), std::atan2(x(2), x(1)),
-                                                                  hit.r, hit.temperature,
-                                                                  hit.redshift};
-                                const auto value = ShadeDiskEvent(
-                                    event, slot ? FirstOrbitPose(py_coord)
-                                                : OrbitPose{.azimuth = 0,
-                                                            .time = config_.observer_time_m,
-                                                            .cosine = 1,
-                                                            .sine = 0,
-                                                            .weight = 1,
-                                                            .temperature_scale =
-                                                                config_.disk_temperature_scale});
-                                if (!value) return fail_sample("invalid thermal disk radiance");
-                                if (slot) {
-                                    slot->scale = OrbitCache::Sample::kDisk;
-                                    slot->disk = event;
-                                }
-                                sr = value->r;
-                                sg = value->g;
-                                sb = value->b;
-                                break;
-                            }
-                            PixelResult disk = ShadeDiskHit(trace_result);
-                            sr = disk.r;
-                            sg = disk.g;
-                            sb = disk.b;
-                            break;
-                        }
-
-                        case TraceResult::Outcome::Escaped: {
-                            if (!physical_point_detector) {
-                                PixelResult esc;
-                                if (slot) {
-                                    if (!StoreOrbitSky(*slot, trace_result))
-                                        return fail_sample("invalid orbit sky frame");
-                                    if (layer && trace_result.volumetric_hit) {
-                                        layer->depth = trace_result.optical_depth;
-                                        for (int i = 0; i < 3; ++i)
-                                            layer->rgb[i] = trace_result.volumetric_emission[i];
-                                    }
-                                    if (!ResolveOrbitSample(*slot, FirstOrbitPose(py_coord), esc,
-                                                            layer))
-                                        return fail_sample("invalid orbit sky projection");
-                                } else {
-                                    esc = ShadeEscaped(trace_result);
-                                }
-                                sr = esc.r;
-                                sg = esc.g;
-                                sb = esc.b;
-                            }
-                            break;
-                        }
-
-                        case TraceResult::Outcome::MaxSteps:
-                            // An unfinished ray has no terminal background to compose
-                            // with accumulated volume emission, even if its producer
-                            // omitted the numerical-failure flag.
-                            fail_sample("ray work limit exhausted");
+                } else if (certify_dark_capture) {
+                    auto traced = tracer->TraceImageRay(camera_ray);
+                    if (!traced) return;
+                    trace_result = std::move(*traced);
+                } else {
+                    trace_result = physical_point_detector ? tracer->TracePointSource(camera_ray)
+                                                           : tracer->Trace(camera_ray);
+                }
+                if (trace_result.cancelled) {
+                    fail_sample("ray cancelled");
+                    return;
+                }
+                if (trace_result.numerical_failure) {
+                    const char* reason =
+                        trace_result.coupled_failure == core::CoupledStepFailure::WorkLimit
+                            ? "ray work limit exhausted"
+                            : "numerical ray failure";
+                    fail_sample(std::format(
+                        "{} (coupled failure: {}, integrator termination: {}, attempts: {}, "
+                        "accepted affine distance: {})",
+                        reason, core::CoupledStepFailureName(trace_result.coupled_failure),
+                        trace_result.integrator_termination, trace_result.steps_taken,
+                        trace_result.affine_length));
+                    return;
+                }
+                if (trace_result.outcome == TraceResult::Outcome::Escaped) {
+                    for (int component = 0; component < 4; ++component) {
+                        if (!std::isfinite(trace_result.final_direction(component))) {
+                            fail_sample("non-finite escaped direction");
                             return;
-                        default:
-                            SIRIUS_ASSERT(false);
-                            sr = 1.0f;
-                            sg = 0.0f;
-                            sb = 1.0f;
+                        }
+                    }
+                }
+                if (trace_result.volumetric_hit && !std::isfinite(trace_result.optical_depth)) {
+                    fail_sample("non-finite optical depth");
+                    return;
+                }
+
+                float sr = 0.0f, sg = 0.0f, sb = 0.0f;
+
+                switch (trace_result.outcome) {
+                    case TraceResult::Outcome::Horizon:
+                    case TraceResult::Outcome::Throat:
+                        break;
+
+                    case TraceResult::Outcome::DiskHit: {
+                        if (timed_disk) {
+                            if (trace_result.terminal_chart !=
+                                    TraceResult::TerminalChart::MetricNative ||
+                                trace_result.num_disk_crossings != 1 ||
+                                !trace_result.disk_crossings[0].valid)
+                                return fail_sample("invalid thermal disk event");
+                            const auto& x = trace_result.final_position;
+                            const auto& hit = trace_result.disk_crossings[0];
+                            const OrbitCache::DiskEvent event{x(0), std::atan2(x(2), x(1)), hit.r,
+                                                              hit.temperature, hit.redshift};
+                            const auto value = ShadeDiskEvent(
+                                event, slot ? FirstOrbitPose(py_coord)
+                                            : OrbitPose{.azimuth = 0,
+                                                        .time = config_.observer_time_m,
+                                                        .cosine = 1,
+                                                        .sine = 0,
+                                                        .weight = 1,
+                                                        .temperature_scale =
+                                                            config_.disk_temperature_scale});
+                            if (!value) return fail_sample("invalid thermal disk radiance");
+                            if (slot) {
+                                slot->scale = OrbitCache::Sample::kDisk;
+                                slot->disk = event;
+                            }
+                            sr = value->r;
+                            sg = value->g;
+                            sb = value->b;
                             break;
+                        }
+                        PixelResult disk = ShadeDiskHit(trace_result);
+                        sr = disk.r;
+                        sg = disk.g;
+                        sb = disk.b;
+                        break;
                     }
 
-                    // Volumetric transfer composes with the terminal surface/background;
-                    // it is not a terminal ray outcome. Apply I = I_bg exp(-tau) + I_vol
-                    // after shading the actual fate of the central ray.
-                    // Cached escapes already composed the foreground during replay.
-                    if (trace_result.volumetric_hit && !(slot && slot->scale > 0)) {
-                        PixelResult volume = ShadeDiskHit(trace_result);
-                        const float transmission =
-                            std::exp(-std::max(trace_result.optical_depth, 0.0f));
-                        sr = sr * transmission + volume.r;
-                        sg = sg * transmission + volume.g;
-                        sb = sb * transmission + volume.b;
+                    case TraceResult::Outcome::Escaped: {
+                        if (!physical_point_detector) {
+                            PixelResult esc;
+                            if (slot) {
+                                if (!StoreOrbitSky(*slot, trace_result))
+                                    return fail_sample("invalid orbit sky frame");
+                                if (layer && trace_result.volumetric_hit) {
+                                    layer->depth = trace_result.optical_depth;
+                                    for (int i = 0; i < 3; ++i)
+                                        layer->rgb[i] = trace_result.volumetric_emission[i];
+                                }
+                                if (!ResolveOrbitSample(*slot, FirstOrbitPose(py_coord), esc,
+                                                        layer))
+                                    return fail_sample("invalid orbit sky projection");
+                            } else {
+                                esc = ShadeEscaped(trace_result);
+                            }
+                            sr = esc.r;
+                            sg = esc.g;
+                            sb = esc.b;
+                        }
+                        break;
                     }
 
-                    if (physical_point_detector && shared) {
-                        sr += static_cast<float>(shared->samples[pixel_index].rgb[0]);
-                        sg += static_cast<float>(shared->samples[pixel_index].rgb[1]);
-                        sb += static_cast<float>(shared->samples[pixel_index].rgb[2]);
-                    }
-
-                    if (slot && slot->scale == 0) slot->rgb = {sr, sg, sb};
-                    if (!std::isfinite(sr) || !std::isfinite(sg) || !std::isfinite(sb)) {
-                        fail_sample("non-finite sample radiance");
+                    case TraceResult::Outcome::MaxSteps:
+                        // An unfinished ray has no terminal background to compose
+                        // with accumulated volume emission, even if its producer
+                        // omitted the numerical-failure flag.
+                        fail_sample("ray work limit exhausted");
                         return;
-                    }
-                    auto& accumulated = result.pixels[pixel_index];
-                    accumulated.r += sr;
-                    accumulated.g += sg;
-                    accumulated.b += sb;
-                    if (!std::isfinite(accumulated.r) || !std::isfinite(accumulated.g) ||
-                        !std::isfinite(accumulated.b)) {
-                        fail_sample("non-finite accumulated radiance");
-                    }
-                };
-                shade_sample();
-                if (sample_error) return;
-            }
-        });
+                    default:
+                        SIRIUS_ASSERT(false);
+                        sr = 1.0f;
+                        sg = 0.0f;
+                        sb = 1.0f;
+                        break;
+                }
+
+                // Volumetric transfer composes with the terminal surface/background;
+                // it is not a terminal ray outcome. Apply I = I_bg exp(-tau) + I_vol
+                // after shading the actual fate of the central ray.
+                // Cached escapes already composed the foreground during replay.
+                if (trace_result.volumetric_hit && !(slot && slot->scale > 0)) {
+                    PixelResult volume = ShadeDiskHit(trace_result);
+                    const float transmission =
+                        std::exp(-std::max(trace_result.optical_depth, 0.0f));
+                    sr = sr * transmission + volume.r;
+                    sg = sg * transmission + volume.g;
+                    sb = sb * transmission + volume.b;
+                }
+
+                if (physical_point_detector && shared) {
+                    sr += static_cast<float>(shared->samples[pixel_index].rgb[0]);
+                    sg += static_cast<float>(shared->samples[pixel_index].rgb[1]);
+                    sb += static_cast<float>(shared->samples[pixel_index].rgb[2]);
+                }
+
+                if (slot && slot->scale == 0) slot->rgb = {sr, sg, sb};
+                if (!std::isfinite(sr) || !std::isfinite(sg) || !std::isfinite(sb)) {
+                    fail_sample("non-finite sample radiance");
+                    return;
+                }
+                auto& accumulated = result.pixels[pixel_index];
+                accumulated.r += sr;
+                accumulated.g += sg;
+                accumulated.b += sb;
+                if (!std::isfinite(accumulated.r) || !std::isfinite(accumulated.g) ||
+                    !std::isfinite(accumulated.b)) {
+                    fail_sample("non-finite accumulated radiance");
+                }
+            };
+            shade_sample();
+            if (sample_error) return;
+        }
+    });
     if (sample_error) return std::unexpected(std::move(*sample_error));
     const float inv_samples = 1.0f / static_cast<float>(samples_taken);
     for (int i = 0; i < width * height; ++i) {
