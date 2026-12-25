@@ -356,18 +356,18 @@ public void MakeCelestialTangentBasis<T:__BuiltinFloatingPointType>(vector<T,3> 
 // eigenvector of J J^T, so a rotation of the input basis cannot rotate the
 // rendered output ellipse. Shared by trace.slang and the parity probe to keep
 // this final P2 projection a single device authority.
-// Binary32 product residual by Dekker splitting. Fraction inputs are bounded
-// by one, so the splitter cannot overflow. precise preserves this arithmetic
-// graph across SPIR-V, CUDA and Metal without target-specific assembly.
-float BeamProductResidual(float a, float b, float roundedProduct) {
-    precise float sa = 4097.0f * a, sb = 4097.0f * b;
-    precise float ah = sa - (sa - a), bh = sb - (sb - b);
-    precise float al = a - ah, bl = b - bh;
-    precise float e1 = roundedProduct - ah * bh;
-    precise float e2 = e1 - al * bh;
-    precise float e3 = e2 - ah * bl;
-    precise float residual = al * bl - e3;
-    return residual;
+// Each nonzero frexp fraction is a signed 24-bit integer times 2^-24.
+// Compute the 48-bit product in base 2^24 with 12-bit partial factors.
+// Shifting by at most two bits aligns near-cancelling products exactly.
+uint2 BeamProductDigits(float a, float b, uint shift) {
+    uint ma = (asuint(a) & 0x007fffffu) | 0x00800000u;
+    uint mb = (asuint(b) & 0x007fffffu) | 0x00800000u;
+    uint ah = ma >> 12u, al = ma & 4095u;
+    uint bh = mb >> 12u, bl = mb & 4095u;
+    uint crossTerm = ah * bl + al * bh;
+    uint low = (al * bl + ((crossTerm & 4095u) << 12u)) << shift;
+    uint high = ((ah * bh + (crossTerm >> 12u)) << shift) + (low >> 24u);
+    return uint2(high, low & 0x00ffffffu);
 }
 
 // GLSL Ldexp permits flushing below exponent -126 and has an undefined result
@@ -408,12 +408,22 @@ public void BeamEllipseFromTransverseMap(float beamA, float beamB, float beamC, 
     bool hasBC = beamB != 0.0f && beamC != 0.0f;
     int determinantExponent = hasAD && hasBC ? max(ae + de, be + ce)
                             : hasAD ? ae + de : hasBC ? be + ce : 0;
-    precise float ad = af * df, bc = bf * cf;
-    precise float normalizedDeterminant =
-        (BeamScaleExponent(ad, ae + de - determinantExponent) -
-         BeamScaleExponent(bc, be + ce - determinantExponent)) +
-        (BeamScaleExponent(BeamProductResidual(af, df, ad), ae + de - determinantExponent) -
-         BeamScaleExponent(BeamProductResidual(bf, cf, bc), be + ce - determinantExponent));
+    float normalizedDeterminant;
+    if (hasAD && hasBC && abs((ae + de) - (be + ce)) <= 2 &&
+        ((af < 0.0f) != (df < 0.0f)) == ((bf < 0.0f) != (cf < 0.0f))) {
+        // Subtract in integer space before converting either product to
+        // binary32. Reassociation of floating residuals can lose a full ulp.
+        determinantExponent = min(ae + de, be + ce);
+        uint2 ad = BeamProductDigits(af, df, uint(ae + de - determinantExponent));
+        uint2 bc = BeamProductDigits(bf, cf, uint(be + ce - determinantExponent));
+        int2 difference = int2(ad) - int2(bc);
+        float magnitude = float(difference.x) * 16777216.0f + float(difference.y);
+        normalizedDeterminant = ((af < 0.0f) != (df < 0.0f) ? -magnitude : magnitude)
+                              * 3.552713678800500929355621337890625e-15f;
+    } else {
+        normalizedDeterminant = BeamScaleExponent(af * df, ae + de - determinantExponent) -
+                                BeamScaleExponent(bf * cf, be + ce - determinantExponent);
+    }
     float normalizedMajor = 0.5f * (length(float2(a + d, b - c)) +
                                      length(float2(a - d, b + c)));
     semiMajor = BeamScaleExponent(normalizedMajor, exponent);

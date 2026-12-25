@@ -114,15 +114,18 @@ RetainedValue RetainedValue::FromDouble(double value) {
 }
 
 bool RetainedValue::IsRepresented() const {
+    // Every decoded device value passes here. For a finite magnitude the next
+    // representation is exactly nextafter towards infinity, without its call.
     const auto spacing = [](float value) {
         const float magnitude = std::abs(value);
-        return double(std::nextafter(magnitude, std::numeric_limits<float>::infinity())) -
+        return double(std::bit_cast<float>(std::bit_cast<std::uint32_t>(magnitude) + 1)) -
                double(magnitude);
     };
-    return valid == 1 && std::isfinite(high) && std::isfinite(low) && std::isfinite(tail) &&
-           std::isfinite(radius) && std::abs(high) <= 0x1p120f && radius >= 0 &&
-           radius <= 0x1p120f && std::abs(double(low)) <= spacing(high) &&
-           std::abs(double(tail)) <= spacing(low) && (high != 0 || (low == 0 && tail == 0));
+    // Each ordered bound also refuses NaN and infinity, so spacing only sees
+    // a high or low word already proved finite.
+    return valid == 1 && std::abs(high) <= 0x1p120f && radius >= 0 && radius <= 0x1p120f &&
+           std::abs(double(low)) <= spacing(high) && std::abs(double(tail)) <= spacing(low) &&
+           (high != 0 || (low == 0 && tail == 0));
 }
 
 base::Expected<std::unique_ptr<RetainedCompute>> RetainedCompute::Create(ComputeDevice& device,

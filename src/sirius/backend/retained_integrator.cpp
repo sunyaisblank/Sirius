@@ -230,6 +230,10 @@ base::Expected<std::vector<RetainedIntervalOutput>> AttemptIntervals(
     // the unchanged endpoint shader and capacity layout, inside the current
     // governor budget; larger batches retain two synchronous submissions.
     const bool paired_projections = count <= projection_row_budget / 2;
+    // The full and first-half trials share only the original start, so the DP
+    // route steps both in one dispatch of the same size as its projections.
+    // Stage-seven tokens belong to the latest Step and keep separate dispatches.
+    const bool paired_steps = dopri && paired_projections && !compute.StageSevenOwnershipEnabled();
     std::vector<RetainedIntervalOutput> work(count);
     std::vector<std::shared_ptr<RetainedDopriInterval>> curves(count);
     std::vector<bool> active(count, true);
@@ -271,19 +275,30 @@ base::Expected<std::vector<RetainedIntervalOutput>> AttemptIntervals(
     std::optional<RetainedEndpointDenseOutput> shared;
     std::vector<bool> speculative_dense;
 
+    std::vector<RetainedStepInput> step_packets;
+    std::vector<RetainedStepOutput> stepped;
     for (std::size_t part = 0; part < 3; ++part) {
-        std::vector<RetainedStepInput> packets(count);
-        for (std::size_t row = 0; row < count; ++row)
-            if (active[row]) {
-                const auto& phase = part == 2 ? work[row].midpoint.phase : inputs[row].start.phase;
+        // A row refused by the full trial leaves its first-half result unread
+        // and uncharged, exactly as when that trial was never packed.
+        const std::size_t first = paired_steps && part == 1 ? count : 0;
+        if (first == 0) {
+            const std::size_t trials = paired_steps && part == 0 ? 2 : 1;
+            step_packets.assign(trials * count, {});
+            for (std::size_t item = 0; item < step_packets.size(); ++item) {
+                const auto row = item % count;
+                const auto trial = part + item / count;
+                if (!active[row]) continue;
+                const auto& phase = trial == 2 ? work[row].midpoint.phase : inputs[row].start.phase;
                 const auto endpoint = EndpointInput(inputs[row], phase);
                 std::copy(endpoint.values.begin(), endpoint.values.end(),
-                          packets[row].values.begin());
-                packets[row].values[45] =
-                    RetainedValue::FromDouble(inputs[row].interval / (part == 0 ? 1 : 2));
+                          step_packets[item].values.begin());
+                step_packets[item].values[45] =
+                    RetainedValue::FromDouble(inputs[row].interval / (trial == 0 ? 1 : 2));
             }
-        const auto stepped = compute.Step(packets);
-        if (!stepped) return std::unexpected(stepped.error());
+            auto evaluated = compute.Step(step_packets);
+            if (!evaluated) return std::unexpected(evaluated.error());
+            stepped = std::move(*evaluated);
+        }
         std::vector<RetainedEndpointInput> upper(paired_projections ? 2 * count : count),
             lower(paired_projections ? 0 : count);
         std::vector<StageSevenToken> upper_owners;
@@ -291,11 +306,11 @@ base::Expected<std::vector<RetainedIntervalOutput>> AttemptIntervals(
         for (std::size_t row = 0; row < count; ++row)
             if (active[row]) {
                 auto& state = work[row];
-                const auto& step = (*stepped)[row];
+                const auto& step = stepped[first + row];
                 state.attempted_stages += step.stages;
-                const double error =
-                    step.valid ? EmbeddedError(packets[row], step, inputs[row].control.integrator)
-                               : kInvalid;
+                const double error = step.valid ? EmbeddedError(step_packets[first + row], step,
+                                                                inputs[row].control.integrator)
+                                                : kInvalid;
                 Observe(state.error_checks[0], error, std::isfinite(error) ? 40 : 41, step.valid);
                 state.error_ratio = std::max(state.error_ratio, error);
                 if (error > 1) {
@@ -384,14 +399,14 @@ base::Expected<std::vector<RetainedIntervalOutput>> AttemptIntervals(
                 if (part == 0) {
                     state.full = high;
                     state.lower = low;
-                    state.full_increment = Increments((*stepped)[row], false);
-                    state.lower_increment = Increments((*stepped)[row], true);
+                    state.full_increment = Increments(stepped[first + row], false);
+                    state.lower_increment = Increments(stepped[first + row], true);
                 } else if (part == 1) {
                     state.midpoint = high;
-                    state.midpoint_increment = Increments((*stepped)[row], false);
+                    state.midpoint_increment = Increments(stepped[first + row], false);
                 } else {
                     state.refined = high;
-                    state.refined_increment = Increments((*stepped)[row], false);
+                    state.refined_increment = Increments(stepped[first + row], false);
                 }
                 if (curves[row]) {
                     const auto trial = part == 0 ? 0 : part + 1;

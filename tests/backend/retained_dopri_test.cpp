@@ -744,12 +744,21 @@ TEST_F(RetainedDopriTest, ConnectedIntervalsPreserveTrialsAndIndependentBudgets)
 
         // Count only the connected attempt. The standalone independent trials
         // below deliberately add their own phase submissions afterwards.
+        constexpr auto transport_stage =
+            static_cast<std::size_t>(RetainedCompute::KernelStage::kTransport);
         const auto packed_before = compute.Statistics()[phase_stage].submissions;
+        const auto steps_before = compute.Statistics()[transport_stage];
         const auto packed = AttemptRetainedDopriIntervals(compute, std::span(&input, 1));
         ASSERT_TRUE(packed) << packed.error().Description();
         ASSERT_EQ(packed->size(), 1U);
         const auto packed_after = compute.Statistics()[phase_stage].submissions;
         EXPECT_EQ(packed_after - packed_before, 1U);
+        // The full and first-half trials share one Transport dispatch; the
+        // second half still waits for the projected midpoint.
+        const auto steps_after = compute.Statistics()[transport_stage];
+        EXPECT_EQ(steps_after.submissions - steps_before.submissions, 2U);
+        EXPECT_EQ(steps_after.command_row_counts[2] - steps_before.command_row_counts[2], 1U);
+        EXPECT_EQ(steps_after.command_row_counts[1] - steps_before.command_row_counts[1], 1U);
         same_attempt(packed->front(), accepted);
         EXPECT_EQ(device->BufferAllocationBytes(), allocation);
 
@@ -994,6 +1003,15 @@ TEST_F(RetainedDopriTest, ConnectedIntervalsPreserveTrialsAndIndependentBudgets)
         ASSERT_TRUE(rejected_packed) << rejected_packed.error().Description();
         ASSERT_EQ(rejected_packed->size(), rejected->size());
         same_attempt(rejected_packed->front(), rejected->front());
+        // The full trial alone refuses this row, so its packed first half must
+        // stay uncharged beside an accepted neighbour.
+        const std::array partly_refused{strict, input};
+        const auto partial = AttemptRetainedDopriIntervals(compute, partly_refused, 4);
+        ASSERT_TRUE(partial) << partial.error().Description();
+        ASSERT_EQ(partial->size(), partly_refused.size());
+        EXPECT_EQ(partial->front().attempted_stages, 7U);
+        same_attempt(partial->front(), rejected->front());
+        same_attempt(partial->back(), accepted);
         const auto recovered = AttemptRetainedDopriIntervals(compute, std::span(&input, 1));
         ASSERT_TRUE(recovered) << recovered.error().Description();
         ASSERT_TRUE(recovered->front().admissible);

@@ -2048,6 +2048,15 @@ TEST(KernelParity, BeamEllipseRetainsBothAxesAndOutputOrientation) {
             EXPECT_NEAR(results[1], minor, 2e-6 * minor);
             EXPECT_NEAR(results[2], std::atan2(1.0, 3.0), 2e-6);
             EXPECT_NEAR(results[3], det, 3e-6 * det);
+
+            // Reflect one output axis. Both products now have negative sign,
+            // exchanging determinant orientation without changing the axes.
+            rank.c0 = -rank.c0;
+            rank.c1 = -rank.c1;
+            ASSERT_NO_FATAL_FAILURE(RunProbe(*f.device, f.kernel, kOpBeamEllipse, {rank}, results));
+            EXPECT_NEAR(results[0], 10 * scale, 2e-6 * 10 * scale);
+            EXPECT_NEAR(results[1], minor, 2e-6 * minor);
+            EXPECT_NEAR(results[3], -det, 3e-6 * det);
         }
     }
     Sample repeated;

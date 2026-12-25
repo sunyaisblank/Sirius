@@ -3993,7 +3993,7 @@ void RetainedComputeTest::CheckOriginalIntervalTimestamps(bool fp64_products) {
     ASSERT_TRUE(sample_baseline) << sample_baseline.error().Description();
     EXPECT_FALSE(vulkan->LastDispatchTimestamp());
     const auto baseline_readbacks = std::move(readbacks);
-    ASSERT_EQ(baseline_readbacks.size(), 11U);
+    ASSERT_EQ(baseline_readbacks.size(), 10U);
     for (std::size_t index = 0; index < baseline_readbacks.size(); ++index) {
         const auto& [stage, bytes] = baseline_readbacks[index];
         const auto digest = sirius::base::Sha256Hex(
@@ -4078,10 +4078,10 @@ void RetainedComputeTest::CheckOriginalIntervalTimestamps(bool fp64_products) {
         capture("dopri_phase+endpoint", &host->combined);
     };
     const std::vector<std::pair<Stage, std::uint32_t>> expected_stream{
-        {Stage::kTransport, 12},  {Stage::kEndpoint, 24},   {Stage::kTransport, 12},
-        {Stage::kEndpoint, 24},   {Stage::kTransport, 12},  {Stage::kEndpoint, 24},
-        {Stage::kDopriPhase, 24}, {Stage::kDopriPhase, 24}, {Stage::kEndpoint, 12},
-        {Stage::kDopriPhase, 12}, {Stage::kEndpoint, 12}};
+        {Stage::kTransport, 24},  {Stage::kEndpoint, 24}, {Stage::kEndpoint, 24},
+        {Stage::kTransport, 12},  {Stage::kEndpoint, 24}, {Stage::kDopriPhase, 24},
+        {Stage::kDopriPhase, 24}, {Stage::kEndpoint, 12}, {Stage::kDopriPhase, 12},
+        {Stage::kEndpoint, 12}};
     RecordProperty("coupled_call_timing_scope",
                    "sum of synchronous construction and interior sampling calls, including "
                    "allocation, packing, decoding and existing marker/readback observers; "
@@ -6210,6 +6210,66 @@ TEST_F(RetainedComputeTest, Fp64ProductsPreserveIndependentScienceOrDeclineUnsup
     RecordProperty("device_observations", std::to_string(observations));
     EXPECT_EQ(observations, 30U);
     EXPECT_TRUE(vulkan->SetDispatchTimestampsEnabled(false));
+#else
+    GTEST_SKIP() << "Retained compute build tools unavailable";
+#endif
+}
+
+TEST(RetainedValue, RepresentationMatchesTheLibraryDefinition) {
+#ifdef SIRIUS_RETAINED_TESTS_AVAILABLE
+    constexpr float infinity = std::numeric_limits<float>::infinity();
+    const auto reference = [](const RetainedValue& value) {
+        const auto spacing = [](float word) {
+            const float magnitude = std::abs(word);
+            return double(std::nextafter(magnitude, std::numeric_limits<float>::infinity())) -
+                   double(magnitude);
+        };
+        return value.valid == 1 && std::isfinite(value.high) && std::isfinite(value.low) &&
+               std::isfinite(value.tail) && std::isfinite(value.radius) &&
+               std::abs(value.high) <= 0x1p120f && value.radius >= 0 && value.radius <= 0x1p120f &&
+               std::abs(double(value.low)) <= spacing(value.high) &&
+               std::abs(double(value.tail)) <= spacing(value.low) &&
+               (value.high != 0 || (value.low == 0 && value.tail == 0));
+    };
+    std::vector<float> special{0.f,
+                               -0.f,
+                               infinity,
+                               -infinity,
+                               std::numeric_limits<float>::quiet_NaN(),
+                               std::numeric_limits<float>::max(),
+                               std::numeric_limits<float>::lowest()};
+    for (const float edge : {0x1p-149f, 0x1p-126f, 0x1p-23f, 1.f, 0x1.8p7f, 0x1p120f})
+        for (const float word : {std::nextafter(edge, 0.f), edge, std::nextafter(edge, infinity)}) {
+            special.push_back(word);
+            special.push_back(-word);
+        }
+    // The words around one unit of the preceding word decide each bound.
+    const auto neighbours = [&](float word) {
+        auto result = special;
+        if (std::isfinite(word)) {
+            const float magnitude = std::abs(word);
+            const float unit = std::nextafter(magnitude, infinity) - magnitude;
+            for (const float edge :
+                 {std::nextafter(unit, 0.f), unit, std::nextafter(unit, infinity)}) {
+                result.push_back(edge);
+                result.push_back(-edge);
+            }
+        }
+        return result;
+    };
+    std::size_t accepted = 0, mismatches = 0;
+    const auto check = [&](const RetainedValue& value) {
+        const bool expected = reference(value);
+        accepted += expected;
+        mismatches += value.IsRepresented() != expected;
+    };
+    for (const float high : special)
+        for (const float low : neighbours(high))
+            for (const float tail : neighbours(low)) check({high, low, tail, 0, 1});
+    for (const float radius : special) check({1, 0, 0, radius, 1});
+    for (const std::uint32_t valid : {0U, 1U, 2U}) check({1, 0, 0, 0, valid});
+    EXPECT_GT(accepted, 0U);
+    EXPECT_EQ(mismatches, 0U);
 #else
     GTEST_SKIP() << "Retained compute build tools unavailable";
 #endif
