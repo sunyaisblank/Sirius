@@ -750,6 +750,9 @@ std::string OrbitCache::MapHeader(const Key& key) {
     else if (key.spherical)
         out << (!key.device && key.metric == core::MetricId::Schwarzschild ? "spherical-v2 "
                                                                            : "spherical-v1 ");
+    // Kerr-Schild records hold sky directions in the symmetric axes. Maps made
+    // with the earlier ordered axes must not replay.
+    if (key.metric != core::MetricId::MorrisThorne) out << "symmetric-sky-v1 ";
     // Charge and cosmological terms only apply to their respective sectors.
     if (key.metric == core::MetricId::ReissnerNordstrom || key.metric == core::MetricId::KerrNewman)
         out << "charge " << std::hexfloat << key.charge << ' ';
@@ -1890,6 +1893,12 @@ base::Expected<void> RenderSession::WriteOutput() {
                        [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
     }
 
+    std::string reason;
+    const auto write_failed = [&](const char* operation) {
+        return base::Fail(
+            base::ErrorDomain::kIo, operation,
+            reason.empty() ? config_.output_path : config_.output_path + ": " + reason);
+    };
     if (config_.write_output && ext == "exr") {
         // EXR is the HDR interchange path: the linear radiance buffer is
         // written untouched. Tonemapping, grading, and transfer encoding are
@@ -1906,9 +1915,10 @@ base::Expected<void> RenderSession::WriteOutput() {
         if (config_.frame_timing) meta.sequence_frame = SequenceFrameJson(config_);
 
         if (!display_.ReadFloatData([&](std::span<const float> pixels) {
-                return EXRWriter::WriteExrRgba(config_.output_path, width, height, pixels, meta);
+                return EXRWriter::WriteExrRgba(config_.output_path, width, height, pixels, meta,
+                                               &reason);
             })) {
-            return base::Fail(base::ErrorDomain::kIo, "write EXR", config_.output_path);
+            return write_failed("write EXR");
         }
     } else {
         // Display pipeline: tonemap and grade to display-linear values. The
@@ -1927,9 +1937,10 @@ base::Expected<void> RenderSession::WriteOutput() {
             if (ext == "png") {
                 if (!display_.ReadFloatData([&](std::span<const float> pixels) {
                         return PNGWriter::WriteRgba(config_.output_path, width, height,
-                                                    pixels.data(), DisplayWorkers(config_));
+                                                    pixels.data(), DisplayWorkers(config_),
+                                                    &reason);
                     })) {
-                    return base::Fail(base::ErrorDomain::kIo, "write PNG", config_.output_path);
+                    return write_failed("write PNG");
                 }
             } else {
                 if (ext != "ppm") {
@@ -1938,9 +1949,9 @@ base::Expected<void> RenderSession::WriteOutput() {
                 }
                 if (!display_.ReadFloatData([&](std::span<const float> pixels) {
                         return EXRWriter::WritePpmRgba(config_.output_path, width, height,
-                                                       pixels.data());
+                                                       pixels.data(), &reason);
                     })) {
-                    return base::Fail(base::ErrorDomain::kIo, "write PPM", config_.output_path);
+                    return write_failed("write PPM");
                 }
             }
         }

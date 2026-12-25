@@ -562,16 +562,28 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                     error.shared_failure && error.shared_failure->work_limit
                         ? DetectorResourceName(*error.shared_failure->work_limit)
                         : std::string_view{};
+                std::string retry;
+                if (error.shared_failure && error.shared_failure->retry) {
+                    const auto& spent = *error.shared_failure->retry;
+                    retry = std::format(
+                        ", footprint={}, sector={}, sectors={}, completed_sectors={}, "
+                        "charged_probes={}, charged_cells={}, charged_candidate_visits={}",
+                        spent.footprint, spent.sector, spent.sector_count, spent.completed_sectors,
+                        spent.probes, spent.cells, spent.candidate_visits);
+                }
+                if (!error.stage.empty()) retry += std::format(", stage={}", error.stage);
+                if (error.shared_failure && !error.shared_failure->stage.empty())
+                    retry += std::format(", shared_stage={}", error.shared_failure->stage);
                 sample_error.emplace(
                     base::ErrorDomain::kPhysics, "shade block",
                     std::format(
                         "block ({}, {}), sample {}: point detector failure reason={}{}{}, "
-                        "probes={}, cells={}, candidate_visits={}{}{}{}{}",
+                        "probes={}, cells={}, candidate_visits={}{}{}{}{}{}",
                         x, y, current_sample, DetectorFailureName(error.reason),
                         resource.empty() ? "" : " resource=", resource, work.probes, work.cells,
                         work.candidate_visits,
                         shared_reason.empty() ? "" : ", shared_reason=", shared_reason,
-                        shared_resource.empty() ? "" : ", shared_resource=", shared_resource));
+                        shared_resource.empty() ? "" : ", shared_resource=", shared_resource, retry));
                 return;
             }
         }

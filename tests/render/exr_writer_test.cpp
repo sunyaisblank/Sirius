@@ -7,9 +7,11 @@
 #include "sirius/render/exr_writer.h"
 
 #include "sirius/render/image_buffer.h"
+#include "sirius/render/png_writer.h"
 
 #include <gtest/gtest.h>
 
+#include "support/scoped_temporary_directory.h"
 #include <tinyexr.h>
 
 #include <algorithm>
@@ -20,6 +22,7 @@
 #include <iterator>
 #include <limits>
 #include <string>
+#include <vector>
 
 using namespace sirius::render;
 
@@ -135,6 +138,7 @@ TEST(EXRRoundTripTests, PpmRgbaBoundaryAppliesExactlyOneSrgbEncode) {
     std::vector<unsigned char> expected_file = expected;
     expected_file.insert(expected_file.end(), {0, 188, 255, 0, 137, 255});
     EXPECT_EQ(bytes, expected_file);
+    file.close();
     std::filesystem::remove(path);
 }
 
@@ -158,4 +162,87 @@ TEST(EXRRoundTripTests, MalformedBufferShapesAreRejectedByEveryPublicWriter) {
     ImageBufferRGBA rgba(2, 2);
     rgba.pixels.pop_back();
     EXPECT_FALSE(EXRWriter::WriteExr(exr_path, rgba));
+}
+
+namespace {
+
+std::string Contents(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(file), {}};
+}
+
+std::ptrdiff_t EntryCount(const std::filesystem::path& directory) {
+    return std::distance(std::filesystem::directory_iterator(directory), {});
+}
+
+}  // namespace
+
+TEST(OutputReplacementTests, FailedWriteKeepsThePreviousFileAndNoTemporary) {
+    const sirius::test::ScopedTemporaryDirectory dir("replace-failed");
+    const auto target = dir.path() / "frame.png";
+    std::ofstream(target) << "previous";
+    std::string error;
+    EXPECT_FALSE(sirius::base::WriteFileAtomically(
+        target.string(),
+        [&](std::ostream& out) {
+            out << "partial" << std::flush;
+            EXPECT_EQ(Contents(target), "previous");
+            return false;
+        },
+        &error));
+    EXPECT_FALSE(error.empty());
+    EXPECT_EQ(Contents(target), "previous");
+    EXPECT_EQ(EntryCount(dir.path()), 1);
+}
+
+TEST(OutputReplacementTests, EveryImageWriterReplacesAnExistingTarget) {
+    const sirius::test::ScopedTemporaryDirectory dir("replace-existing");
+    const float pixels[4] = {0.25f, 0.5f, 1.0f, 1.0f};
+    for (const std::string extension : {"exr", "png", "ppm"}) {
+        SCOPED_TRACE(extension);
+        const auto target = dir.path() / ("frame." + extension);
+        const auto path = target.string();
+        const auto write = [&](std::string* error) {
+            if (extension == "exr") return EXRWriter::WriteExrRgba(path, 1, 1, pixels, {}, error);
+            if (extension == "png")
+                return sirius::render::PNGWriter::WriteRgba(path, 1, 1, pixels, 1, error);
+            return EXRWriter::WritePpmRgba(path, 1, 1, pixels, error);
+        };
+        std::string error;
+        ASSERT_TRUE(write(&error)) << error;
+        const auto expected = Contents(target);
+        std::ofstream(target) << "stale";
+        ASSERT_TRUE(write(&error)) << error;
+        EXPECT_EQ(Contents(target), expected);
+#ifdef _WIN32
+        // The MSVC stream shares reading and writing, but not deletion.
+        const std::ifstream holder(target, std::ios::binary);
+        ASSERT_TRUE(holder.is_open());
+        EXPECT_FALSE(write(&error));
+        EXPECT_NE(error.find("cannot replace"), std::string::npos) << error;
+        EXPECT_EQ(Contents(target), expected);
+#endif
+    }
+    EXPECT_EQ(EntryCount(dir.path()), 3);
+}
+
+TEST(OutputReplacementTests, LongNonAsciiPathIsWritten) {
+    using sirius::base::LongPathSafe;
+    const sirius::test::ScopedTemporaryDirectory dir("replace-long");
+    std::vector<std::filesystem::path> folders;
+    auto folder = dir.path();
+    while (folder.native().size() < 300) {
+        folder /= std::filesystem::path(u8"d\u00e9j\u00e0-vu-0123456789-0123456789");
+        ASSERT_TRUE(std::filesystem::create_directory(LongPathSafe(folder)));
+        folders.push_back(folder);
+    }
+    const auto target = folder / std::filesystem::path(u8"\u00e9toile.ppm");
+    const float pixels[4] = {0.25f, 0.5f, 1.0f, 1.0f};
+    std::string error;
+    EXPECT_TRUE(EXRWriter::WritePpmRgba(target.string(), 1, 1, pixels, &error)) << error;
+    EXPECT_TRUE(std::filesystem::exists(LongPathSafe(target)));
+    EXPECT_EQ(EntryCount(LongPathSafe(folder)), 1);
+    std::filesystem::remove(LongPathSafe(target));
+    for (auto it = folders.rbegin(); it != folders.rend(); ++it)
+        std::filesystem::remove(LongPathSafe(*it));
 }

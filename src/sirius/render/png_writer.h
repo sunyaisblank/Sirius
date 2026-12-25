@@ -4,7 +4,7 @@
 //
 // PNG is a display-target format: this writer owns the sRGB transfer encode and
 // applies it exactly once (linear radiance in, sRGB 8-bit out). Alpha is passed
-// through linearly (it carries no gamma).
+// through linearly (it carries no gamma). The target is replaced atomically.
 
 #include "sirius/core/srgb_transfer.h"
 #include "sirius/render/image_buffer.h"
@@ -26,7 +26,7 @@ class PNGWriter {
 
     // Write raw interleaved RGBA float data.
     static bool WriteRgba(const std::string& path, int width, int height, const float* pixels,
-                          int worker_limit = 1);
+                          int worker_limit = 1, std::string* error = nullptr);
 
     // Write raw interleaved RGB float data.
     static bool WriteRgb(const std::string& path, int width, int height, const float* pixels,
@@ -38,7 +38,7 @@ class PNGWriter {
     }
     template <int Channels>
     static bool Encode(const std::string& path, int width, int height, const float* pixels,
-                       int worker_limit);
+                       int worker_limit, std::string* error);
 };
 
 }  // namespace sirius::render

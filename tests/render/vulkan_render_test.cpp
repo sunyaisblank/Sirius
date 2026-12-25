@@ -377,7 +377,8 @@ TEST(VulkanRenderSession, ProceduralVolumetricTurbulenceReachesLiveKernel) {
     if (const auto devices = EnumerateVulkanDevices(); !devices || devices->empty()) {
         GTEST_SKIP() << "no Vulkan device present";
     }
-    const std::string root = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp");
+    const sirius::test::ScopedTemporaryDirectory scratch("sirius-vulkan");
+    const std::string root = scratch.path().string();
     const auto baseline = RenderSessionVulkan(40, 24, root + "/sirius_vk_volume_baseline.exr",
                                               [](sirius::render::SessionConfig& config) {
                                                   config.enable_volumetric_disk = true;
@@ -404,7 +405,8 @@ TEST(VulkanRenderSession, ThinAndVolumetricDopplerSuppressionAffectLiveEmission)
     if (const auto devices = EnumerateVulkanDevices(); !devices || devices->empty()) {
         GTEST_SKIP() << "no Vulkan device present";
     }
-    const std::string root = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp");
+    const sirius::test::ScopedTemporaryDirectory scratch("sirius-vulkan");
+    const std::string root = scratch.path().string();
     auto render = [&](const char* suffix, bool volumetric, bool doppler) {
         return RenderSessionVulkan(40, 24, root + "/sirius_vk_doppler_" + suffix + ".exr",
                                    [=](sirius::render::SessionConfig& config) {
@@ -440,7 +442,8 @@ TEST(VulkanRenderSession, NonSquareMultisamplingCameraAndLensReachLiveKernel) {
     if (const auto d = EnumerateVulkanDevices(); !d.has_value() || d->empty()) {
         GTEST_SKIP() << "no Vulkan device present";
     }
-    const std::string root = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp");
+    const sirius::test::ScopedTemporaryDirectory scratch("sirius-vulkan");
+    const std::string root = scratch.path().string();
     const auto baseline = RenderSessionVulkan(48, 32, root + "/sirius_vk_semantics_baseline.exr");
     const auto represented = RenderSessionVulkan(
         48, 32, root + "/sirius_vk_semantics_represented.exr",
@@ -469,7 +472,8 @@ TEST(VulkanRenderSession, IndexedPointCatalogueReachesLiveKernel) {
     if (const auto devices = EnumerateVulkanDevices(); !devices || devices->empty()) {
         GTEST_SKIP() << "no Vulkan device present";
     }
-    const std::string root = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp");
+    const sirius::test::ScopedTemporaryDirectory scratch("sirius-vulkan");
+    const std::string root = scratch.path().string();
     const auto texture = RenderSessionVulkan(
         48, 32, root + "/sirius_vk_texture_stars.exr",
         [](sirius::render::SessionConfig& config) { config.enable_disk = false; });
@@ -509,7 +513,8 @@ TEST(VulkanRenderSession, CombinedParitySceneRetainsResolvedImageStructure) {
     if (const auto devices = EnumerateVulkanDevices(); !devices || devices->empty()) {
         GTEST_SKIP() << "no Vulkan device present";
     }
-    const std::string root = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp");
+    const sirius::test::ScopedTemporaryDirectory scratch("sirius-vulkan");
+    const std::string root = scratch.path().string();
     constexpr int kWidth = 192;
     constexpr int kHeight = 128;
     const auto represented =
@@ -537,7 +542,8 @@ TEST(VulkanRenderSession, CpuVulkanPointCatalogueAgreeOnFlatScene) {
     if (const auto devices = EnumerateVulkanDevices(); !devices || devices->empty()) {
         GTEST_SKIP() << "no Vulkan device present";
     }
-    const std::string root = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp");
+    const sirius::test::ScopedTemporaryDirectory scratch("sirius-vulkan");
+    const std::string root = scratch.path().string();
     auto configure_points = [](sirius::render::SessionConfig& config) {
         config.metric_id = sirius::core::MetricId::Minkowski;
         config.black_hole_mass = 0.0;
@@ -587,7 +593,8 @@ void CheckMovingKerrDetector(double roll, const std::string& name) {
     ASSERT_TRUE(devices) << devices.error().Description();
     if (devices->empty()) GTEST_SKIP() << "no Vulkan device present";
     ScopedEnvironmentVariable precision("SIRIUS_PRECISION", "fp32-comp");
-    const std::string root = std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp";
+    const sirius::test::ScopedTemporaryDirectory scratch("sirius-vulkan");
+    const std::string root = scratch.path().string();
     const auto configure = [roll](sirius::render::SessionConfig& config) {
         sirius::test::ConfigureMovingKerrDetector(config);
         config.camera_roll_degrees = roll;
@@ -631,7 +638,8 @@ TEST(VulkanRenderSession, ConstrainedBudgetDeclinesRatherThanChangingBackground)
     }
     ScopedEnvironmentVariable budget("SIRIUS_MEMORY_BUDGET_MB",
                                      "1");  // Less than the mandatory starfield residency.
-    const std::string out = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp") +
+    const sirius::test::ScopedTemporaryDirectory scratch("sirius-vulkan");
+    const std::string out = scratch.path().string() +
                             "/sirius_vk_smoke_64.exr";
     const auto rgba = RenderSessionVulkan(64, 64, out);
     EXPECT_TRUE(rgba.empty())
@@ -655,7 +663,8 @@ TEST(VulkanRenderSession, Fp64RungRendersOrDeclinesLoudly) {
     device->reset();
 
     ScopedEnvironmentVariable precision("SIRIUS_PRECISION", "fp64");
-    const std::string out = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp") +
+    const sirius::test::ScopedTemporaryDirectory scratch("sirius-vulkan");
+    const std::string out = scratch.path().string() +
                             "/sirius_vk_fp64_64.exr";
     const auto rgba = RenderSessionVulkan(64, 64, out);
 
@@ -687,7 +696,8 @@ TEST(VulkanRenderSession, CompensatedRungRendersOnAnyDevice) {
         GTEST_SKIP() << "no Vulkan device present";
     }
     ScopedEnvironmentVariable precision("SIRIUS_PRECISION", "fp32-comp");
-    const std::string out = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp") +
+    const sirius::test::ScopedTemporaryDirectory scratch("sirius-vulkan");
+    const std::string out = scratch.path().string() +
                             "/sirius_vk_comp_64.exr";
     const auto rgba = RenderSessionVulkan(64, 64, out);
     ASSERT_FALSE(rgba.empty()) << "compensated rung did not complete";
@@ -698,7 +708,8 @@ TEST(VulkanRenderSession, Kerr160x120CompletesAcrossMultipleGovernedTiles) {
     if (const auto d = EnumerateVulkanDevices(); !d.has_value() || d->empty()) {
         GTEST_SKIP() << "no Vulkan device present";
     }
-    const std::string out = std::string(std::getenv("TMPDIR") ? std::getenv("TMPDIR") : "/tmp") +
+    const sirius::test::ScopedTemporaryDirectory scratch("sirius-vulkan");
+    const std::string out = scratch.path().string() +
                             "/sirius_vk_smoke_160.exr";
     const auto rgba = RenderSessionVulkan(160, 120, out);
     ASSERT_FALSE(rgba.empty()) << "session Vulkan render did not complete";

@@ -656,8 +656,10 @@ class Detector {
                     const Range allowance =
                         Range(policy_.absolute_rgb_error) +
                         Range(policy_.relative_rgb_error) * Range(result.rgb[channel]);
-                    if (!allowance.Finite() || !(result.error[channel] <= allowance.lo))
+                    if (!allowance.Finite() || !(result.error[channel] <= allowance.lo)) {
+                        stage_ = "omission_bound";
                         Fail(PointDetectorFailure::Unresolved);
+                    }
                 }
             }
             if (shared) {
@@ -671,7 +673,7 @@ class Detector {
             return PointDetectorResult{result.rgb, result.error, statistics_};
         } catch (PointDetectorFailure reason) {
             statistics_.roots = roots_.size();
-            return std::unexpected(PointDetectorError{reason, statistics_});
+            return std::unexpected(PointDetectorError{reason, statistics_, {}, {}, stage_});
         } catch (PointDetectorWorkLimit limit) {
             statistics_.roots = roots_.size();
             return std::unexpected(
@@ -1840,7 +1842,10 @@ class Detector {
                 }))
                 return std::move(*bound);
         }
-        if (terminal) Fail(PointDetectorFailure::Unresolved);
+        if (terminal) {
+            stage_ = "terminal_cell";
+            Fail(PointDetectorFailure::Unresolved);
+        }
         // A complete proof of the parent also covers its final four children.
         // An inconclusive proof leaves subdivision and its remaining budget in charge.
         if (terminal_proof_ && cell.depth + 1 == policy_.maximum_depth &&
@@ -1898,6 +1903,7 @@ class Detector {
     std::span<const OriginalBeamSupport> original_support_;
     const TerminalProof* terminal_proof_;
     PointDetectorStatistics statistics_;
+    std::string_view stage_{};
     std::vector<CachedProbe> probes_;
     std::vector<std::size_t> probe_slots_;
     std::vector<ImageRoot> roots_;
@@ -1921,12 +1927,12 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
     const std::function<bool()>& cancelled, const PointDetectorPolicy& policy,
     const PointDetectorProbeBatchSampler& sample_batch, const PointDetectorDarkCell& dark_cell,
     const PointDetectorCandidateQuery& candidate_query,
-    std::span<PointDetectorStatistics> sector_work,
+    std::span<PointDetectorStatistics> sector_work, std::size_t* completed_sectors = nullptr,
     const PointDetectorGroupedCellBound& grouped_cell_bound = {},
     const PointDetectorSharedCellBound& shared_cell_bound = {}) {
     PointDetectorStatistics statistics;
-    const auto failure = [&](PointDetectorFailure reason) {
-        return std::unexpected(PointDetectorError{reason, statistics});
+    const auto failure = [&](PointDetectorFailure reason, std::string_view stage = {}) {
+        return std::unexpected(PointDetectorError{reason, statistics, {}, {}, stage});
     };
     if (footprints.empty() || footprints.size() > kPointDetectorBatchCapacity || !sample ||
         !ValidPolicy(policy) || !std::isfinite(brightness_scale) || brightness_scale < 0)
@@ -2083,7 +2089,6 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                     return prove_beams();
                 // A bounded binary cover refines only the inconclusive boxes.
                 // Complete image lists here need no deeper physical stencil.
-                constexpr unsigned maximum_proof_depth = 8;
                 std::size_t queries_remaining = 64;
                 CertifiedImages complete;
                 const auto collect =
@@ -2099,6 +2104,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                     if (sources && sources->subdivide) return false;
                     if (sources && sources->count == 0) return true;
                     if (!sources || !sources->regular_roots) {
+                        constexpr unsigned maximum_proof_depth = 8;
                         if (child.depth >= maximum_proof_depth || remaining == 0) return false;
                         const unsigned axis = child.upper[1] - child.lower[1] > child.Width();
                         const double cut = std::midpoint(child.lower[axis], child.upper[axis]);
@@ -2210,6 +2216,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                 error.statistics = statistics;
                 return std::unexpected(error);
             }
+            if (completed_sectors) *completed_sectors = region + 1;
             AccumulateBeamOmissions(omitted, shared.beam_omission);
             if (!sector_work.empty()) {
                 for (const auto index : shared.images) {
@@ -2224,7 +2231,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                              !(root.lo > regions[region].lower[axis])) ||
                             (regions[region].upper[axis] != whole.upper[axis] &&
                              !(root.hi < regions[region].upper[axis])))
-                            return failure(PointDetectorFailure::Unresolved);
+                            return failure(PointDetectorFailure::Unresolved, "region_face");
                     }
                 }
             }
@@ -2233,7 +2240,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                 const auto& inverse = inverses[packet];
                 const double inverse_norm = norm(inverse);
                 const double conditioning = norm(footprint.chart_from_standard) * inverse_norm;
-                if (!std::isfinite(conditioning)) return failure(PointDetectorFailure::Unresolved);
+                if (!std::isfinite(conditioning)) return failure(PointDetectorFailure::Unresolved, "conditioning");
                 auto map = footprint.chart_from_standard;
                 for (auto& row : map)
                     for (auto& value : row) value /= scale;
@@ -2253,13 +2260,13 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                     // interval that straddles it. Keep the entire batch private so
                     // its caller can resolve that original packet independently.
                     if (std::abs(radius - 4) <= uncertainty)
-                        return failure(PointDetectorFailure::Unresolved);
+                        return failure(PointDetectorFailure::Unresolved, "support_edge");
                     // A resolved image outside this original support contributes
                     // exactly zero; do not compose or transfer an unused density.
                     if (radius > 4 && std::isfinite(radius)) continue;
                     const auto response = core::MakePointImageResponse(
                         image.point.source_derivative, map, policy.geometry_error);
-                    if (!response) return failure(PointDetectorFailure::Unresolved);
+                    if (!response) return failure(PointDetectorFailure::Unresolved, "response");
                     const auto density = response->DensityAtOriginalRoot(original);
                     if (!density) return failure(PointDetectorFailure::Arithmetic);
                     if (*density == 0) continue;
@@ -2274,7 +2281,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                     if (correction > 0) {
                         const auto prior = core::MakePointImageResponse(
                             image.previous.source_derivative, map, policy.geometry_error);
-                        if (!prior) return failure(PointDetectorFailure::Unresolved);
+                        if (!prior) return failure(PointDetectorFailure::Unresolved, "prior_response");
                         const auto prior_density = prior->DensityAtOriginalRoot(original);
                         if (!prior_density) return failure(PointDetectorFailure::Arithmetic);
                         const auto transferred = core::spectral::TransferPointSourceBand(
@@ -2317,12 +2324,12 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluateDetectorRegi
                         Range(policy.absolute_rgb_error) +
                         Range(policy.relative_rgb_error) * Range(output.rgb[channel]);
                     if (!error.Finite() || !allowance.Finite() || error.hi > allowance.lo)
-                        return failure(PointDetectorFailure::Unresolved);
+                        return failure(PointDetectorFailure::Unresolved, "shared_omission");
                     output.estimated_error[channel] = error.hi;
                 } else if (output.estimated_error[channel] >
                            policy.absolute_rgb_error +
                                policy.relative_rgb_error * output.rgb[channel]) {
-                    return failure(PointDetectorFailure::Unresolved);
+                    return failure(PointDetectorFailure::Unresolved, "shared_rgb");
                 }
             }
         }
@@ -2420,6 +2427,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
             PointDetectorFailure reason;
             std::optional<PointDetectorWorkLimit> work_limit = {};
             std::optional<PointDetectorFailureCause> shared_failure = {};
+            std::string_view stage = {};
         };
         const auto evaluate =
             [&](auto&& self, std::span<std::size_t> subset,
@@ -2430,6 +2438,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                 (AdjacentFootprintGrid(footprints, subset, 2) ||
                  (policy.maximum_depth >= 2 && AdjacentFootprintGrid(footprints, subset, 4)));
             std::array<PointDetectorStatistics, kFourByFourFilmRegions> sector_work{};
+            std::size_t completed_sectors = 0;
             const auto account = [&](const PointDetectorStatistics& work) {
                 AccountDiscovery(statistics, work,
                                  certificates ? certificates->ReservedBytes() : 0);
@@ -2448,7 +2457,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                     partitioned
                         ? std::span<PointDetectorStatistics>(sector_work).first(subset.size())
                         : std::span<PointDetectorStatistics>{},
-                    grouped_cell_bound, shared_cell_bound);
+                    &completed_sectors, grouped_cell_bound, shared_cell_bound);
                 const auto& work = batch ? batch->statistics : batch.error().statistics;
                 account(work);
                 if (!partitioned)
@@ -2461,7 +2470,8 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                 if (batch.error().reason == PointDetectorFailure::Cancelled)
                     return Failure{batch.error().reason, batch.error().work_limit};
                 shared_failure =
-                    PointDetectorFailureCause{batch.error().reason, batch.error().work_limit};
+                    PointDetectorFailureCause{batch.error().reason, batch.error().work_limit, {},
+                                              batch.error().stage};
             }
             // The supplemental allowance only controls speculative shared
             // attempts. Spatial sorting can still assemble adjacent beams
@@ -2482,9 +2492,15 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                             remaining(policy.maximum_cells, sector_work[i].cells);
                         leaf_policy.maximum_candidate_visits = remaining(
                             policy.maximum_candidate_visits, sector_work[i].candidate_visits);
-                        if (!ValidPolicy(leaf_policy))
+                        const auto& charged = sector_work[i];
+                        if (shared_failure)
+                            shared_failure->retry = PointDetectorRetry{
+                                index, i, subset.size(), completed_sectors, charged.probes,
+                                charged.cells, charged.candidate_visits};
+                        if (!ValidPolicy(leaf_policy)) {
                             return Failure{PointDetectorFailure::WorkLimit,
                                            PointDetectorWorkLimit::RetryAllowance, shared_failure};
+                        }
                     }
                     const auto& footprint = footprints[index];
                     const auto& m = footprint.chart_from_standard;
@@ -2562,7 +2578,8 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
                         return Failure{leaf.error().reason, leaf.error().work_limit,
                                        leaf.error().reason == PointDetectorFailure::Cancelled
                                            ? std::nullopt
-                                           : shared_failure};
+                                           : shared_failure,
+                                       leaf.error().stage};
                     result.samples[index] = {leaf->rgb, leaf->estimated_error};
                 }
                 return std::nullopt;
@@ -2585,7 +2602,7 @@ std::expected<PointDetectorBatchResult, PointDetectorError> EvaluatePointDetecto
         };
         if (const auto error = evaluate(evaluate, std::span(indices), std::nullopt))
             return std::unexpected(PointDetectorError{error->reason, statistics, error->work_limit,
-                                                      error->shared_failure});
+                                                      error->shared_failure, error->stage});
         result.statistics = statistics;
         return result;
     } catch (const std::bad_alloc&) {

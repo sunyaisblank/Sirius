@@ -9,6 +9,7 @@
 #include <cmath>
 #include <limits>
 #include <numbers>
+#include <numeric>
 #include <optional>
 #include <set>
 #include <vector>
@@ -1318,6 +1319,14 @@ TEST(PointSourceDetector, GroupNeverPublishesEarlierLeavesAfterFailureOrCancella
     EXPECT_EQ(exhausted.error().shared_failure->work_limit,
               PointDetectorWorkLimit::CandidateVisits);
 
+    ASSERT_TRUE(exhausted.error().shared_failure->retry);
+    const auto& spent = *exhausted.error().shared_failure->retry;
+    EXPECT_EQ(spent.footprint, 0u);
+    EXPECT_EQ(spent.sector, 0u);
+    EXPECT_EQ(spent.sector_count, adjacent.size());
+    EXPECT_EQ(spent.completed_sectors, 0u);
+    EXPECT_EQ(spent.candidate_visits, visit_policy.maximum_candidate_visits);
+
     auto terminal_policy = PointDetectorPolicy{};
     terminal_policy.minimum_depth = terminal_policy.maximum_depth = 1;
     terminal_policy.maximum_cells = 1;
@@ -1336,6 +1345,9 @@ TEST(PointSourceDetector, GroupNeverPublishesEarlierLeavesAfterFailureOrCancella
     ASSERT_TRUE(unresolved.error().shared_failure);
     EXPECT_EQ(unresolved.error().shared_failure->reason, PointDetectorFailure::Unresolved);
     EXPECT_FALSE(unresolved.error().shared_failure->work_limit);
+    EXPECT_EQ(unresolved.error().shared_failure->stage, "terminal_cell");
+    ASSERT_TRUE(unresolved.error().shared_failure->retry);
+    EXPECT_EQ(unresolved.error().shared_failure->retry->cells, terminal_policy.maximum_cells);
 }
 
 TEST(PointSourceDetector, SharedDiscoveryDeclinesMalformedExhaustedAndCancelledBatches) {

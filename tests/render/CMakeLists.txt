@@ -31,7 +31,7 @@ add_executable(sirius_render_tests
     shadow_boundary_test.cpp
 )
 
-target_link_libraries(sirius_render_tests PRIVATE sirius_render sirius_app_lib GTest::gtest_main)
+target_link_libraries(sirius_render_tests PRIVATE sirius_render sirius_app_lib ${sirius_test_main})
 
 if(SIRIUS_REQUIRE_VULKAN_RUNTIME)
     target_compile_definitions(sirius_render_tests

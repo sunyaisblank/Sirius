@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <memory>
@@ -87,6 +88,24 @@ bool AllFinite(const float* pixels, std::size_t count) {
     return std::all_of(pixels, pixels + count, [](float value) { return std::isfinite(value); });
 }
 
+// Encode in memory, then publish. These are the bytes SaveEXRImageToFile writes.
+bool SaveExr(const std::string& path, const EXRImage& image, const EXRHeader& header,
+             std::string* error) {
+    unsigned char* memory = nullptr;
+    const char* err = nullptr;
+    const std::size_t size = SaveEXRImageToMemory(&image, &header, &memory, &err);
+    const std::unique_ptr<unsigned char, decltype(&std::free)> release(memory, &std::free);
+    if (err) FreeEXRErrorMessage(err);
+    if (size == 0 || !memory) return false;
+    return base::WriteFileAtomically(
+        path,
+        [&](std::ostream& out) {
+            out.write(reinterpret_cast<const char*>(memory), static_cast<std::streamsize>(size));
+            return out.good();
+        },
+        error);
+}
+
 bool WriteRgbFloat(const std::string& path, int width, int height, const float* pixels,
                    const EXRMetadata& meta) {
     if (width <= 0 || height <= 0 || !pixels) {
@@ -143,22 +162,12 @@ bool WriteRgbFloat(const std::string& path, int width, int height, const float* 
     header.custom_attributes = attributes.attributes.data();
     header.compression_type = TINYEXR_COMPRESSIONTYPE_ZIP;
 
-    const char* err = nullptr;
-    int ret = SaveEXRImageToFile(&image, &header, path.c_str(), &err);
-
-    if (ret != TINYEXR_SUCCESS) {
-        if (err) {
-            FreeEXRErrorMessage(err);
-        }
-        return false;
-    }
-
-    return true;
+    return SaveExr(path, image, header, nullptr);
 }
 
 // Write an interleaved RGBA float buffer to EXR (channels stored A, B, G, R).
 bool WriteRgbaFloat(const std::string& path, int width, int height, const float* pixels,
-                    const EXRMetadata& meta) {
+                    const EXRMetadata& meta, std::string* error) {
     if (width <= 0 || height <= 0 || !pixels) {
         return false;
     }
@@ -215,17 +224,7 @@ bool WriteRgbaFloat(const std::string& path, int width, int height, const float*
     header.custom_attributes = attributes.attributes.data();
     header.compression_type = TINYEXR_COMPRESSIONTYPE_ZIP;
 
-    const char* err = nullptr;
-    int ret = SaveEXRImageToFile(&image, &header, path.c_str(), &err);
-
-    if (ret != TINYEXR_SUCCESS) {
-        if (err) {
-            FreeEXRErrorMessage(err);
-        }
-        return false;
-    }
-
-    return true;
+    return SaveExr(path, image, header, error);
 }
 
 }  // namespace
@@ -243,12 +242,13 @@ bool EXRWriter::WriteExr(const std::string& path, const ImageBufferRGBA& buffer,
 }
 
 bool EXRWriter::WriteExrRgba(const std::string& path, int width, int height,
-                             std::span<const float> pixels, const EXRMetadata& meta) {
+                             std::span<const float> pixels, const EXRMetadata& meta,
+                             std::string* error) {
     if (width <= 0 || height <= 0 ||
         static_cast<std::uint64_t>(width) * height * 4 != pixels.size())
         return false;
 
-    return WriteRgbaFloat(path, width, height, pixels.data(), meta);
+    return WriteRgbaFloat(path, width, height, pixels.data(), meta, error);
 }
 
 std::expected<LinearExposure, std::string> ReadLinearExposure(const std::string& path,

@@ -1,5 +1,6 @@
 #include "sirius/render/png_writer.h"
 
+#include "sirius/base/atomic_file.h"
 #include "sirius/core/display_workers.h"
 
 #define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
@@ -9,7 +10,6 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
-#include <fstream>
 #include <span>
 #include <vector>
 
@@ -65,7 +65,7 @@ std::uint32_t AppendAdler(std::uint32_t previous, const Strip& strip) {
 }
 
 bool Publish(const std::string& path, int width, int height, int channels,
-             const std::vector<Strip>& strips) {
+             const std::vector<Strip>& strips, std::string* error) {
     std::uint64_t length = 6;  // zlib header and Adler-32
     std::uint32_t adler = 1;
     for (const auto& strip : strips) {
@@ -74,45 +74,45 @@ bool Publish(const std::string& path, int width, int height, int channels,
         adler = AppendAdler(adler, strip);
     }
     if (length > 0x7fffffff) return false;
-    std::ofstream file(path, std::ios::binary);
-    if (!file) return false;
-    const auto write = [&](std::span<const Byte> data) {
-        file.write(reinterpret_cast<const char*>(data.data()),
-                   static_cast<std::streamsize>(data.size()));
+    const auto emit = [&](std::ostream& file) {
+        const auto write = [&](std::span<const Byte> data) {
+            file.write(reinterpret_cast<const char*>(data.data()),
+                       static_cast<std::streamsize>(data.size()));
+        };
+        mz_ulong crc = 0;
+        const auto payload = [&](std::span<const Byte> data) {
+            crc = mz_crc32(crc, data.data(), data.size());
+            write(data);
+        };
+        const auto begin = [&](std::uint32_t bytes, Word type) {
+            write(BigEndian(bytes));
+            crc = MZ_CRC32_INIT;
+            payload(type);
+        };
+        const auto end = [&] { write(BigEndian(static_cast<std::uint32_t>(crc))); };
+        write(std::array<Byte, 8>{137, 80, 78, 71, 13, 10, 26, 10});
+        begin(13, {'I', 'H', 'D', 'R'});
+        payload(BigEndian(width));
+        payload(BigEndian(height));
+        payload(std::array<Byte, 5>{8, static_cast<Byte>(channels == 4 ? 6 : 2), 0, 0, 0});
+        end();
+        begin(static_cast<std::uint32_t>(length), {'I', 'D', 'A', 'T'});
+        payload(std::array<Byte, 2>{0x78, 0x01});
+        for (const auto& strip : strips) payload(strip.compressed);
+        payload(BigEndian(adler));
+        end();
+        begin(0, {'I', 'E', 'N', 'D'});
+        end();
+        return file.good();
     };
-    mz_ulong crc = 0;
-    const auto payload = [&](std::span<const Byte> data) {
-        crc = mz_crc32(crc, data.data(), data.size());
-        write(data);
-    };
-    const auto begin = [&](std::uint32_t bytes, Word type) {
-        write(BigEndian(bytes));
-        crc = MZ_CRC32_INIT;
-        payload(type);
-    };
-    const auto end = [&] { write(BigEndian(static_cast<std::uint32_t>(crc))); };
-    write(std::array<Byte, 8>{137, 80, 78, 71, 13, 10, 26, 10});
-    begin(13, {'I', 'H', 'D', 'R'});
-    payload(BigEndian(width));
-    payload(BigEndian(height));
-    payload(std::array<Byte, 5>{8, static_cast<Byte>(channels == 4 ? 6 : 2), 0, 0, 0});
-    end();
-    begin(static_cast<std::uint32_t>(length), {'I', 'D', 'A', 'T'});
-    payload(std::array<Byte, 2>{0x78, 0x01});
-    for (const auto& strip : strips) payload(strip.compressed);
-    payload(BigEndian(adler));
-    end();
-    begin(0, {'I', 'E', 'N', 'D'});
-    end();
-    file.close();
-    return file.good();
+    return base::WriteFileAtomically(path, emit, error);
 }
 
 }  // namespace
 
 template <int Channels>
 bool PNGWriter::Encode(const std::string& path, int width, int height, const float* pixels,
-                       int worker_limit) {
+                       int worker_limit, std::string* error) {
     if (width <= 0 || height <= 0 || !pixels) return false;
     const std::uint64_t stride = static_cast<std::uint64_t>(width) * Channels + 1;
     if (stride * height > 0x7fffffff) return false;
@@ -160,7 +160,7 @@ bool PNGWriter::Encode(const std::string& path, int width, int height, const flo
                 return;
         }
     });
-    return Publish(path, width, height, Channels, strips);
+    return Publish(path, width, height, Channels, strips, error);
 }
 
 bool PNGWriter::Write(const std::string& path, const ImageBuffer& buffer) {
@@ -174,13 +174,13 @@ bool PNGWriter::Write(const std::string& path, const ImageBufferRGBA& buffer) {
 }
 
 bool PNGWriter::WriteRgba(const std::string& path, int width, int height, const float* pixels,
-                          int worker_limit) {
-    return Encode<4>(path, width, height, pixels, worker_limit);
+                          int worker_limit, std::string* error) {
+    return Encode<4>(path, width, height, pixels, worker_limit, error);
 }
 
 bool PNGWriter::WriteRgb(const std::string& path, int width, int height, const float* pixels,
                          int worker_limit) {
-    return Encode<3>(path, width, height, pixels, worker_limit);
+    return Encode<3>(path, width, height, pixels, worker_limit, nullptr);
 }
 
 }  // namespace sirius::render

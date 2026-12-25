@@ -10,6 +10,7 @@
 #include <functional>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <vector>
 
 namespace sirius::render {
@@ -91,9 +92,23 @@ struct PointDetectorResult {
     PointDetectorStatistics statistics;
 };
 
+// Group totals alone cannot identify a depleted scalar allowance. Region
+// spending includes charges for work lent to a later shared film tile.
+struct PointDetectorRetry {
+    std::size_t footprint;
+    std::size_t sector;
+    std::size_t sector_count;
+    std::size_t completed_sectors;
+    std::size_t probes;
+    std::size_t cells;
+    std::size_t candidate_visits;
+};
+
 struct PointDetectorFailureCause {
     PointDetectorFailure reason;
     std::optional<PointDetectorWorkLimit> work_limit = {};
+    std::optional<PointDetectorRetry> retry = {};
+    std::string_view stage = {};
 };
 
 struct PointDetectorError {
@@ -102,6 +117,7 @@ struct PointDetectorError {
     std::optional<PointDetectorWorkLimit> work_limit = {};
     // The closest failed shared attempt on the path to the failed retry.
     std::optional<PointDetectorFailureCause> shared_failure = {};
+    std::string_view stage = {};
 };
 
 using PointDetectorSampler = std::function<std::expected<PointDetectorProbe, PointDetectorFailure>(
