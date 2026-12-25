@@ -63,24 +63,24 @@ inline std::optional<FilmPhase> EncloseForwardRadialDerivative(
             for (unsigned axis = 0; axis < 2; ++axis) {
                 const auto differential = [&](auto fraction) {
                     using N = decltype(fraction);
-                    using Jet = RadialJet<N>;
+                    using RadialValue = RadialJet<N>;
                     const auto lift = [&](const FilmJet& value) {
-                        return Jet(N(value.value), N(value.derivative[axis]));
+                        return RadialValue(N(value.value), N(value.derivative[axis]));
                     };
-                    const Jet q = lift(limit) * Jet(fraction);
-                    const Jet u = lift(turn) - q * q, u2 = u * u;
+                    const RadialValue q = lift(limit) * RadialValue(fraction);
+                    const RadialValue u = lift(turn) - q * q, u2 = u * u;
                     const auto h = EvaluateRadial(std::array{lift(factor[0]), lift(factor[1]),
                                                              lift(factor[2]), lift(factor[3])},
                                                   u);
-                    const Jet time = Jet(2.0) * lift(limit) / sqrt(h);
-                    const Jet delta = Jet(1.0) - lift(two_mass) * u + lift(a2) * u2;
+                    const RadialValue time = RadialValue(2.0) * lift(limit) / sqrt(h);
+                    const RadialValue delta = RadialValue(1.0) - lift(two_mass) * u + lift(a2) * u2;
                     const auto quadratic = lift(momentum) * lift(a2);
                     // Take the same factored drag difference as the forward
                     // residual before interval derivatives lose its cancellation.
                     const auto raw_drag = [&] {
                         return (lift(drag_linear) * u + quadratic * u2) / delta;
                     };
-                    const Jet drag = [&] {
+                    const RadialValue drag = [&] {
                         if (!turn_drag) return raw_drag();
                         const auto difference =
                             (q * q) *
@@ -89,8 +89,9 @@ inline std::optional<FilmPhase> EncloseForwardRadialDerivative(
                             delta;
                         // Account for the derivative of the reference drag
                         // after subtracting the two flight times.
-                        return separate_turn_gradient ? Jet(difference.real, raw_drag().dual)
-                                                      : difference;
+                        return separate_turn_gradient
+                                   ? RadialValue(difference.real, raw_drag().dual)
+                                   : difference;
                     }();
                     return std::array{time.dual, (time * drag).dual};
                 };

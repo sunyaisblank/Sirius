@@ -89,6 +89,8 @@ class OutgoingKerrSchild final : public IMetric {
         source_.SetParameter(key, value);
     }
     const char* GetName() const override { return source_.GetName(); }
+    // Reflection changes the direction of l but not its spatial length.
+    bool HasKerrSchildSlices() const override { return source_.HasKerrSchildSlices(); }
     KerrSchildFamily& Source() const { return source_; }
 
     [[nodiscard]] std::optional<ChartMap> FromIngoing(const Vec4& position) const {

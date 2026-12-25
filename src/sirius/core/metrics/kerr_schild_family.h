@@ -87,6 +87,8 @@ class KerrSchildFamily : public IMetric {
     const Config& GetParameters() const override { return config_; }
     void SetParameter(const std::string& key, double value) override;
     const char* GetName() const override;
+    // l is null in the flat background and l_t = 1, so its spatial part is unit.
+    bool HasKerrSchildSlices() const override { return true; }
     bool IsValidEvent(const Tensor<double, 4>& pos) const override;
 
     // Exact closed-form inverse g^mu_nu = eta^mu_nu - H l^mu l^nu. Valid because

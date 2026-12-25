@@ -15,7 +15,7 @@ add_executable(sirius_oracle_tests
     beam_propagation_test.cpp
 )
 
-target_link_libraries(sirius_oracle_tests PRIVATE sirius_oracle sirius_core GTest::gtest_main)
+target_link_libraries(sirius_oracle_tests PRIVATE sirius_oracle sirius_core ${sirius_test_main})
 
 sirius_configure_target(sirius_oracle_tests CONTRACT_MODE 2)
 

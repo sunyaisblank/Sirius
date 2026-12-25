@@ -61,7 +61,8 @@ struct SourceSkyAngularMap {
     const Metric4d& metric, const Metric4d& inverse_metric,
     const Tensor<Dual<double>, 4, 4, 4>& metric_derivatives, const Vec4& tangent,
     const std::array<Vec4, 2>& endpoint_displacements,
-    const std::array<Vec4, 2>& covariant_tangent_variations, double seed) {
+    const std::array<Vec4, 2>& covariant_tangent_variations, double seed,
+    SkyAxes axes = SkyAxes::Seeded) {
     if (!std::isfinite(seed) || !(seed > 0.0)) return std::nullopt;
     const auto connection = TensorOps::Christoffel(metric, metric_derivatives);
     std::array<Vec4, 3> spatial_seeds;
@@ -85,8 +86,9 @@ struct SourceSkyAngularMap {
                 }
             }
         }
-        const auto differential = EulerianSourceSkyDifferential(
-            metric, inverse_metric, metric_variation, tangent, coordinate_variation, spatial_seeds);
+        const auto differential =
+            EulerianSourceSkyDifferential(metric, inverse_metric, metric_variation, tangent,
+                                          coordinate_variation, spatial_seeds, axes);
         if (!differential) return std::nullopt;
         if (column == 0) {
             result.direction = differential->direction;

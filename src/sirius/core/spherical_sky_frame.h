@@ -11,8 +11,9 @@ namespace sirius::core::relativity {
 
 // In spherical Kerr-Schild coordinates the spatial metric is I + h n n^T,
 // h = 2M/r - Q²/r² + Lambda r²/3. Store the radial axis and the spatial ray in chart coordinates.
-// Both rotate as ordinary vectors. The local sky axes, seeded from fixed
-// Cartesian X, Y and Z, must be reconstructed at the rotated escape event.
+// Both rotate as ordinary vectors. The symmetric sky axes use the metric's
+// inverse square root at the rotated escape event, so the local sky direction
+// rotates with them.
 struct SphericalSkyFrame {
     using Vector = std::array<double, 3>;
     using Record = std::array<double, 4>;
@@ -75,26 +76,24 @@ struct SphericalSkyFrame {
     }
 
   private:
-    // Upper triangular R of the spatial Gram matrix R^T R. Its columns
-    // are the coordinate seeds expressed in the Eulerian orthonormal basis.
+    // Symmetric root S = I + (s - 1) n n^T of the spatial metric, s = sqrt(1 + h),
+    // and its inverse. S maps chart components onto the symmetric sky axes
+    // e_i = delta_i - (1 - 1/s) n_i n and stretches only the radial part.
     struct Frame {
-        double xx, xy, xz, yy, yz, zz;
-        Frame(Vector n, double h) {
-            const auto [x, y, z] = n;
-            xx = std::sqrt(1 + h * x * x);
-            const double area = std::sqrt(1 + h * (x * x + y * y));
-            xy = h * x * y / xx;
-            xz = h * x * z / xx;
-            yy = area / xx;
-            yz = h * y * z / (xx * area);
-            zz = std::sqrt(1 + h) / area;
+        Vector n;
+        double local, chart;
+        Frame(Vector axis, double h) : n(axis) {
+            const double s = std::sqrt(1 + h);
+            local = h / (s + 1);
+            chart = -local / s;
         }
-        Vector Chart(Vector v) const {
-            const double z = v[2] / zz, y = (v[1] - yz * z) / yy;
-            return {(v[0] - xy * y - xz * z) / xx, y, z};
-        }
-        Vector Local(Vector v) const {
-            return {xx * v[0] + xy * v[1] + xz * v[2], yy * v[1] + yz * v[2], zz * v[2]};
+        Vector Chart(Vector v) const { return Stretch(v, chart); }
+        Vector Local(Vector v) const { return Stretch(v, local); }
+
+      private:
+        Vector Stretch(Vector v, double factor) const {
+            const double radial = factor * (n[0] * v[0] + n[1] * v[1] + n[2] * v[2]);
+            return {v[0] + radial * n[0], v[1] + radial * n[1], v[2] + radial * n[2]};
         }
     };
 

@@ -29,6 +29,12 @@ struct ObserverFrame {
     std::array<Vec4, 3> spatial;
 };
 
+// How the fixed Cartesian catalogue axes become orthonormal in a time slice.
+enum class SkyAxes {
+    Seeded,      // Ordered Gram-Schmidt from chart seeds.
+    KerrSchild,  // Symmetric inverse square root of I + H l l^T.
+};
+
 [[nodiscard]] inline bool IsFinite(const Vec4& vector) {
     for (int component = 0; component < 4; ++component) {
         if (!std::isfinite(vector(component))) return false;
@@ -107,13 +113,36 @@ template <typename Scalar>
     return result;
 }
 
-// The nominal frame and its directional derivative use exactly the same
-// lapse and Gram-Schmidt operations. Seeds are fixed chart vectors; their
-// derivatives are zero. A dual scalar carries the metric/frame variation.
+// For gamma = I + H l l^T with |l| = 1 the symmetric orthonormal axes are
+//   e_i = delta_i - (1 - 1/s) l_i l,  s = sqrt(1 + H),
+// the columns of gamma^(-1/2). Every isometry that rotates the chart rotates
+// this set, whereas Gram-Schmidt in x, y, z order prefers the x axis. Since
+// H l_i l_j = gamma_ij - delta_ij and tr(gamma) = 3 + H, the coefficient
+// (1 - 1/s)/H = 1/(s (s + 1)) needs neither H nor l and is regular when flat.
 template <typename Scalar>
+[[nodiscard]] std::array<Tensor<Scalar, 4>, 3> KerrSchildSkyAxes(
+    const Tensor<Scalar, 4, 4>& metric) {
+    using std::sqrt;
+    const Scalar root = sqrt(metric(1, 1) + metric(2, 2) + metric(3, 3) - Scalar(2.0));
+    const Scalar scale = Scalar(1.0) / (root * (root + Scalar(1.0)));
+    std::array<Tensor<Scalar, 4>, 3> axes;
+    for (int i = 0; i < 3; ++i) {
+        for (int j = 0; j < 3; ++j) {
+            const Scalar identity(i == j ? 1.0 : 0.0);
+            axes[i](j + 1) = identity - scale * (metric(i + 1, j + 1) - identity);
+        }
+    }
+    return axes;
+}
+
+// The nominal frame and its directional derivative use exactly the same
+// lapse and Gram-Schmidt operations. Fixed chart seeds have zero derivative;
+// symmetric sky axes arrive as dual seeds. A dual scalar carries the
+// metric/frame variation. Seeds that are already orthonormal are retained.
+template <typename Scalar, typename Seed>
 [[nodiscard]] std::optional<EulerianFrameValues<Scalar>> BuildEulerianFrame(
     const Tensor<Scalar, 4, 4>& metric, const Tensor<Scalar, 4, 4>& inverse_metric,
-    const std::array<Vec4, 3>& spatial_seeds) {
+    const std::array<Tensor<Seed, 4>, 3>& spatial_seeds) {
     const Scalar inverse_g_tt = inverse_metric(0, 0);
     if (!FiniteFrameValue(inverse_g_tt) || !(FrameValue(inverse_g_tt) < 0.0)) {
         return std::nullopt;
@@ -175,6 +204,22 @@ template <typename Scalar>
     return ObserverFrame{frame->time, frame->spatial};
 }
 
+// The Eulerian frame whose spatial axes define the fixed finite-event sky.
+[[nodiscard]] inline std::optional<ObserverFrame> EulerianSkyFrame(const Metric4d& metric,
+                                                                   const Metric4d& inverse_metric,
+                                                                   SkyAxes axes) {
+    std::array<Vec4, 3> seeds;
+    if (axes == SkyAxes::KerrSchild) {
+        const auto symmetric = detail::KerrSchildSkyAxes(metric);
+        for (std::size_t index = 0; index < seeds.size(); ++index)
+            for (int component = 1; component < 4; ++component)
+                seeds[index](component) = symmetric[index](component).real;
+    } else {
+        for (int index = 0; index < 3; ++index) seeds[index](index + 1) = 1.0;
+    }
+    return EulerianObserverFrame(metric, inverse_metric, seeds);
+}
+
 struct SourceSkyDifferential {
     std::array<double, 3> direction;
     std::array<double, 3> derivative;
@@ -187,10 +232,11 @@ struct SourceSkyDifferential {
 // coordinate variation K, not a covariant Jacobi derivative V. The caller
 // applies endpoint/chart changes before supplying K = V - Gamma(k,X).
 // Existing Dual metadata on metric inputs is deliberately reseeded here.
+// Kerr-Schild axes vary with the metric and replace the supplied chart seeds.
 [[nodiscard]] inline std::optional<SourceSkyDifferential> EulerianSourceSkyDifferential(
     const Metric4d& metric, const Metric4d& inverse_metric, const Metric4d& metric_derivative,
     const Vec4& past_tangent, const Vec4& tangent_derivative,
-    const std::array<Vec4, 3>& spatial_seeds) {
+    const std::array<Vec4, 3>& spatial_seeds, SkyAxes axes = SkyAxes::Seeded) {
     if (!IsFinite(past_tangent) || !IsFinite(tangent_derivative)) return std::nullopt;
     Metric4d varied_metric;
     Metric4d varied_inverse;
@@ -214,7 +260,11 @@ struct SourceSkyDifferential {
             varied_inverse(mu, nu) = Dual<double>(inverse_metric(mu, nu).real, inverse_variation);
         }
     }
-    const auto frame = detail::BuildEulerianFrame(varied_metric, varied_inverse, spatial_seeds);
+    const auto frame =
+        axes == SkyAxes::KerrSchild
+            ? detail::BuildEulerianFrame(varied_metric, varied_inverse,
+                                         detail::KerrSchildSkyAxes(varied_metric))
+            : detail::BuildEulerianFrame(varied_metric, varied_inverse, spatial_seeds);
     if (!frame) return std::nullopt;
     Tensor<Dual<double>, 4> tangent;
     for (int component = 0; component < 4; ++component) {

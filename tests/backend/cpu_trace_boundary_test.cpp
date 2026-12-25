@@ -1203,6 +1203,7 @@ class NativeKottlerReference final : public sirius::core::IMetric {
         source_.SetParameter(key, value);
     }
     const char* GetName() const override { return source_.GetName(); }
+    bool HasKerrSchildSlices() const override { return source_.HasKerrSchildSlices(); }
 
   private:
     KerrSchildFamily& source_;
@@ -1258,6 +1259,65 @@ TEST(CpuTraceBoundary, KottlerBothPastHorizonsRetainRadialAffineOracleAndTracerR
             }
             if (direction > 0.0) {
                 EXPECT_NEAR(result.final_direction(1), 1.0, 2.0e-7);
+            }
+        }
+    }
+}
+
+TEST(CpuTraceBoundary, SphericalFiniteSkyRotatesWithTheObserver) {
+    // The same local launch from four places on one sphere is one orbit up to
+    // a rigid rotation. Its finite sky must have the same components in each
+    // observer's own radial, polar and azimuthal directions.
+    for (const auto& params :
+         {KerrSchildParams::Schwarzschild(1), KerrSchildParams::ReissnerNordstrom(1, 0.9),
+          KerrSchildParams::DeSitter(0.001), KerrSchildParams{1, 0, 0, 0.001}}) {
+        KerrSchildFamily metric(params);
+        TracerConfig config;
+        if (params.Lambda > 0) {
+            config = KottlerBoundaryConfig(metric, 1.0f);
+        } else {
+            config.enable_disk = false;
+            config.horizon_factor = 1.0f;
+            config.escape_radius = 60.0f;
+            config.max_steps = 20000;
+            config.integrator.initial_step = 0.1f;
+            config.integrator.max_step = 1.0f;
+        }
+        config.integrator.abs_tolerance = config.integrator.rel_tolerance = 1.0e-10f;
+        for (const auto& launch : {std::array{1.0, 0.0, 0.0}, std::array{0.6, -0.48, 0.64}}) {
+            std::array<double, 3> reference{};
+            bool first = true;
+            for (const auto& [theta, phi] :
+                 {std::array{std::numbers::pi / 2, 0.0}, std::array{1.1, 0.8}, std::array{0.4, 2.6},
+                  std::array{2.5, -1.9}}) {
+                SCOPED_TRACE(::testing::Message() << metric.GetName() << " launch=" << launch[0]
+                                                  << " theta=" << theta << " phi=" << phi);
+                CameraRay ray;
+                ray.origin(1) = 12;
+                ray.origin(2) = theta;
+                ray.origin(3) = phi;
+                for (int axis = 0; axis < 3; ++axis) ray.direction(axis + 1) = launch[axis];
+                GeodesicTracer tracer(&metric, config);
+                const auto result = tracer.Trace(ray);
+                ASSERT_FALSE(result.numerical_failure);
+                ASSERT_EQ(result.outcome, TraceResult::Outcome::Escaped);
+                const double st = std::sin(theta), ct = std::cos(theta);
+                const double sp = std::sin(phi), cp = std::cos(phi);
+                const std::array<std::array<double, 3>, 3> basis{
+                    {{st * cp, st * sp, ct}, {ct * cp, ct * sp, -st}, {-sp, cp, 0}}};
+                std::array<double, 3> local{};
+                for (int row = 0; row < 3; ++row)
+                    for (int axis = 0; axis < 3; ++axis)
+                        local[row] += basis[row][axis] * result.final_direction(axis + 1);
+                if (launch[0] == 1.0) {
+                    // A radial ray never leaves its axis, whatever the metric.
+                    EXPECT_NEAR(local[0], 1, 1.0e-6);
+                    EXPECT_NEAR(local[1], 0, 1.0e-6);
+                    EXPECT_NEAR(local[2], 0, 1.0e-6);
+                }
+                if (first) reference = local;
+                first = false;
+                for (int row = 0; row < 3; ++row) EXPECT_NEAR(local[row], reference[row], 1.0e-5);
             }
         }
     }

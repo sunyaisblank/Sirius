@@ -102,18 +102,14 @@ inline Geometry At(const Four& x, Scalar mass, Scalar spin, bool outgoing = fals
         for (unsigned nu = 0; nu < 4; ++nu)
             g.metric[mu][nu] =
                 (mu == nu ? (mu == 0 ? -1.L : 1.L) : 0.L) + g.h * g.ell[mu] * g.ell[nu];
-    // Fixed Cartesian coordinate axes, Gram-Schmidt in the spatial metric.
+    // Symmetric axes of the slice metric I+h*l*l^T with unit spatial l:
+    // e_i=delta_i-(1-1/sqrt(1+h))*l_i*l. They rotate with every isometry.
     // Their temporal components vanish and u_mu=(-1/sqrt(1+h),0,0,0).
-    for (unsigned axis = 0; axis < 3; ++axis) {
-        g.spatial[axis][axis + 1] = 1;
-        for (unsigned prior = 0; prior < axis; ++prior) {
-            const Scalar projection = g.Inner(g.spatial[axis], g.spatial[prior]);
-            for (unsigned mu = 0; mu < 4; ++mu)
-                g.spatial[axis][mu] -= projection * g.spatial[prior][mu];
-        }
-        const Scalar length = std::sqrt(g.Inner(g.spatial[axis], g.spatial[axis]));
-        for (auto& value : g.spatial[axis]) value /= length;
-    }
+    const Scalar contraction = 1 - 1 / std::sqrt(1 + g.h);
+    for (unsigned axis = 1; axis < 4; ++axis)
+        for (unsigned mu = 1; mu < 4; ++mu)
+            g.spatial[axis - 1][mu] =
+                (axis == mu ? 1.L : 0.L) - contraction * g.ell[axis] * g.ell[mu];
     return g;
 }
 

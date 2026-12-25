@@ -47,6 +47,19 @@ IntegratorConfig Control() {
     return config;
 }
 
+// The sky axes of I + H l l^T, taken from the metric values alone: H = 1 + g_tt
+// and H l_i = g_ti. They are orthonormal, so the observer keeps them unchanged.
+static std::array<Vec4, 3> SymmetricSkySeeds(const Metric4d& metric) {
+    const double h = 1.0 + metric(0, 0).real;
+    const double contraction = (1.0 - 1.0 / std::sqrt(1.0 + h)) / (h * h);
+    std::array<Vec4, 3> seeds{};
+    for (int axis = 1; axis < 4; ++axis)
+        for (int mu = 1; mu < 4; ++mu)
+            seeds[axis - 1](mu) =
+                (axis == mu ? 1.0 : 0.0) - contraction * metric(0, axis).real * metric(0, mu).real;
+    return seeds;
+}
+
 TEST(CoupledTransport, MinimumStepCriticalColumnsMatchIndependentRefinedFlow) {
     // Observe actual metric calls independently of the integrator counters.
     struct CountedKerr final : KerrSchildFamily {
@@ -570,8 +583,7 @@ TEST(CoupledTransport, CapturedKerrBeamMatchesNeighboursAndStepRefinement) {
         Tensor<Dual<double>, 4, 4, 4> derivatives;
         metric.Evaluate(public_event->position, values, derivatives);
         ASSERT_TRUE(metric.InverseMetric(public_event->position, inverse));
-        std::array<Vec4, 3> seeds{};
-        for (int axis = 0; axis < 3; ++axis) seeds[axis](axis + 1) = 1.0;
+        const auto seeds = SymmetricSkySeeds(values);
         const auto observer = relativity::EulerianObserverFrame(values, inverse, seeds);
         ASSERT_TRUE(observer);
         const double frequency = TensorOps::InnerProduct(tangent, observer->time, values);
@@ -799,8 +811,7 @@ TEST(CoupledTransport, OriginalKerrDiskEventMatchesIndependentNeighboursAndRefin
     Tensor<Dual<double>, 4, 4, 4> derivatives;
     metric.Evaluate(central.final_position, values, derivatives);
     ASSERT_TRUE(metric.InverseMetric(central.final_position, inverse));
-    std::array<Vec4, 3> seeds{};
-    for (int axis = 0; axis < 3; ++axis) seeds[axis](axis + 1) = 1.0;
+    const auto seeds = SymmetricSkySeeds(values);
     const auto observer = relativity::EulerianObserverFrame(values, inverse, seeds);
     ASSERT_TRUE(observer);
     const auto& tangent = *central.final_tangent;

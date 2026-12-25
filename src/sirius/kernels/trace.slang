@@ -146,6 +146,22 @@ float3 SampleOrientedSky(float3 dir, int width, int height, bool opposite) {
     return params[offset + 6] * SampleStarfield(dir, width, height);
 }
 
+// Shader counterpart of KerrSchildSkyAxes in core/observer_frame.h. The spatial
+// metric is I + H l l^T with unit l, whose inverse square root supplies the
+// fixed sky axes e_i = delta_i - (1 - 1/s) l_i l, s = sqrt(1 + H). Unlike the
+// ordered camera seeds they rotate with every isometry of the metric.
+void SetKerrSchildSkyAxes(Real metric[4][4], inout CameraObserverFrame frame) {
+    const Real one = Real(1.0f);
+    Real root = sqrt(metric[1][1] + metric[2][2] + metric[3][3] - Real(2.0f));
+    Real scale = one / (root * (root + one));
+    frame.forward = MakeVec4Cart(Real(0.0f), one - scale * (metric[1][1] - one),
+                                 -scale * metric[1][2], -scale * metric[1][3]);
+    frame.up = MakeVec4Cart(Real(0.0f), -scale * metric[2][1],
+                            one - scale * (metric[2][2] - one), -scale * metric[2][3]);
+    frame.right = MakeVec4Cart(Real(0.0f), -scale * metric[3][1], -scale * metric[3][2],
+                               one - scale * (metric[3][3] - one));
+}
+
 float3 PointStarColor(uint starIndex) {
     uint base = starIndex * 8u;
     float temperature = pointStars[base + 6u];
@@ -1266,6 +1282,7 @@ void ComputeMain(uint3 tid: SV_DispatchThreadID) {
         CameraObserverFrame terminalFrame = BuildCameraObserverFrame(
             terminalMetric, terminalInverse, float3(1.0f, 0.0f, 0.0f),
             float3(0.0f, -1.0f, 0.0f), float3(0.0f, 0.0f, 1.0f), float3(0.0f));
+        if (!isWarp && !isWormhole) SetKerrSchildSkyAxes(terminalMetric, terminalFrame);
         Real terminalFrequency = MetricDotCart(terminalMetric, state.u, terminalFrame.time);
         if (!(isfinite(terminalFrequency) && terminalFrequency > Real(0.0f))) {
             record.control.x = kTraceTerminal; record.control.y = kTraceArithmetic;

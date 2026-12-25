@@ -103,8 +103,7 @@ namespace {
 using Row = std::array<Twofold, 4>;
 
 // Keep the vector ABI inside the targeted function even in unoptimized tests.
-__attribute__((target("avx2,fma"), optimize("fp-contract=off"))) std::array<Row, 5>
-PackedArithmetic(Twofold factor, const Row& a, const Row& b) {
+SIRIUS_LANE_ENTRY std::array<Row, 5> PackedArithmetic(Twofold factor, const Row& a, const Row& b) {
     using core::detail::TwofoldLanes;
     const auto left = TwofoldLanes::Load(a);
     const auto right = TwofoldLanes::Load(b);

@@ -61,7 +61,11 @@ struct Range {
     constexpr explicit Range(double value) : lo(value), hi(value) {}
     constexpr Range(double lower, double upper) : lo(lower), hi(upper) {}
 
-    bool Finite() const { return std::isfinite(lo) && std::isfinite(hi) && lo <= hi; }
+    // Comparisons reject NaN and infinities without a library classification call.
+    bool Finite() const {
+        constexpr double maximum = std::numeric_limits<double>::max();
+        return lo >= -maximum && hi <= maximum && lo <= hi;
+    }
     bool IsPoint(double value) const { return lo == value && hi == value; }
 };
 

@@ -12,10 +12,16 @@
 // represented by zero rather than by a substituted wavelength or temperature.
 
 #include "sirius/core/constants.h"
+#include "sirius/core/twofold_lanes.h"
 
 #if defined(__GNUC__) && defined(__linux__) && defined(__x86_64__)
 #include <immintrin.h>
 #define SIRIUS_PACK_PLANCK
+#define SIRIUS_PLANCK_ENTRY __attribute__((target("avx2,fma")))
+#elif defined(_MSC_VER) && defined(SIRIUS_PACK_VARIATIONS)
+// MSVC packs four lanes only; AVX-512 dispatch remains with the GNU build.
+#define SIRIUS_PACK_PLANCK
+#define SIRIUS_PLANCK_ENTRY SIRIUS_LANE_ENTRY
 #endif
 
 #include <array>
@@ -183,13 +189,14 @@ inline constexpr double kWeightMargin = 0x1p-41;
 // Evaluate four independent wavelengths per vector. Only publish a group
 // if the uncertainty interval fits one binary32 rounding bin at every node.
 // The scalar law handles all extreme temperatures and ambiguous boundaries.
-__attribute__((target("avx2,fma"))) inline bool PackedBandWeights(const PlanckBand& band,
-                                                                  double kelvin,
-                                                                  BandWeights& weights) {
+SIRIUS_PLANCK_ENTRY inline bool PackedBandWeights(const PlanckBand& band, double kelvin,
+                                                  BandWeights& weights) {
     const auto one = _mm256_set1_pd(1.);
     const auto inverse = _mm256_set1_pd(1. / kelvin);
     auto certain = _mm_set1_epi32(-1);
+#ifdef __GNUC__
 #pragma GCC unroll 4
+#endif
     for (int i = 0; i < kBandNodes; i += 4) {
         const auto x = _mm256_mul_pd(inverse, _mm256_loadu_pd(band.exponent_kelvin.data() + i));
         // x = n ln(2) + r, |r| < .347, 0 <= n <= 384. At the bias,
@@ -204,7 +211,9 @@ __attribute__((target("avx2,fma"))) inline bool PackedBandWeights(const PlanckBa
         // Degree 12 leaves exp(.347)*.347^13/13! < 2.5e-16 absolute
         // truncation error. Reconstruct expm1 directly near zero.
         auto p = _mm256_set1_pd(kExpm1Coefficients[12]);
+#ifdef __GNUC__
 #pragma GCC unroll 11
+#endif
         for (int j = 11; j >= 1; --j)
             p = _mm256_fmadd_pd(p, r, _mm256_set1_pd(kExpm1Coefficients[j]));
         const auto em1 = _mm256_fmadd_pd(scale, _mm256_mul_pd(p, r), _mm256_sub_pd(scale, one));
@@ -224,6 +233,7 @@ __attribute__((target("avx2,fma"))) inline bool PackedBandWeights(const PlanckBa
     return _mm_movemask_epi8(certain) == 0xffff;
 }
 
+#ifdef __GNUC__
 // Eight lanes use the same reduction, polynomial, and rounding guard.
 // Use zero-masked conversions to avoid undefined passthrough lanes.
 __attribute__((target("avx512f,avx2,fma"))) inline bool WideBandWeights(const PlanckBand& band,
@@ -257,6 +267,7 @@ __attribute__((target("avx512f,avx2,fma"))) inline bool WideBandWeights(const Pl
     return _mm256_movemask_epi8(certain) == -1;
 }
 #endif
+#endif
 
 inline bool TryPackedPlanckBand(const PlanckBand& band, double kelvin, BandWeights& weights) {
 #ifdef SIRIUS_PACK_PLANCK
@@ -269,8 +280,12 @@ inline bool TryPackedPlanckBand(const PlanckBand& band, double kelvin, BandWeigh
         weights.fill(0);
         return true;
     }
+#ifdef __GNUC__
     if (!__builtin_cpu_supports("avx2") || !__builtin_cpu_supports("fma")) return false;
     if (__builtin_cpu_supports("avx512f")) return WideBandWeights(band, kelvin, weights);
+#else
+    if (!sirius::core::detail::CanPackVariations()) return false;
+#endif
     return PackedBandWeights(band, kelvin, weights);
 #else
     (void)band;
@@ -282,3 +297,5 @@ inline bool TryPackedPlanckBand(const PlanckBand& band, double kelvin, BandWeigh
 }  // namespace detail
 
 }  // namespace sirius::core::spectral
+
+#undef SIRIUS_PLANCK_ENTRY

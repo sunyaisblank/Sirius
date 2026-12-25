@@ -525,8 +525,8 @@ static WideConnection UnscaledFirstKindConnection(const Tensor<Twofold, 4, 4, 4>
 using detail::TwofoldLanes;
 
 // Raise four adjacent connection components in the same contraction order.
-__attribute__((target("avx2,fma"))) static WideConnection PackedChristoffel(
-    const Tensor<Twofold, 4, 4>& inverse, const WideConnection& numerator) {
+SIRIUS_LANE_ENTRY static WideConnection PackedChristoffel(const Tensor<Twofold, 4, 4>& inverse,
+                                                          const WideConnection& numerator) {
     WideConnection result;
     for (int a = 0; a < 4; ++a) {
         TwofoldLanes rows[4];
@@ -628,7 +628,7 @@ static WideVector WideRaiseIndex(const WideVector& value, const Tensor<Twofold, 
 
 #ifdef SIRIUS_PACK_VARIATIONS
 // Each lane follows one coordinate through the tableau in scalar order.
-__attribute__((target("avx2,fma"))) static WideVector PackedIncrement(
+SIRIUS_LANE_ENTRY static WideVector PackedIncrement(
     const WideVector& first, double row_sum, double interval,
     std::initializer_list<std::pair<double, WideVector>> later) {
     const auto base = TwofoldLanes::Load(first.values);
@@ -653,12 +653,13 @@ static WideVector StableIncrement(const WideVector& first, double row_sum, doubl
     return result * interval;
 }
 #ifdef SIRIUS_PACK_VARIATIONS
-__attribute__((target("avx2,fma"))) static TwofoldLanes DerivativeRow(
-    const Tensor<Twofold, 4, 4, 4>& dg, int a, int b) {
+SIRIUS_LANE_ENTRY static TwofoldLanes DerivativeRow(const Tensor<Twofold, 4, 4, 4>& dg, int a,
+                                                    int b) {
     return TwofoldLanes::Load({dg(0, a, b), dg(1, a, b), dg(2, a, b), dg(3, a, b)});
 }
-__attribute__((target("avx2,fma"))) static WideVector PackedMomentumDerivative(
-    const WideVector& tangent, const Tensor<Twofold, 4, 4, 4>& dg, bool diagonal) {
+SIRIUS_LANE_ENTRY static WideVector PackedMomentumDerivative(const WideVector& tangent,
+                                                             const Tensor<Twofold, 4, 4, 4>& dg,
+                                                             bool diagonal) {
     TwofoldLanes sum{};
     if (diagonal) {
         for (int i = 1; i < 4; ++i)
@@ -709,23 +710,23 @@ struct PhaseVariation {
 using PhaseVariations = std::array<PhaseVariation, 4>;
 
 #ifdef SIRIUS_PACK_VARIATIONS
-__attribute__((target("avx2,fma"))) static TwofoldLanes Gather(const PhaseVariations& columns,
-                                                               int i,
-                                                               WideVector PhaseVariation::*member) {
+SIRIUS_LANE_ENTRY static TwofoldLanes Gather(const PhaseVariations& columns, int i,
+                                             WideVector PhaseVariation::*member) {
     return TwofoldLanes::Load({(columns[0].*member)(i), (columns[1].*member)(i),
                                (columns[2].*member)(i), (columns[3].*member)(i)});
 }
-__attribute__((target("avx2,fma"))) static void Scatter(TwofoldLanes row, PhaseVariations& columns,
-                                                        int i, WideVector PhaseVariation::*member) {
+SIRIUS_LANE_ENTRY static void Scatter(TwofoldLanes row, PhaseVariations& columns, int i,
+                                      WideVector PhaseVariation::*member) {
     const auto values = row.Store();
     for (int k = 0; k < 4; ++k) (columns[k].*member)(i) = values[k];
 }
 
 // Pack the four derivative directions, leaving both tangent indices in
 // scalar order. Tiny coefficients need the scalar twofold halving rule.
-__attribute__((target("avx2,fma"))) static void ContractPackedGeometry(
-    const RetainedMetricSample& geometry, const MetricHessian& hessian, const WideVector& tangent,
-    Twofold first[4][4], Twofold second[4][4]) {
+SIRIUS_LANE_ENTRY static void ContractPackedGeometry(const RetainedMetricSample& geometry,
+                                                     const MetricHessian& hessian,
+                                                     const WideVector& tangent, Twofold first[4][4],
+                                                     Twofold second[4][4]) {
     const auto& dg = geometry.derivative;
     for (int axis = 0; axis < 4; ++axis) {
         const auto& block = hessian.values[axis];
@@ -751,9 +752,11 @@ __attribute__((target("avx2,fma"))) static void ContractPackedGeometry(
 
 // Apply each Hamiltonian Jacobian block to all four film and pupil
 // directions, preserving the scalar component order within each lane.
-__attribute__((target("avx2,fma"))) static void ApplyPackedJacobian(
-    const Twofold first[4][4], const Twofold second[4][4], const Tensor<Twofold, 4, 4>& inverse,
-    const PhaseVariations& columns, PhaseVariations& rhs) {
+SIRIUS_LANE_ENTRY static void ApplyPackedJacobian(const Twofold first[4][4],
+                                                  const Twofold second[4][4],
+                                                  const Tensor<Twofold, 4, 4>& inverse,
+                                                  const PhaseVariations& columns,
+                                                  PhaseVariations& rhs) {
     TwofoldLanes x[4], covector[4], dx[4]{};
     for (int i = 0; i < 4; ++i) x[i] = Gather(columns, i, &PhaseVariation::x);
     for (int a = 0; a < 4; ++a) {
@@ -781,6 +784,11 @@ struct TrialWorkspace {
     PhaseVariations initial_columns;
     PhaseVariations initial_rhs;
     WideConnection full_end_connection;
+    // Keep the full trial's increments intact across the independent half
+    // trials. Dividing a rounded difference by a short affine interval can
+    // otherwise dominate the midpoint's covariant derivative comparison.
+    WideVector full_position_increment;
+    std::array<WideVector, 4> full_variation_increments;
 };
 
 // Differentiate the same Hamiltonian stage as the central integrator. The
@@ -915,7 +923,7 @@ bool EvaluateVariationStage(IMetric& metric, const Vec4& position, const WideVec
 #ifdef SIRIUS_PACK_VARIATIONS
 // Each coordinate is independent here. Keep each stage in registers while
 // visiting the Dormand-Prince coefficients in their original order.
-__attribute__((target("avx2,fma"))) static void PackedVariationStage(
+SIRIUS_LANE_ENTRY static void PackedVariationStage(
     const PhaseVariations& initial, const std::array<PhaseVariations, 7>& derivatives,
     std::size_t index, double node, const double (&weights)[7], double interval,
     PhaseVariations& stage) {
@@ -1027,7 +1035,9 @@ bool VariationPair(IMetric& metric, const std::array<Vec4, 7>& positions,
             error_x += derivative.x * errors[index];
             error_p += derivative.p * errors[index];
         }
-        fifth_increment.displacement[column] = (increment * interval).Rounded();
+        const auto retained = increment * interval;
+        if (trial == CoupledTrial::Full) workspace.full_variation_increments[column] = retained;
+        fifth_increment.displacement[column] = retained.Rounded();
         fourth[column].x -= error_x * interval;
         fourth[column].p -= error_p * interval;
         fourth_increment.displacement[column] = ((increment - error_x) * interval).Rounded();
@@ -1123,7 +1133,7 @@ namespace {
 #ifdef SIRIUS_PACK_VARIATIONS
 // Each lane is one film or pupil column. The connection coefficients are
 // shared across columns and consumed immediately in scalar contraction order.
-__attribute__((target("avx2,fma"))) static GeodesicVariations ProjectPackedVariations(
+SIRIUS_LANE_ENTRY static GeodesicVariations ProjectPackedVariations(
     const Tensor<Twofold, 4, 4>& inverse, const WideConnection& numerator,
     const WideConnection& connection, const WideVector& unprojected,
     const WideVector& tangent_delta, const PhaseVariations& phase,
@@ -1328,6 +1338,23 @@ static std::optional<CoupledSegmentSample> SampleSegment(
                                    interval, s, &displacement, &result.ray.acceleration);
     result.ray.position = central.position;
     result.ray.velocity = central.tangent;
+    if (workspace) {
+        // The private midpoint admission samples the same Hermite polynomial
+        // as the directional columns, before rounding the full-step increment.
+        // Keep the independently integrated half-step out of this calculation.
+        for (int mu = 0; mu < 4; ++mu) {
+            const Twofold initial(start.velocity(mu));
+            const auto secant = workspace->full_position_increment(mu) / interval;
+            const auto change = Twofold(end.velocity(mu)) - initial;
+            const auto quadratic = (secant - initial) * 3 - change;
+            const auto cubic = change - (secant - initial) * 2;
+            result.ray.velocity(mu) = (initial + (quadratic * 2 + cubic * (3 * s)) * s).Rounded();
+            result.ray.position(mu) =
+                (Twofold(start.position(mu)) +
+                 (initial + (quadratic + cubic * s) * s) * (Twofold(interval) * s))
+                    .Rounded();
+        }
+    }
     if (!FiniteVector(result.ray.position) || !FiniteVector(result.ray.velocity) ||
         !FiniteVector(result.ray.acceleration) || !metric->IsValidEvent(result.ray.position))
         return std::nullopt;
@@ -1405,10 +1432,11 @@ static std::optional<CoupledSegmentSample> SampleSegment(
                     k1 -= final_connection[mu][a][b] * end.velocity(a) *
                           end_variations[column].displacement(b);
                 }
-            const Twofold increment_value = increment
-                                                ? Twofold(increment->displacement[column](mu))
-                                                : Twofold(end_variations[column].displacement(mu)) -
-                                                      start_variations[column].displacement(mu);
+            const Twofold increment_value =
+                workspace   ? workspace->full_variation_increments[column](mu)
+                : increment ? Twofold(increment->displacement[column](mu))
+                            : Twofold(end_variations[column].displacement(mu)) -
+                                  start_variations[column].displacement(mu);
             const auto secant = increment_value / interval;
             const auto quadratic = (secant - k0) * 3 - (k1 - k0),
                        cubic = (k1 - k0) - (secant - k0) * 2;
@@ -1544,6 +1572,7 @@ static bool IntegrateStepRk45Candidate(Lightray& ray, IMetric* metric, TrialWork
     // 5th order solution.
     const WideVector retained_increment =
         StableIncrement(k1_x, 1, h, {{b3, k3_x}, {b4, k4_x}, {b5, k5_x}, {b6, k6_x}});
+    if (trial == CoupledTrial::Full) workspace.full_position_increment = retained_increment;
     const Vec4 position_increment = retained_increment.Rounded();
     Vec4 new_position = (WideVector(x0) + retained_increment).Rounded();
     WideVector new_momentum =

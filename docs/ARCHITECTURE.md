@@ -240,20 +240,18 @@ rotate with the observer. Null geodesics and their disk events therefore
 rotate by the same angle. A stationary axisymmetric disk has invariant
 temperature and frequency transfer at the rotated event. The distant
 texture is fixed in world coordinates. Each axial escape stores the tracer's
-Eulerian direction and two scalars describing the spatial metric at the
-terminal event. Each pose transforms this direction before texture sampling
-and before spatial or temporal averaging.
+Eulerian direction. Each pose transforms this direction before texture
+sampling and before spatial or temporal averaging.
 
-The Eulerian normal is orthogonal to the Cartesian time slice. In the
-orthonormal XY basis the two coordinate seeds, divided by the length of X,
-are (1, 0) and (b, c), where b = g_xy / g_xx and c = sqrt(g_yy / g_xx − b²).
-Pulling the fixed X seed back through a rotation by φ gives
-(cos φ − b sin φ, −c sin φ). Normalizing it and taking its positive
-perpendicular reproduces the two Gram-Schmidt axes. Local Z is unchanged
-because removing the XY plane from the Z seed gives the same residual.
-This avoids reevaluating the metric or tracing a ray on a cache hit.
-The projection test compares against rotating the full terminal event
-and tangent and rebuilding the observer frame.
+A Kerr-Schild time slice has the spatial metric I + H l lᵀ, where l has unit
+Euclidean length. The sky axes are its inverse square root,
+e_i = δ_i − (1 − 1/√(1 + H)) l_i l. They are orthonormal, favour no coordinate
+axis and rotate with every isometry of the metric. Under a rotation about Z
+the stored components therefore rotate as an ordinary vector. This avoids
+reevaluating the metric or tracing a ray on a cache hit. The projection test
+compares against rotating the full terminal event and tangent and rebuilding
+the observer frame. Axial records keep two scalar fields from the earlier
+ordered axes. They now hold 0 and 1, and any other pair is declined.
 
 With zero spin and no disk, arbitrary rotations preserve the scene
 geometry. Trace from inclination π/2 and azimuth zero. At escape the
@@ -261,9 +259,9 @@ spatial metric is I + h n nᵀ with h = 2M/r − Q²/r² + Λr²/3 and radial un
 vector n. Charged and cosmological CPU scenes use the constructed metric's
 scalar factor at the terminal event, including its physical charge Q.
 The map key and header retain the requested Q/M or Λ as appropriate.
-For the upper Cholesky factor R the local sky components of a
-spatial chart vector v are Rv. Solve for v once. Rotate n and v about Y
-by the inclination offset and then about Z by the azimuth, rebuild R
+The local sky components of a spatial chart vector v are S v, where
+S = I + (√(1 + h) − 1) n nᵀ. Solve for v once. Rotate n and v about Y
+by the inclination offset and then about Z by the azimuth, rebuild S
 from the rotated n and project the rotated v. Texture lookup normalizes
 the result. The shutter can reuse these events across both angles.
 A disk or nonzero spin restricts reuse to axial rotations.
@@ -684,7 +682,9 @@ scale. In axial maps positive values carry three binary64 direction
 components and shear. The spherical record format uses `spherical-v2`
 for CPU Schwarzschild sky maps. The `kerr-image-v2` tag binds CPU
 Kerr maps, including zero spin. Other spherical Kerr-Schild maps use
-`spherical-v1`. Its positive scale is h and its payload holds
+`spherical-v1`. Every Kerr-Schild map also carries `symmetric-sky-v1`, so maps
+made with the earlier ordered sky axes are rebuilt. The spherical record's
+positive scale is h and its payload holds
 two octahedral direction pairs for n and v, each coordinate a binary64
 value in [−1, 1]. The separate `ellis-v2` tag binds the throat radius
 and topology. A scale of one or two identifies the observer or opposite

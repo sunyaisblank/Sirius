@@ -75,9 +75,8 @@ inline Scalar OutgoingShift(Scalar radius, Scalar mass, Scalar lambda, unsigned 
     return -2 * integral[0];
 }
 
-// Public finite sky uses an ingoing Eulerian observer with fixed Cartesian
-// x/y/z coordinate seeds, Gram-Schmidt in I+H*n*n^T. A rotated spherical
-// radial/azimuth frame would have a different published angle.
+// Public finite sky uses an ingoing Eulerian observer and the symmetric axes
+// e_i=delta_i-(1-1/sqrt(1+H))*n_i*n of I+H*n*n^T, which rotate with the orbit.
 inline Four Sky(const Four& position, const Four& tangent, Scalar mass, Scalar lambda) {
     const Scalar r = std::hypot(position[1], position[2]);
     const Scalar h = 1 - Lapse(r, mass, lambda);
@@ -85,19 +84,11 @@ inline Four Sky(const Four& position, const Four& tangent, Scalar mass, Scalar l
     const auto dot = [](const Three& a, const Three& b) {
         return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     };
-    const auto inner = [&](const Three& a, const Three& b) {
-        return dot(a, b) + h * dot(a, radial) * dot(b, radial);
-    };
+    const Scalar contraction = 1 - 1 / std::sqrt(1 + h);
     std::array<Three, 3> basis{};
-    for (unsigned axis = 0; axis < 3; ++axis) {
-        basis[axis][axis] = 1;
-        for (unsigned prior = 0; prior < axis; ++prior) {
-            const Scalar projection = inner(basis[axis], basis[prior]);
-            for (unsigned i = 0; i < 3; ++i) basis[axis][i] -= projection * basis[prior][i];
-        }
-        const Scalar length = std::sqrt(inner(basis[axis], basis[axis]));
-        for (auto& value : basis[axis]) value /= length;
-    }
+    for (unsigned axis = 0; axis < 3; ++axis)
+        for (unsigned i = 0; i < 3; ++i)
+            basis[axis][i] = (axis == i ? 1 : 0) - contraction * radial[axis] * radial[i];
     const Three k{tangent[1], tangent[2], tangent[3]};
     const Scalar frequency = -tangent[0] / std::sqrt(1 + h);
     if (!(frequency > 0)) throw std::runtime_error("reference past Eulerian sky cone");

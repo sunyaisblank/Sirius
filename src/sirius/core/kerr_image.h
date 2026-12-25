@@ -379,7 +379,9 @@ template <class Visitor = std::nullptr_t>
         return {};
     constexpr bool volume = !std::is_same_v<Visitor, std::nullptr_t>;
     const bool disk = inner > 0 && !volume;
-    if (volume && !(inner > 0)) return {};
+    if constexpr (volume) {
+        if (!(inner > 0)) return {};
+    }
     const double a = spin, aa = a * a, far = boundary / mass;
     const double horizon = 1 / (1 + std::sqrt(1 - aa));
     if (!((inner == 0 && outer == 0) ||

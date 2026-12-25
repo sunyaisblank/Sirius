@@ -1,4 +1,5 @@
 #include "sirius/core/metrics/kerr_schild_family.h"
+#include "sirius/core/metrics/outgoing_kerr_schild.h"
 #include "sirius/core/observer_frame.h"
 
 #include <gtest/gtest.h>
@@ -33,6 +34,8 @@ Direction Unit(Direction direction) {
     for (double& component : direction) component /= norm;
     return direction;
 }
+
+Vec4 Spatial(const Direction& n) { return Vector(0, n[0], n[1], n[2]); }
 
 std::array<Vec4, 3> CartesianSeeds() {
     return {Vector(0, 1, 0, 0), Vector(0, 0, 1, 0), Vector(0, 0, 0, 1)};
@@ -145,6 +148,172 @@ TEST(SourceSkyDifferential, KerrPositionAndTangentVariationsMatchIndependentDiff
                 EXPECT_NEAR(actual->frequency_derivative, (*fine)[3], 2e-9);
                 EXPECT_NEAR(Dot(actual->direction, actual->derivative), 0.0, 2e-13);
             }
+        }
+    }
+}
+
+// Independent symmetric axes. H and l come from the time row g_tt = -1 + H,
+// g_ti = +-H l_i, which the production axes never read.
+std::array<Direction, 3> ClosedFormSkyAxes(const Metric4d& metric) {
+    const double h = 1 + metric(0, 0).real;
+    const Direction l{metric(0, 1).real / h, metric(0, 2).real / h, metric(0, 3).real / h};
+    const double contraction = 1 - 1 / std::sqrt(1 + h);
+    std::array<Direction, 3> axes{};
+    for (int i = 0; i < 3; ++i)
+        for (int j = 0; j < 3; ++j) axes[i][j] = (i == j ? 1 : 0) - contraction * l[i] * l[j];
+    return axes;
+}
+
+// Nominal direction from the closed form: e_i . k with the covariant spatial
+// part of k, normalized at the end.
+Direction ClosedFormSky(IMetric& authority, const Vec4& position, const Vec4& tangent) {
+    const auto sample = Evaluate(authority, position, Vec4{});
+    const auto axes = ClosedFormSkyAxes(sample.metric);
+    Direction covariant{}, result{};
+    for (int i = 0; i < 3; ++i)
+        for (int mu = 0; mu < 4; ++mu) covariant[i] += sample.metric(i + 1, mu).real * tangent(mu);
+    for (int i = 0; i < 3; ++i) result[i] = Dot(axes[i], covariant);
+    return Unit(result);
+}
+
+std::optional<Direction> ProductionSky(IMetric& authority, const Vec4& position,
+                                       const Vec4& tangent) {
+    const auto sample = Evaluate(authority, position, Vec4{});
+    const auto frame = EulerianSkyFrame(sample.metric, sample.inverse, SkyAxes::KerrSchild);
+    if (!frame) return std::nullopt;
+    Direction result{};
+    for (int i = 0; i < 3; ++i)
+        result[i] = TensorOps::InnerProduct(tangent, frame->spatial[i], sample.metric);
+    return Unit(result);
+}
+
+TEST(KerrSchildSkyAxes, AreOrthonormalAndSymmetricInBothCharts) {
+    for (const auto& params :
+         {KerrSchildParams::Schwarzschild(1), KerrSchildParams::ReissnerNordstrom(1, 0.9),
+          KerrSchildParams::Kerr(1, 0.95), KerrSchildParams::KerrNewman(1, -0.6, 0.6),
+          KerrSchildParams::DeSitter(0.001), KerrSchildParams{1, 0, 0, 0.001}}) {
+        KerrSchildFamily incoming(params);
+        OutgoingKerrSchild outgoing(incoming);
+        for (IMetric* metric :
+             {static_cast<IMetric*>(&incoming), static_cast<IMetric*>(&outgoing)}) {
+            ASSERT_TRUE(metric->HasKerrSchildSlices());
+            for (const Vec4 position :
+                 {Vector(0, 2.5, -1.2, 0.8), Vector(0, 0, 0, -6), Vector(0, 30, 31, -33)}) {
+                const auto sample = Evaluate(*metric, position, Vec4{});
+                const auto frame =
+                    EulerianSkyFrame(sample.metric, sample.inverse, SkyAxes::KerrSchild);
+                ASSERT_TRUE(frame);
+                const auto expected = ClosedFormSkyAxes(sample.metric);
+                for (int i = 0; i < 3; ++i) {
+                    EXPECT_NEAR(frame->spatial[i](0), 0, 1e-14);
+                    EXPECT_NEAR(
+                        TensorOps::InnerProduct(frame->time, frame->spatial[i], sample.metric), 0,
+                        1e-14);
+                    for (int j = 0; j < 3; ++j) {
+                        EXPECT_NEAR(frame->spatial[i](j + 1), expected[i][j], 1e-14);
+                        EXPECT_NEAR(TensorOps::InnerProduct(frame->spatial[i], frame->spatial[j],
+                                                            sample.metric),
+                                    i == j ? 1 : 0, 1e-14);
+                    }
+                }
+            }
+        }
+    }
+}
+
+TEST(KerrSchildSkyAxes, DirectionsRotateWithTheMetricIsometries) {
+    // Rodrigues rotation about a unit axis. Spin restricts the axis to z.
+    const auto rotate = [](const Direction& axis, double angle, const Vec4& v) {
+        const Direction u{v(1), v(2), v(3)};
+        const Direction cross{axis[1] * u[2] - axis[2] * u[1], axis[2] * u[0] - axis[0] * u[2],
+                              axis[0] * u[1] - axis[1] * u[0]};
+        const double c = std::cos(angle), s = std::sin(angle), along = Dot(axis, u);
+        Vec4 result;
+        result(0) = v(0);
+        for (int i = 0; i < 3; ++i)
+            result(i + 1) = c * u[i] + s * cross[i] + (1 - c) * along * axis[i];
+        return result;
+    };
+    for (const auto& params :
+         {KerrSchildParams::Schwarzschild(1), KerrSchildParams::ReissnerNordstrom(1, 0.9),
+          KerrSchildParams::DeSitter(0.001), KerrSchildParams{1, 0, 0, 0.001},
+          KerrSchildParams::Kerr(1, 0.95), KerrSchildParams::KerrNewman(1, -0.6, 0.6)}) {
+        KerrSchildFamily metric(params);
+        const Vec4 position = Vector(0, 29, -31, 33);
+        const auto sample = Evaluate(metric, position, Vec4{});
+        const auto camera = EulerianObserverFrame(sample.metric, sample.inverse, CartesianSeeds());
+        ASSERT_TRUE(camera);
+        for (const Direction launch : {Unit({0.4, -0.7, 0.2}), Unit({-0.1, 0.3, 0.9})}) {
+            const auto tangent = PastDirectedCameraRay(*camera, launch);
+            ASSERT_TRUE(tangent);
+            const auto original = ProductionSky(metric, position, *tangent);
+            ASSERT_TRUE(original);
+            for (const Direction axis :
+                 {Direction{0, 0, 1}, Direction{1, 0, 0}, Unit({0.3, -0.5, 0.8})}) {
+                if (params.a != 0 && axis[2] != 1) continue;
+                for (double angle : {-2.3, 0.4, 1.7}) {
+                    const auto turned = ProductionSky(metric, rotate(axis, angle, position),
+                                                      rotate(axis, angle, *tangent));
+                    ASSERT_TRUE(turned);
+                    const auto expected = rotate(axis, angle, Spatial(*original));
+                    for (int i = 0; i < 3; ++i)
+                        EXPECT_NEAR((*turned)[i], expected(i + 1), 1e-13)
+                            << metric.GetName() << " " << angle;
+                }
+            }
+        }
+    }
+}
+
+TEST(KerrSchildSkyAxes, FlatAndZeroSpinLimitsAreContinuous) {
+    KerrSchildFamily flat(KerrSchildParams::Minkowski());
+    const Vec4 position = Vector(0, 120, -90, 130);
+    const auto sample = Evaluate(flat, position, Vec4{});
+    const auto frame = EulerianSkyFrame(sample.metric, sample.inverse, SkyAxes::KerrSchild);
+    ASSERT_TRUE(frame);
+    for (int i = 0; i < 3; ++i)
+        for (int mu = 0; mu < 4; ++mu) EXPECT_EQ(frame->spatial[i](mu), mu == i + 1 ? 1 : 0);
+    // Both limits approach linearly in H and in spin respectively.
+    const Direction n = Unit({0.4, -0.7, 0.2});
+    const Vec4 tangent = Vector(-1, n[0], n[1], n[2]);
+    KerrSchildFamily light(KerrSchildParams::Schwarzschild(1e-8));
+    KerrSchildFamily still(KerrSchildParams::Schwarzschild(1));
+    KerrSchildFamily slow(KerrSchildParams::Kerr(1, 1e-9));
+    const auto nearly_flat = ProductionSky(light, position, tangent);
+    const auto spherical = ProductionSky(still, position, tangent);
+    const auto spinning = ProductionSky(slow, position, tangent);
+    ASSERT_TRUE(nearly_flat && spherical && spinning);
+    for (int i = 0; i < 3; ++i) {
+        EXPECT_NEAR((*nearly_flat)[i], n[i], 1e-9);
+        EXPECT_NEAR((*spinning)[i], (*spherical)[i], 1e-12);
+    }
+}
+
+TEST(KerrSchildSkyAxes, DirectionDerivativeMatchesClosedFormDifferences) {
+    for (const auto& params : {KerrSchildParams{1, 0, 0, 0.001}, KerrSchildParams::Kerr(1, 0.85),
+                               KerrSchildParams::KerrNewman(1, -0.6, 0.2)}) {
+        KerrSchildFamily metric(params);
+        const Vec4 position = Vector(2, 4, -3, 2);
+        const Vec4 dx = Vector(0.4, 0.31, -0.27, 0.19), dk = Vector(0.13, -0.07, 0.11, 0.05);
+        const auto sample = Evaluate(metric, position, dx);
+        const auto camera = EulerianObserverFrame(sample.metric, sample.inverse, CartesianSeeds());
+        ASSERT_TRUE(camera);
+        const auto tangent = PastDirectedCameraRay(*camera, Unit({-0.4, 0.7, 0.2}));
+        ASSERT_TRUE(tangent);
+        const auto actual =
+            EulerianSourceSkyDifferential(sample.metric, sample.inverse, sample.variation, *tangent,
+                                          dk, CartesianSeeds(), SkyAxes::KerrSchild);
+        ASSERT_TRUE(actual);
+        const auto nominal = ClosedFormSky(metric, position, *tangent);
+        constexpr double h = 5e-4;
+        const auto at = [&](double step) {
+            return ClosedFormSky(metric, position + dx * (step * h), *tangent + dk * (step * h));
+        };
+        const auto a = at(-2), b = at(-1), c = at(1), d = at(2);
+        for (int i = 0; i < 3; ++i) {
+            EXPECT_NEAR(actual->direction[i], nominal[i], 2e-13);
+            EXPECT_NEAR(actual->derivative[i], (a[i] - 8 * b[i] + 8 * c[i] - d[i]) / (12 * h),
+                        2e-9);
         }
     }
 }

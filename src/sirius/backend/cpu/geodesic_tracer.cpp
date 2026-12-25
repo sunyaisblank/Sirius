@@ -77,6 +77,11 @@ std::optional<AcceptedTraceSegmentSample> FindMetricCaptureEvent(
                                       affine_length, inside, increment);
 }
 
+relativity::SkyAxes SkyAxesOf(const IMetric& metric) {
+    return metric.HasKerrSchildSlices() ? relativity::SkyAxes::KerrSchild
+                                        : relativity::SkyAxes::Seeded;
+}
+
 std::optional<ObserverSkySample> SampleEulerianSky(IMetric& metric_authority, const Vec4& position,
                                                    const Vec4& past_ray) {
     Metric4d metric;
@@ -87,12 +92,8 @@ std::optional<ObserverSkySample> SampleEulerianSky(IMetric& metric_authority, co
         inverse = TensorOps::Inverse(metric);
     }
 
-    std::array<Vec4, 3> seeds;
-    seeds[0](1) = 1.0;
-    seeds[1](2) = 1.0;
-    seeds[2](3) = 1.0;
-
-    const auto observer = relativity::EulerianObserverFrame(metric, inverse, seeds);
+    const auto observer =
+        relativity::EulerianSkyFrame(metric, inverse, SkyAxesOf(metric_authority));
     if (!observer.has_value()) return std::nullopt;
     const double frequency = TensorOps::InnerProduct(past_ray, observer->time, metric);
     if (!std::isfinite(frequency) || !(frequency > 0.0)) return std::nullopt;
@@ -106,8 +107,9 @@ std::optional<ObserverSkySample> SampleEulerianSky(IMetric& metric_authority, co
     if (!screen.has_value()) return std::nullopt;
 
     ObserverSkySample sample{metric, *observer, *screen, Vec4{}};
-    // The tetrad axes are seeded by fixed Cartesian chart axes, preserving the
-    // catalogue's orientation while measuring the direction locally.
+    // The tetrad axes follow the fixed Cartesian chart axes, preserving the
+    // catalogue's orientation while measuring the direction locally. In the
+    // Kerr-Schild family they also rotate with the metric's isometries.
     sample.world_direction(1) = local_direction[0];
     sample.world_direction(2) = local_direction[1];
     sample.world_direction(3) = local_direction[2];
@@ -176,7 +178,7 @@ bool SampleSourceSkyMaps(IMetric& metric, const Vec4& position, const Vec4& tang
         inverse = TensorOps::Inverse(values);
     beam.finite_source_map = relativity::MeasureSourceSkyAngularMap(
         values, inverse, derivatives, source_tangent, endpoint_displacements, source_variations,
-        angular_seed);
+        angular_seed, SkyAxesOf(*source_metric));
     if (!beam.finite_source_map) return false;
     const auto* family = dynamic_cast<const KerrSchildFamily*>(source_metric);
     if (!family) return true;

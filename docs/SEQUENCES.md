@@ -456,6 +456,7 @@ Disk-free Schwarzschild CPU texture shots without beams now use a
 finite-boundary elliptic integral for eligible rays outside the photon
 sphere. Rebuild saved CPU Schwarzschild sky maps with the new `spherical-v2`
 tag. Zero-spin CPU Kerr uses `kerr-image-v2`. Other spherical Kerr-Schild metrics retain `spherical-v1`.
+Rebuild every saved Kerr-Schild map that lacks the `symmetric-sky-v1` tag.
 
 A spherical map can also replay different camera rolls for a pinhole,
 fisheye or equirectangular lens when both transverse camera velocities are zero.

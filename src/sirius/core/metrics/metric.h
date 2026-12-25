@@ -112,6 +112,12 @@ class IMetric {
         return false;
     }
 
+    // An explicit promise that every constant-time slice has the spatial
+    // metric I + H l l^T with a unit covector l. The fixed sky axes are then
+    // its symmetric inverse square root instead of an ordered Gram-Schmidt set.
+    // A wrapper around such a metric must forward this answer.
+    virtual bool HasKerrSchildSlices() const { return false; }
+
     // Exact isotropic throat radius for the two-ended Ellis geometry.  This is
     // deliberately not a capture-surface API: whether the regular throat is a
     // dark one-sheet boundary or a traversed two-sheet event is an output

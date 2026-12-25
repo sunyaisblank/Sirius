@@ -377,6 +377,19 @@ TEST_F(StarfieldGeneratorTests, AllDistancesPositive) {
 }
 
 TEST_F(StarfieldGeneratorTests, DeterministicWithSameSeed) {
+    // FNV-1a over the little-endian binary32 inputs for the Linux reference
+    // catalogue, five MT19937 draws per star. No libm results enter this digest.
+    std::mt19937 stream(42);
+    std::uint64_t digest = 0xcbf29ce484222325ULL;
+    for (int i = 0; i < 500000; ++i) {
+        const auto bits = std::bit_cast<std::uint32_t>(starfield_detail::CatalogueUniform(stream));
+        for (unsigned shift = 0; shift < 32; shift += 8) {
+            digest ^= (bits >> shift) & 0xffu;
+            digest *= 0x100000001b3ULL;
+        }
+    }
+    EXPECT_EQ(digest, 0x4ae314b011eae816ULL);
+
     sirius::core::StarfieldGenerator gen1(config);
     auto stars1 = gen1.Generate();
 

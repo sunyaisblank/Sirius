@@ -28,6 +28,16 @@
 
 namespace sirius::core {
 
+namespace starfield_detail {
+// Preserve the existing libstdc++ single-draw binary32 catalogue stream.
+// uniform_real_distribution permits platform-specific bit selection. Round
+// the complete MT word before scaling and keep the upper bound exclusive.
+inline float CatalogueUniform(std::mt19937& rng) {
+    static_assert(std::mt19937::min() == 0 && std::mt19937::max() == 0xffffffffu);
+    return std::min(static_cast<float>(rng()) * 0x1p-32f, 0x1.fffffep-1f);
+}
+}  // namespace starfield_detail
+
 // A single catalog star: unit direction, distance, brightness, and colour.
 struct StarEntry {
     float direction_x;    // Unit direction X (galactic coords)
@@ -360,10 +370,9 @@ class StarfieldGenerator {
         stars.reserve(config_.star_count);
 
         std::mt19937 rng(config_.seed);
-        std::uniform_real_distribution<float> uniform(0.0f, 1.0f);
 
         for (std::uint32_t i = 0; i < config_.star_count; ++i) {
-            StarEntry star = GenerateStar(rng, uniform);
+            StarEntry star = GenerateStar(rng);
             if (star.magnitude <= config_.magnitude_limit) {
                 stars.push_back(star);
             }
@@ -382,9 +391,8 @@ class StarfieldGenerator {
         std::vector<StarEntry> stars;
         stars.reserve(config_.star_count);
         std::mt19937 rng(config_.seed);
-        std::uniform_real_distribution<float> uniform(0.0f, 1.0f);
         for (std::uint32_t i = 0; i < config_.star_count; ++i) {
-            stars.push_back(GenerateStar(rng, uniform));
+            stars.push_back(GenerateStar(rng));
         }
         return stars;
     }
@@ -683,19 +691,19 @@ class StarfieldGenerator {
 
   private:
     // Generate a single star with realistic direction, distance, and colour.
-    StarEntry GenerateStar(std::mt19937& rng,
-                           std::uniform_real_distribution<float>& uniform) const {
+    StarEntry GenerateStar(std::mt19937& rng) const {
+        using starfield_detail::CatalogueUniform;
         StarEntry star;
 
         // Direction: uniform on sphere
-        float theta = std::acos(2.0f * uniform(rng) - 1.0f);
-        float phi = 2.0f * static_cast<float>(std::numbers::pi) * uniform(rng);
+        float theta = std::acos(2.0f * CatalogueUniform(rng) - 1.0f);
+        float phi = 2.0f * static_cast<float>(std::numbers::pi) * CatalogueUniform(rng);
         star.direction_x = std::sin(theta) * std::cos(phi);
         star.direction_y = std::sin(theta) * std::sin(phi);
         star.direction_z = std::cos(theta);
 
         // Distance: power-law weighted towards nearby
-        const double u = uniform(rng);
+        const double u = CatalogueUniform(rng);
         const double d_min = config_.min_distance_pc;
         const double d_max = config_.max_distance_pc;
         // r^2 dr weighting (uniform in volume)
@@ -704,7 +712,7 @@ class StarfieldGenerator {
 
         // Absolute magnitude: Salpeter IMF approximation
         // More low-luminosity stars
-        float abs_mag = -2.0f + 12.0f * std::pow(uniform(rng), 0.3f);
+        float abs_mag = -2.0f + 12.0f * std::pow(CatalogueUniform(rng), 0.3f);
 
         // Apparent magnitude: m = M + 5 log10(d/10)
         star.magnitude = abs_mag + 5.0f * std::log10(star.distance_pc / 10.0f);
@@ -713,7 +721,7 @@ class StarfieldGenerator {
         // Hot (blue) stars: low M, low B-V
         // Cool (red) stars: high M, high B-V
         float t = (abs_mag + 2.0f) / 12.0f;
-        star.color_bv = -0.3f + 2.0f * t + 0.3f * (uniform(rng) - 0.5f);
+        star.color_bv = -0.3f + 2.0f * t + 0.3f * (CatalogueUniform(rng) - 0.5f);
         star.color_bv = std::clamp(star.color_bv, -0.4f, 2.0f);
 
         // Ballesteros (2012), EPL 97 34008, blackbody estimate from Johnson B-V.
