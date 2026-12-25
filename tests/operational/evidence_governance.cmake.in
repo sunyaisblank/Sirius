@@ -1,5 +1,5 @@
 execute_process(
-    COMMAND "@Python3_EXECUTABLE@"
+    COMMAND [=[@Python3_EXECUTABLE@]=]
         "@CMAKE_SOURCE_DIR@/scripts/generate-ctest-labels.py" --self-test
     RESULT_VARIABLE _source_result
     OUTPUT_VARIABLE _source_stdout
@@ -29,7 +29,7 @@ set(_inventory_path "@CMAKE_CURRENT_BINARY_DIR@/source-governance-ctest.json")
 file(WRITE "${_inventory_path}" "${_inventory_stdout}")
 
 execute_process(
-    COMMAND "@Python3_EXECUTABLE@"
+    COMMAND [=[@Python3_EXECUTABLE@]=]
         "@CMAKE_SOURCE_DIR@/scripts/verify-operating-model.py"
         --ctest-inventory "${_inventory_path}" @SIRIUS_CTEST_CAPABILITY_ARGUMENTS@
     RESULT_VARIABLE _ideal_result
@@ -42,7 +42,7 @@ if(NOT _ideal_result EQUAL 0)
 endif()
 
 execute_process(
-    COMMAND "@Python3_EXECUTABLE@"
+    COMMAND [=[@Python3_EXECUTABLE@]=]
         "@CMAKE_SOURCE_DIR@/scripts/verify-operating-model.py" --self-test
     RESULT_VARIABLE _ideal_negative_result
     OUTPUT_VARIABLE _ideal_negative_stdout
@@ -54,7 +54,7 @@ if(NOT _ideal_negative_result EQUAL 0)
 endif()
 
 execute_process(
-    COMMAND "@Python3_EXECUTABLE@"
+    COMMAND [=[@Python3_EXECUTABLE@]=]
         "@CMAKE_SOURCE_DIR@/scripts/verify-repository-structure.py"
     RESULT_VARIABLE _structure_result
     OUTPUT_VARIABLE _structure_stdout

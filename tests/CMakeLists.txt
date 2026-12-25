@@ -4,6 +4,14 @@
 
 include(GoogleTest)
 
+set(sirius_test_main GTest::gtest_main)
+if(WIN32)
+    add_library(sirius_windows_test_main STATIC support/windows_main.cpp)
+    target_link_libraries(sirius_windows_test_main PUBLIC GTest::gtest sirius_base)
+    sirius_configure_target(sirius_windows_test_main CONTRACT_MODE 2)
+    set(sirius_test_main sirius_windows_test_main)
+endif()
+
 # A required operational profile may not convert missing capabilities or
 # degenerate fixtures into green evidence. GoogleTest discovery normally maps
 # GTEST_SKIP() to CTest's successful skip state. Force-include a test-only
@@ -24,7 +32,7 @@ add_executable(sirius_base_tests
     base/sha256_test.cpp
 )
 
-target_link_libraries(sirius_base_tests PRIVATE sirius_base GTest::gtest_main)
+target_link_libraries(sirius_base_tests PRIVATE sirius_base ${sirius_test_main})
 target_include_directories(sirius_base_tests PRIVATE "${CMAKE_SOURCE_DIR}/tests")
 
 # Death tests require enforce semantics regardless of build type.
@@ -105,6 +113,20 @@ set_tests_properties(
         LABELS "Mandatory;Operational"
         TIMEOUT 10)
 
+if(WIN32)
+    # The gate self-test exercises 478 rejection controls. A Windows profile
+    # took 15.8 s across 35k final-path queries and 17k file opens, and 411 s
+    # on a workstation busy with other builds. The other script checks slowed
+    # to 54 s, 256 s and 33 s. These limits only bound a hang; they are
+    # separate from the renderer and CI acceptance deadlines.
+    set_tests_properties(
+        OperationalBuildGate.ReleaseInstallRequiresExactPassedEstate
+        PROPERTIES TIMEOUT 900)
+    set_tests_properties(
+        OperationalEvidence.SourceAndIdealGovernanceRejectUncoveredClaims
+        PROPERTIES TIMEOUT 180)
+endif()
+
 # External platform/device evidence is admitted only through a strict schema.
 # This local negative control does not attest hardware; it proves fabricated,
 # software-device, wrong-resolution, substituted-model/revision, and
@@ -122,6 +144,10 @@ set_tests_properties(
         # macOS runners have exceeded 30 seconds under load; retain margin
         # without weakening any verifier assertion.
         TIMEOUT 120)
+if(WIN32)
+    set_tests_properties(
+        OperationalAttestation.FalseExternalEvidenceIsRejected PROPERTIES TIMEOUT 600)
+endif()
 
 # The two native runtime domains have one cross-platform producer with a
 # fail-closed host/device policy. Its local self-test is metadata-only: actual
@@ -197,6 +223,10 @@ set_tests_properties(
     PROPERTIES
         LABELS "Mandatory;Operational"
         TIMEOUT 30)
+if(WIN32)
+    set_tests_properties(
+        OperationalScripts.RenderFailuresAndMissingOutputsPropagate PROPERTIES TIMEOUT 180)
+endif()
 
 # The required Vulkan runtime profile is intentionally opt-in for portable
 # source builds and mandatory for the Linux operational CI profile. Unlike

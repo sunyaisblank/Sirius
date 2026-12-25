@@ -46,6 +46,15 @@ if(TARGET sirius)
     install(SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/verify_sirius_install.cmake")
 endif()
 
+# A relocated Windows volume must not depend on a Visual C++ redistributable
+# already being present. The Vulkan loader still comes from the display driver.
+if(MSVC)
+    include(InstallRequiredSystemLibraries)
+endif()
+
+if(WIN32)
+    set(CPACK_GENERATOR ZIP)
+endif()
 set(CPACK_PACKAGE_NAME "sirius")
 set(CPACK_PACKAGE_VENDOR "Sirius")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "General-relativistic ray tracing engine")

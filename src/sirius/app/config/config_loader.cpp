@@ -37,16 +37,6 @@ namespace {
     return joined.str();
 }
 
-void ApplyCompatibleMassDefault(MetricConfig& metric) {
-    const auto id = core::ParseMetricName(metric.name);
-    if (!id.has_value()) return;
-    if (!core::MetricUsesMass(*id)) {
-        metric.mass = 0.0;
-    } else if (metric.mass == 0.0) {
-        metric.mass = MetricConfig{}.mass;
-    }
-}
-
 [[nodiscard]] nlohmann::json ParseJsonStrict(std::istream& input) {
     std::vector<std::unordered_set<std::string>> object_keys;
     std::optional<std::string> duplicate;
@@ -270,11 +260,8 @@ base::Expected<void> ConfigLoader::ApplyEnvironmentOverrides(SiriusConfig& confi
         const auto metric_override = GetEnv("SIRIUS_METRIC");
         const auto mass_override = GetEnvDouble("SIRIUS_MASS");
         if (metric_override) updated.metric.name = *metric_override;
-        if (mass_override) {
-            updated.metric.mass = *mass_override;
-        } else if (metric_override) {
-            ApplyCompatibleMassDefault(updated.metric);
-        }
+        if (mass_override) updated.metric.mass = *mass_override;
+        if (metric_override) ApplyMetricDefaults(updated, {.mass = mass_override.has_value()});
         if (auto value = GetEnvDouble("SIRIUS_SPIN")) updated.metric.spin = *value;
         if (auto value = GetEnvDouble("SIRIUS_CHARGE")) updated.metric.charge = *value;
 
@@ -821,8 +808,33 @@ void ConfigLoader::MergeConfig(SiriusConfig& target, const nlohmann::json& sourc
 
     target = target_json.get<SiriusConfig>();
     if (const auto metric = source.find("metric");
-        metric != source.end() && metric->contains("name") && !metric->contains("mass")) {
-        ApplyCompatibleMassDefault(target.metric);
+        metric != source.end() && metric->contains("name")) {
+        ApplyMetricDefaults(target, {.mass = metric->contains("mass"),
+                                     .lambda = metric->contains("lambda"),
+                                     .disk = source.contains("diskEnabled")});
+    }
+}
+
+void ConfigLoader::ApplyMetricDefaults(SiriusConfig& config, const MetricInputs& supplied) {
+    const auto id = core::ParseMetricName(config.metric.name);
+    if (!id.has_value()) return;
+    auto& metric = config.metric;
+    if (!supplied.mass) {
+        if (!core::MetricUsesMass(*id)) {
+            metric.mass = 0.0;
+        } else if (metric.mass == 0.0) {
+            metric.mass = MetricConfig{}.mass;
+        }
+    }
+    // These geometries do not exist at lambda zero. This value puts the
+    // cosmological horizon near r=172, well outside the default observer.
+    constexpr double kDefaultPositiveLambda = 1.0e-4;
+    if (!supplied.lambda && metric.cosmological_constant == 0.0 &&
+        (*id == core::MetricId::DeSitter || *id == core::MetricId::SchwarzschildDeSitter)) {
+        metric.cosmological_constant = kDefaultPositiveLambda;
+    }
+    if (!supplied.disk && core::DiskSupportFor(*id) != core::DiskSupport::PageThorne) {
+        config.disk_enabled = false;
     }
 }
 

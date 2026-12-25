@@ -192,7 +192,8 @@ def provision(preset: str, attestations: Path, output: Path,
             return
         try:
             print(line, flush=True)
-        except BrokenPipeError:
+        except OSError:
+            # Windows reports a closed pipe as EINVAL, not BrokenPipeError.
             # The on-disk journal remains authoritative after a reader exits.
             stream_events = False
             discard_pending_output(sys.stdout)

@@ -65,6 +65,9 @@ bool ViewCommand::ParseArgs(const std::vector<std::string>& args, const GlobalOp
                 config.observer.distance = ParseDouble(RequireValue(args, i, arg));
             } else if (arg == "--inclination") {
                 config.observer.inclination = ParseDouble(RequireValue(args, i, arg));
+            } else if (arg == "--lens") {
+                config.observer.lens_model = RequireValue(args, i, arg);
+                ApplyCompatibleLensDefaults(config.observer);
             } else if (arg == "--fov") {
                 config.observer.fov = ParseDouble(RequireValue(args, i, arg));
             } else if (arg == "--no-disk") {

@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 import uuid
 
 from operator_process import operator_interrupts, run_command
@@ -51,10 +52,33 @@ SCENES = {
     "wormhole": ("Morris-Thorne throat", [
         "--metric", "Morris-Thorne", "--throat-radius", "1", "--distance", "15",
         "--inclination", "80", "--fov", "60", "--no-disk"]),
+    "wormhole-two-sheet": ("Morris-Thorne throat with the far sky", [
+        "--metric", "Morris-Thorne", "--throat-radius", "4", "--wormhole-topology", "TwoSheet",
+        "--distance", "20", "--inclination", "80", "--fov", "60", "--no-disk"]),
+    # The bubble recedes from this camera, so its light-delayed image is nearer and larger.
     "warp": ("Alcubierre moving wall", [
-        "--metric", "Alcubierre", "--warp-velocity", "0.5", "--bubble-radius", "1",
-        "--distance", "20", "--inclination", "80", "--fov", "90", "--no-disk"]),
+        "--metric", "Alcubierre", "--warp-velocity", "0.5", "--bubble-radius", "4",
+        "--bubble-sigma", "2", "--distance", "20", "--azimuth", "180", "--inclination", "80",
+        "--fov", "60", "--no-disk"]),
+    "minkowski": ("Flat sky without lensing", [
+        "--metric", "Minkowski", "--distance", "30", "--inclination", "80", "--fov", "60",
+        "--no-disk"]),
+    "reissner-nordstrom": ("Charged black hole shadow (CPU only)", [
+        "--metric", "Reissner-Nordstrom", "--charge", "0.9", "--distance", "20",
+        "--inclination", "80", "--fov", "60", "--no-disk"]),
+    "kerr-newman": ("Charged spinning black hole shadow (CPU only)", [
+        "--metric", "Kerr-Newman", "--spin", "0.6", "--charge", "0.6", "--distance", "20",
+        "--inclination", "80", "--fov", "60", "--no-disk"]),
+    "de-sitter": ("De Sitter sky (CPU only)", [
+        "--metric", "de-Sitter", "--lambda", "0.0001", "--distance", "50",
+        "--inclination", "80", "--fov", "60", "--no-disk"]),
+    "schwarzschild-de-sitter": ("Black hole inside a cosmological horizon (CPU only)", [
+        "--metric", "Schwarzschild-de-Sitter", "--lambda", "0.0001", "--distance", "20",
+        "--inclination", "80", "--fov", "60", "--no-disk"]),
 }
+
+# The Vulkan renderer declines charge and a cosmological constant.
+CPU_ONLY = {"reissner-nordstrom", "kerr-newman", "de-sitter", "schwarzschild-de-sitter"}
 
 
 def bounded_integer(minimum: int, maximum: int):
@@ -103,6 +127,9 @@ def plan(args: argparse.Namespace, run_id: str) -> dict:
     image_dir = ROOT / "renders" / run_id
     log_dir = ROOT / "out" / "render" / run_id
     cases = list(SCENES) if args.all else list(dict.fromkeys(args.scene))
+    if args.all and args.backend == "vulkan":
+        print("Skipping CPU-only scenes: " + ", ".join(sorted(CPU_ONLY)), file=sys.stderr)
+        cases = [name for name in cases if name not in CPU_ONLY]
     commands = []
     for name in cases:
         output = image_dir / f"{name}.{args.format}"
@@ -151,7 +178,7 @@ def execute(document: dict) -> int:
             output = Path(case["output"])
             if result.returncode != 0 or not output.is_file() or output.stat().st_size == 0:
                 case["status"] = "failed"
-                output.unlink(missing_ok=True)
+                remove_partial(output)
                 document["status"] = "failed"
                 print(f"Render failed or emitted no image; see {case['log']}", file=sys.stderr)
                 return 1
@@ -166,12 +193,25 @@ def execute(document: dict) -> int:
         for case in document["cases"]:
             if case.get("status") == "running":
                 case["status"] = status
-                Path(case["output"]).unlink(missing_ok=True)
+                remove_partial(Path(case["output"]))
         raise
     finally:
         record()
         if not any(image_dir.iterdir()):
             image_dir.rmdir()
+
+
+def remove_partial(path: Path) -> None:
+    """Delete a partial image. Windows can hold a stopped process's file briefly."""
+    deadline = time.monotonic() + 5
+    while True:
+        try:
+            path.unlink(missing_ok=True)
+            return
+        except PermissionError:
+            if os.name != "nt" or time.monotonic() >= deadline:
+                raise
+            time.sleep(.05)
 
 
 def main() -> int:

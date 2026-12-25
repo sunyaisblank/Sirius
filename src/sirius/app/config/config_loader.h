@@ -46,6 +46,17 @@ class ConfigLoader {
     // Validate configuration; returns one message per violated constraint.
     static std::vector<std::string> Validate(const SiriusConfig& config);
 
+    // Values an input layer supplied alongside a metric name.
+    struct MetricInputs {
+        bool mass = false;
+        bool lambda = false;
+        bool disk = false;
+    };
+
+    // Fit the inherited mass, lambda and disk to a newly named metric. Supplied
+    // values are never changed; Validate still declines an unsuitable request.
+    static void ApplyMetricDefaults(SiriusConfig& config, const MetricInputs& supplied);
+
     // Pretty-printed default configuration JSON.
     static std::string GenerateDefaultConfig();
 

@@ -11,6 +11,8 @@ execute_process(
         "VK_ICD_FILENAMES=/sirius/intentional/missing-vulkan-icd.json"
         "VK_DRIVER_FILES=/sirius/intentional/missing-vulkan-driver.json"
         "VK_ADD_DRIVER_FILES="
+        # An elevated Windows process ignores the path overrides above.
+        "VK_LOADER_DRIVERS_DISABLE=*"
         "${SIRIUS_BACKEND_TESTS}"
         "--gtest_filter=VulkanBackend.EnumerationReportsInsteadOfThrowing"
     RESULT_VARIABLE probe_result

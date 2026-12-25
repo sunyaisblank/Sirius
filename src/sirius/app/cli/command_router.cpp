@@ -10,6 +10,7 @@
 #include "sirius/app/cli/view_command.h"
 #include "sirius/app/config/config_loader.h"
 
+#include <algorithm>
 #include <iostream>
 #include <optional>
 #include <utility>
@@ -96,6 +97,16 @@ int CommandRouter::Run(int argc, char* argv[]) {
     }
 
     return RouteCommand(command_name, command_args, globals, config);
+}
+
+bool CommandRouter::StartsRenderer(int argc, char* argv[]) {
+    GlobalOptions globals;
+    const auto remaining = ParseGlobalOptions(
+        std::vector<std::string>(argv + std::min(argc, 1), argv + argc), globals);
+    if (globals.show_help || globals.show_version || remaining.empty()) return false;
+    if (IsLegacySyntax(remaining)) return true;
+    const auto command = ExtractCommand(remaining);
+    return command == "render" || command == "view";
 }
 
 void CommandRouter::PrintHelp() {

@@ -3,6 +3,7 @@
 #include "sirius/app/cli/render_command.h"
 #include "sirius/app/config/config_loader.h"
 #include "sirius/app/config/session_config_adapter.h"
+#include "sirius/base/windows_workload.h"
 #include "sirius/render/exr_writer.h"
 #include "sirius/render/png_writer.h"
 #include "sirius/render/session/render_session.h"
@@ -11,9 +12,11 @@
 
 #include <cmath>
 #include <filesystem>
+#include <format>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <random>
 #include <sstream>
 
 namespace sirius::app {
@@ -39,17 +42,18 @@ std::string FramePath(std::string path, int index) {
 }
 
 // Publish only a complete PNG and never replace a file created during decoding.
+// The staged name is unique, so one left by a killed run cannot block the next.
 bool Publish(const std::string& path, const render::ImageBufferRGBA& image, int workers) {
+    std::random_device random;
+    const fs::path staged =
+        fs::path(path).parent_path() /
+        std::format(".sirius-{:08x}{:08x}.developing.png", random(), random());
     std::error_code ec;
-    const fs::path staging = path + ".developing";
-    if (!fs::create_directory(staging, ec)) return false;
-    const auto file = staging / "frame.png";
-    const bool written = render::PNGWriter::WriteRgba(file.string(), image.width, image.height,
+    const bool written = render::PNGWriter::WriteRgba(staged.string(), image.width, image.height,
                                                       image.pixels.data(), workers);
-    if (written) fs::create_hard_link(file, path, ec);
+    if (written) fs::create_hard_link(staged, path, ec);
     const bool published = written && !ec;
-    fs::remove(file, ec);
-    fs::remove(staging, ec);
+    fs::remove(staged, ec);
     return published;
 }
 }  // namespace
@@ -59,6 +63,8 @@ int RenderCommand::ExecuteDevelop(const std::string& input, const SiriusConfig& 
     auto fail = [&](const std::string& message) {
         return cli_output::CommandFailure(globals.json_output, "develop", message);
     };
+    // Publish stages beside the target, so stop between frames, not inside one.
+    const base::InterruptScope interrupt;
     std::optional<CameraSequence> program;
     if (sequence_path_) {
         std::ifstream file(*sequence_path_);
@@ -85,6 +91,7 @@ int RenderCommand::ExecuteDevelop(const std::string& input, const SiriusConfig& 
     for (bool inspect : {true, false}) {
         if (!inspect && plan_sequence_) break;
         for (int i = first; i < end; ++i) {
+            if (base::StopRequested()) return fail("interrupted");
             const auto source = FramePath(input, i);
             const auto target = FramePath(output, i);
             std::error_code ec;

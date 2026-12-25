@@ -3,13 +3,17 @@
 #include "sirius/app/cli/config_command.h"
 #include "sirius/app/cli/info_command.h"
 #include "sirius/app/config/config_schema.h"
+#include "sirius/base/windows_workload.h"
 
 #include <gtest/gtest.h>
 
 #include <nlohmann/json.hpp>
 
 #include <array>
+#include <atomic>
 #include <string>
+#include <thread>
+#include <vector>
 
 namespace sirius::app::test {
 
@@ -51,6 +55,56 @@ TEST(CommandRouter, ExplicitMissingConfigPropagatesFailure) {
     EXPECT_EQ(report.at("state"), "Failed");
     EXPECT_EQ(report.at("phase"), "configuration");
     EXPECT_NE(report.at("error").get<std::string>().find("sirius.json"), std::string::npos);
+}
+
+TEST(CommandRouter, OnlyRenderingCommandLinesStartRenderer) {
+    const auto starts = [](std::vector<std::string> values) {
+        CommandRouter router;
+        std::vector<char*> argv;
+        for (std::string& value : values) argv.push_back(value.data());
+        return router.StartsRenderer(static_cast<int>(argv.size()), argv.data());
+    };
+    for (const std::vector<std::string>& light :
+         std::vector<std::vector<std::string>>{{},
+                                               {"sirius"},
+                                               {"sirius", "help"},
+                                               {"sirius", "--help"},
+                                               {"sirius", "--version"},
+                                               {"sirius", "render", "--help"},
+                                               {"sirius", "info", "system"},
+                                               {"sirius", "--json", "info", "readiness"},
+                                               {"sirius", "--config", "render", "config", "show"},
+                                               {"sirius", "definitely-not-a-command"}})
+        EXPECT_FALSE(starts(light)) << ::testing::PrintToString(light);
+    for (const std::vector<std::string>& heavy : std::vector<std::vector<std::string>>{
+             {"sirius", "render"},
+             {"sirius", "view"},
+             {"sirius", "--json", "--config", "info", "render"},
+             {"sirius", "-v", "view"},
+             {"sirius", "--width", "64"}})  // Implicit render syntax.
+        EXPECT_TRUE(starts(heavy)) << ::testing::PrintToString(heavy);
+}
+
+TEST(CommandRouter, FirstInterruptCancelsUntilTheScopeEnds) {
+#if defined(_WIN32)
+    EXPECT_EQ(base::HandleInterrupt(0), 0);  // Nothing to stop: default action.
+    std::atomic<int> cancels{0};
+    std::thread handler;
+    int handled = 0;
+    {
+        const base::InterruptScope outer;
+        const base::InterruptScope inner([&cancels] { ++cancels; });
+        EXPECT_FALSE(base::StopRequested());
+        handler = std::thread([&handled] { handled = base::HandleInterrupt(0); });  // Ctrl+C.
+        while (cancels < 2) std::this_thread::yield();
+        EXPECT_TRUE(base::StopRequested());
+        EXPECT_EQ(base::HandleInterrupt(0), 0);  // A second request ends the process.
+    }
+    handler.join();
+    EXPECT_NE(handled, 0);
+#endif
+    const base::InterruptScope next;
+    EXPECT_FALSE(base::StopRequested());
 }
 
 TEST(CommandRouter, InfoRejectsEmptyAndSurplusArguments) {

@@ -3,6 +3,7 @@
 
 import argparse
 import contextlib
+import errno
 import importlib.util
 import io
 import json
@@ -30,6 +31,20 @@ PROVISION = importlib.util.spec_from_file_location("provision_release", ROOT / "
 provision = importlib.util.module_from_spec(PROVISION)
 PROVISION.loader.exec_module(provision)
 RUN = subprocess.run
+# A grandchild which keeps one file open, so Windows cannot delete it.
+HOLD_FILE = ("import sys, time; from pathlib import Path; held = open(sys.argv[1], 'ab'); "
+             "Path(sys.argv[2]).touch(); time.sleep(20)")
+
+
+def interrupting_launcher(ready):
+    """Deliver Ctrl+Break inside the launcher, with or without a console."""
+    return ("import _thread, signal, sys, threading, time\nfrom pathlib import Path\n"
+            f"sys.path.insert(0, {str(ROOT / 'scripts')!r})\n"
+            "def interrupt():\n"
+            f"    while not Path({str(ready)!r}).exists():\n"
+            "        time.sleep(.01)\n"
+            "    _thread.interrupt_main(signal.SIGBREAK)\n"
+            "threading.Thread(target=interrupt, daemon=True).start()\n")
 
 
 class RenderWorkflowTest(unittest.TestCase):
@@ -1016,7 +1031,7 @@ with open(sys.argv[3], 'a+b', buffering=0) as stream:
                    str(scripts / "render-sequence.py"), str(lock)]
         with subprocess.Popen(command, stdout=subprocess.PIPE) as holder:
             try:
-                self.assertEqual(holder.stdout.readline(), b"ready\n")
+                self.assertEqual(holder.stdout.readline(), b"ready" + os.linesep.encode("ascii"))
                 calls = []
 
                 def process(first, end, wait):
@@ -1425,6 +1440,33 @@ with open(sys.argv[3], 'a+b', buffering=0) as stream:
                          ("interrupted", "interrupted"))
         self.assertEqual(list((self.root / "renders").iterdir()), [])
 
+    @unittest.skipUnless(os.name == "nt", "Windows Job Object")
+    def test_windows_interruption_stops_process_tree_before_removing_partial_output(self):
+        ready, fake = self.root / "renderer-ready", self.root / "renderer.py"
+        fake.write_text("import subprocess, sys, time\n"
+                        "output = sys.argv[sys.argv.index('--output') + 1]\n"
+                        "open(output, 'wb').close()\n"
+                        f"subprocess.Popen([sys.executable, '-c', {HOLD_FILE!r}, output, "
+                        f"{str(ready)!r}])\n"
+                        "time.sleep(20)\n", encoding="utf-8")
+        launcher = self.root / "launch-render.py"
+        launcher.write_text(
+            interrupting_launcher(ready) +
+            f"import render\nrender.ROOT = Path({str(self.root)!r})\n"
+            "real = render.run_command\n"
+            "render.run_command = lambda command, **options: real("
+            "[sys.executable, *command], **options)\n"
+            "raise SystemExit(render.main())\n", encoding="utf-8")
+        command = [sys.executable, "-B", str(launcher), "--binary", str(fake), "--scene", "kerr"]
+        result = RUN(command, capture_output=True, timeout=15, check=False)
+        self.assertEqual(result.returncode, 128 + signal.SIGBREAK, result.stderr)
+        manifest, = (self.root / "out/render").glob("*/run.json")
+        record = json.loads(manifest.read_text(encoding="utf-8"))
+        self.assertEqual((record["status"], record["cases"][0]["status"]),
+                         ("interrupted", "interrupted"))
+        # A surviving grandchild would still hold the image and prevent removal.
+        self.assertEqual(list((self.root / "renders").iterdir()), [])
+
     def test_missing_binary_is_reported_without_creating_outputs(self):
         self.args.binary = self.root / "missing"
         with self.assertRaisesRegex(ValueError, "not executable"):
@@ -1454,16 +1496,22 @@ with open(sys.argv[3], 'a+b', buffering=0) as stream:
             self.assertEqual(workflow.main(), 0)
             execute.assert_not_called()
         document = json.loads(self.output.getvalue())
-        self.assertEqual(len(document["cases"]), 12)
+        self.assertEqual(len(document["cases"]), 18)
         self.assertFalse((self.root / "renders").exists())
         self.assertFalse((self.root / "out").exists())
 
 
 class RelocatedRenderTest(unittest.TestCase):
     def test_provisioning_keeps_the_journal_and_preserves_unowned_release(self):
+        for error in (BrokenPipeError("stdout reader closed"),
+                      OSError(errno.EINVAL, "stdout reader closed")):
+            with self.subTest(error=type(error).__name__):
+                self.check_journal_after_reader_loss(error)
+
+    def check_journal_after_reader_loss(self, error):
         class ClosedReader(io.StringIO):
             def write(self, _):
-                raise BrokenPipeError("stdout reader closed")
+                raise error
 
         (ROOT / "out").mkdir(exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="provision-journal-", dir=ROOT / "out") as base:
@@ -1565,6 +1613,40 @@ class RelocatedRenderTest(unittest.TestCase):
             self.assertFalse((output / ".staging").exists())
             self.assertFalse((output / "release").exists())
 
+    @unittest.skipUnless(os.name == "nt", "Windows Job Object")
+    def test_windows_provisioning_interruption_stops_tree_and_reports_terminal_event(self):
+        (ROOT / "out").mkdir(exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="provision-break-", dir=ROOT / "out") as base:
+            root = Path(base)
+            output, ready = root / "run", root / "ready"
+            cmake = root / "cmake.py"
+            cmake.write_text(
+                "import subprocess, sys, time\n"
+                f"subprocess.Popen([sys.executable, '-c', {HOLD_FILE!r}, "
+                f"{str(output / '.staging' / 'held')!r}, {str(ready)!r}])\n"
+                "time.sleep(20)\n", encoding="utf-8")
+            launcher = root / "launch.py"
+            launcher.write_text(
+                interrupting_launcher(ready) +
+                "import importlib.util\n"
+                "spec = importlib.util.spec_from_file_location('provision', "
+                f"{str(ROOT / 'scripts/provision-release.py')!r})\n"
+                "provision = importlib.util.module_from_spec(spec)\n"
+                "spec.loader.exec_module(provision)\n"
+                "real = provision.run_command\n"
+                "provision.run_command = lambda command, **options: real("
+                f"[sys.executable, {str(cmake)!r}, *command[1:]], **options)\n"
+                "raise SystemExit(provision.main())\n", encoding="utf-8")
+            command = [sys.executable, "-B", str(launcher), "--preset", "windows-msvc",
+                       "--attestations", str(root), "--output", str(output), "--json"]
+            result = RUN(command, capture_output=True, timeout=15, check=False)
+            self.assertEqual(result.returncode, 128 + signal.SIGBREAK, result.stderr)
+            events = [json.loads(line) for line in (output / "events.jsonl").read_text().splitlines()]
+            self.assertEqual((events[-1]["phase"], events[-1]["status"], events[-1]["exit_code"]),
+                             ("configure", "interrupted", 128 + signal.SIGBREAK))
+            self.assertFalse((output / ".staging").exists())
+            self.assertFalse((output / "release").exists())
+
     def test_provisioning_uses_the_child_failure_reason(self):
         reason = "io: the relocated starfield is missing"
         failure = subprocess.CalledProcessError(19, ["sirius"], output=json.dumps({
@@ -1603,8 +1685,8 @@ class RelocatedRenderTest(unittest.TestCase):
                     program = ("import json, sys\n"
                                f"print(json.dumps(dict(**{report!r}, "
                                "padding='p' * 131072)), flush=True)\n"
-                               "sys.stderr.write('first diagnostic\\n' + 'x' * 8192 + "
-                               "'\\nlast diagnostic\\n')\n"
+                               "sys.stderr.buffer.write(b'first diagnostic\\n' + b'x' * 8192 + "
+                               "b'\\nlast diagnostic\\n')\n"
                                "raise SystemExit(19)\n")
                     return actual_run([sys.executable, "-c", program], **kwargs)
 

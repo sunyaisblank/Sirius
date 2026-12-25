@@ -12,7 +12,7 @@ add_executable(sirius_backend_tests
     volume_acceptance_test.cpp
 )
 
-target_link_libraries(sirius_backend_tests PRIVATE sirius_backend_cpu GTest::gtest_main)
+target_link_libraries(sirius_backend_tests PRIVATE sirius_backend_cpu ${sirius_test_main})
 target_include_directories(sirius_backend_tests PRIVATE "${CMAKE_SOURCE_DIR}/tests")
 sirius_configure_target(sirius_backend_tests CONTRACT_MODE 2)
 

@@ -94,11 +94,23 @@
         { "name": "linux-clang", "configurePreset": "linux-clang" },
         { "name": "linux-clang-debug", "configurePreset": "linux-clang-debug" },
         { "name": "linux-gcc-sanitize", "configurePreset": "linux-gcc-sanitize" },
-        { "name": "windows-msvc", "configurePreset": "windows-msvc", "configuration": "Release" },
+        {
+            "name": "windows-msvc",
+            "configurePreset": "windows-msvc",
+            "configuration": "Release",
+            "environment": { "MSBUILDDISABLENODEREUSE": "1" }
+        },
         { "name": "macos", "configurePreset": "macos" },
         { "name": "linux-ci", "configurePreset": "linux-ci" }
     ],
     "testPresets": [
+        {
+            "name": "windows-msvc",
+            "configurePreset": "windows-msvc",
+            "configuration": "Release",
+            "output": { "outputOnFailure": true },
+            "execution": { "jobs": 1 }
+        },
         {
             "name": "linux-gcc",
             "configurePreset": "linux-gcc",

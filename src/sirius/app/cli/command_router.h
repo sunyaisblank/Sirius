@@ -40,6 +40,11 @@ class CommandRouter {
     // Parse argc/argv, load configuration, and route. Returns the exit code.
     int Run(int argc, char* argv[]);
 
+    // Whether Run would start a renderer or viewer for this command line. The
+    // Windows entry point contains only those processes, so help, version,
+    // information and configuration commands stay available on a busy host.
+    bool StartsRenderer(int argc, char* argv[]);
+
     void PrintHelp();
     void PrintVersion();
 

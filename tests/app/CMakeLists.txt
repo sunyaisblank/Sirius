@@ -20,8 +20,13 @@ add_executable(sirius_app_tests
     viewer_display_contract_test.cpp
 )
 
-target_link_libraries(sirius_app_tests PRIVATE sirius_app_lib GTest::gtest_main)
+target_link_libraries(sirius_app_tests PRIVATE sirius_app_lib ${sirius_test_main})
 target_include_directories(sirius_app_tests PRIVATE "${CMAKE_SOURCE_DIR}/tests")
+
+if(MSVC)
+    # Exercise paths under the same code page as the product.
+    target_sources(sirius_app_tests PRIVATE "${CMAKE_SOURCE_DIR}/src/sirius/app/sirius.manifest")
+endif()
 
 sirius_configure_target(sirius_app_tests)
 

@@ -6,6 +6,7 @@
 #include "sirius/app/cli/cli_output.h"
 #include "sirius/app/config/config_loader.h"
 #include "sirius/app/config/session_config_adapter.h"
+#include "sirius/base/windows_workload.h"
 #include "sirius/render/session/render_session.h"
 
 #ifdef SIRIUS_HAS_VULKAN_BACKEND
@@ -112,6 +113,7 @@ Basic Options:
   -i, --inclination <deg>   Observer inclination (default: 90)
   --charge <Q/M>            Reissner-Nordstrom or Kerr-Newman charge ratio (0-0.999)
   --lambda <value>          Positive cosmological constant for de-Sitter or Schwarzschild-de-Sitter
+                            (default with either metric: 0.0001)
   -a, --spin <a/M>          Dimensionless black-hole spin 0-0.998 (default: 0)
   --fov <deg>               Camera field of view (default: 60)
   --lens <name>             Lens: Pinhole, ThinLens, Fisheye (360 deg), Equirectangular (180 deg)
@@ -151,7 +153,8 @@ Volumetric Disk (3D accretion disk with thickness):
   --vol-samples <n>         Ray marching samples; enables volume (default: 64)
   --turbulence              Enable deterministic procedural density perturbations (not GRMHD)
   --corona                  Decline: spectral covariant Compton transfer is not represented
-  --no-disk                 Disable accretion-disk emission (required for charged/Λ metrics)
+  --no-disk                 Disable accretion-disk emission (already off for metrics
+                            without a disk model)
 
 Temporal Disk (declared but fail-closed):
   --motion-blur             Request covariant temporal transfer (not represented; rejected)
@@ -299,7 +302,8 @@ int RenderCommand::Execute(const std::vector<std::string>& args, const GlobalOpt
 std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std::string>& args,
                                                           SiriusConfig& config, bool develop) {
     bool metric_overridden = false;
-    bool mass_overridden = false;
+    ConfigLoader::MetricInputs supplied;
+    bool& disk_supplied = supplied.disk;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string& arg = args[i];
         if (develop) {
@@ -385,7 +389,7 @@ std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std:
                 metric_overridden = true;
             } else if (arg == "--mass" && i + 1 < args.size()) {
                 config.metric.mass = ParseDouble(args[++i]);
-                mass_overridden = true;
+                supplied.mass = true;
             } else if ((arg == "-d" || arg == "--distance") && i + 1 < args.size()) {
                 config.observer.distance = ParseDouble(args[++i]);
             } else if ((arg == "-i" || arg == "--inclination") && i + 1 < args.size()) {
@@ -396,6 +400,7 @@ std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std:
                 config.metric.charge = ParseDouble(args[++i]);
             } else if (arg == "--lambda" && i + 1 < args.size()) {
                 config.metric.cosmological_constant = ParseDouble(args[++i]);
+                supplied.lambda = true;
             } else if (arg == "--fov" && i + 1 < args.size()) {
                 config.observer.fov = ParseDouble(args[++i]);
             } else if (arg == "--lens" && i + 1 < args.size()) {
@@ -412,16 +417,16 @@ std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std:
                 config.observer.lens_model = "ThinLens";
             } else if (arg == "--temperature-model" && i + 1 < args.size()) {
                 config.metric.temperature_model = args[++i];
-                config.disk_enabled = true;
+                config.disk_enabled = disk_supplied = true;
             } else if (arg == "--disk-outer-m" && i + 1 < args.size()) {
                 config.metric.disk_outer_m = ParseFloat(args[++i]);
-                config.disk_enabled = true;
+                config.disk_enabled = disk_supplied = true;
             } else if (arg == "--disk-temperature" && i + 1 < args.size()) {
                 config.metric.disk_temperature = ParseFloat(args[++i]);
-                config.disk_enabled = true;
+                config.disk_enabled = disk_supplied = true;
             } else if (arg == "--color-mode" && i + 1 < args.size()) {
                 config.color_mode = args[++i];
-                if (config.color_mode != "TrueColor") config.disk_enabled = true;
+                if (config.color_mode != "TrueColor") config.disk_enabled = disk_supplied = true;
             } else if (arg == "--throat-radius" && i + 1 < args.size()) {
                 config.metric.throat_radius = ParseDouble(args[++i]);
             } else if (arg == "--wormhole-topology" && i + 1 < args.size()) {
@@ -459,44 +464,45 @@ std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std:
                 config.postprocess.enable_bloom = false;
             } else if (arg == "--volumetric") {
                 config.volumetric.enabled = true;
-                config.disk_enabled = true;
+                config.disk_enabled = disk_supplied = true;
             } else if (arg == "--h-over-r" && i + 1 < args.size()) {
                 config.volumetric.h_over_r = ParseFloat(args[++i]);
                 config.volumetric.enabled = true;
-                config.disk_enabled = true;
+                config.disk_enabled = disk_supplied = true;
             } else if (arg == "--h-power" && i + 1 < args.size()) {
                 config.volumetric.h_power = ParseFloat(args[++i]);
                 config.volumetric.enabled = true;
-                config.disk_enabled = true;
+                config.disk_enabled = disk_supplied = true;
             } else if (arg == "--tau" && i + 1 < args.size()) {
                 config.volumetric.tau_midplane = ParseFloat(args[++i]);
                 config.volumetric.enabled = true;
-                config.disk_enabled = true;
+                config.disk_enabled = disk_supplied = true;
             } else if (arg == "--vol-samples" && i + 1 < args.size()) {
                 config.volumetric.samples = ParseInteger(args[++i]);
                 config.volumetric.enabled = true;
-                config.disk_enabled = true;
+                config.disk_enabled = disk_supplied = true;
             } else if (arg == "--turbulence") {
                 config.volumetric.enabled = true;
                 config.volumetric.enable_turbulence = true;
-                config.disk_enabled = true;
+                config.disk_enabled = disk_supplied = true;
             } else if (arg == "--corona") {
                 config.volumetric.enabled = true;
                 config.volumetric.enable_corona = true;
-                config.disk_enabled = true;
+                config.disk_enabled = disk_supplied = true;
             } else if (arg == "--no-disk") {
                 config.disk_enabled = false;
+                disk_supplied = true;
             } else if (arg == "--motion-blur") {
                 config.motion_blur.enabled = true;
-                config.disk_enabled = true;
+                config.disk_enabled = disk_supplied = true;
             } else if (arg == "--shutter-time" && i + 1 < args.size()) {
                 config.motion_blur.shutter_time = ParseFloat(args[++i]);
                 config.motion_blur.enabled = true;
-                config.disk_enabled = true;
+                config.disk_enabled = disk_supplied = true;
             } else if (arg == "--motion-samples" && i + 1 < args.size()) {
                 config.motion_blur.samples = ParseInteger(args[++i]);
                 config.motion_blur.enabled = true;
-                config.disk_enabled = true;
+                config.disk_enabled = disk_supplied = true;
             } else if (arg == "--film") {
                 config.film.enabled = true;
             } else if (arg == "--film-preset" && i + 1 < args.size()) {
@@ -513,7 +519,7 @@ std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std:
                 config.film.enabled = true;
             } else if (arg == "--cinematic") {
                 config.volumetric.enabled = true;
-                config.disk_enabled = true;
+                config.disk_enabled = disk_supplied = true;
                 config.volumetric.h_over_r = 0.12f;
                 config.volumetric.samples = 64;
                 config.postprocess.enable_bloom = true;
@@ -546,7 +552,7 @@ std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std:
                 } else {
                     return std::unexpected("--doppler-beaming expects 'on' or 'off'");
                 }
-                config.disk_enabled = true;
+                config.disk_enabled = disk_supplied = true;
             } else if (arg == "--camera-beta" && i + 1 < args.size()) {
                 // P5: camera four-velocity beta as forward[,up,right] in [0, 1).
                 const std::string spec = args[++i];
@@ -603,16 +609,7 @@ std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std:
         }
     }
 
-    if (metric_overridden && !mass_overridden) {
-        const auto metric = core::ParseMetricName(config.metric.name);
-        if (metric.has_value()) {
-            if (!core::MetricUsesMass(*metric)) {
-                config.metric.mass = 0.0;
-            } else if (config.metric.mass == 0.0) {
-                config.metric.mass = MetricConfig{}.mass;
-            }
-        }
-    }
+    if (metric_overridden) ConfigLoader::ApplyMetricDefaults(config, supplied);
     return {};
 }
 
@@ -631,6 +628,17 @@ void RenderCommand::PrintConfig(const SiriusConfig& config, bool verbose) {
     }
     std::cout << std::endl;
     const auto metric_id = core::ParseMetricName(config.metric.name);
+    if (config.metric.charge != 0.0) {
+        std::cout << "  Charge:      Q/M=" << config.metric.charge << std::endl;
+    }
+    if (config.metric.cosmological_constant != 0.0) {
+        std::cout << "  Lambda:      " << std::defaultfloat << config.metric.cosmological_constant
+                  << std::endl;
+    }
+    if (metric_id.has_value() &&
+        core::DiskSupportFor(*metric_id) != core::DiskSupport::PageThorne) {
+        std::cout << "  Disk:        off (no disk model for this metric)" << std::endl;
+    }
     const bool uses_mass = metric_id.has_value() && core::MetricUsesMass(*metric_id);
     if (uses_mass) {
         std::cout << "  Metric mass: " << config.metric.mass << " coordinate units" << std::endl;
@@ -694,6 +702,8 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     auto fail = [&](const std::string& message) {
         return cli::CommandFailure(globals.json_output, "sequence", message);
     };
+    // Held across frames so an interrupt never lands between a write and its cleanup.
+    const base::InterruptScope interrupt;
     std::ifstream input(*sequence_path_);
     if (!input) return fail("cannot open sequence " + *sequence_path_);
     const auto sequence = CameraSequence::Read(input, config.metric.disk_outer_m);
@@ -794,6 +804,7 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     // Check every requested sample, including coupled intermediate lens and speed
     // constraints, before spending any render work. Keep only one frame in memory.
     for (int index = first; index < end; ++index) {
+        if (base::StopRequested()) return fail("interrupted while checking the sequence");
         const auto shot = sample(index);
         const auto errors = ConfigLoader::Validate(shot);
         if (!errors.empty()) return fail("frame " + std::to_string(index) + ": " + errors.front());
@@ -1098,6 +1109,8 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
                                                 adaptive_orbit_ && streamed[index - first],
                                                 adaptive_orbit_ && grouped[index - first]});
         if (result != 0) return result;
+        if (base::StopRequested() && index + 1 < end)
+            return fail("interrupted after frame " + std::to_string(index));
     }
     return 0;
 }
@@ -1151,6 +1164,12 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
         session_config.backend = render::RenderBackend::Vulkan;
     }
 
+    // Find a mistyped directory now instead of after the whole render.
+    const auto directory = std::filesystem::path(config.render.output_path).parent_path();
+    if (std::error_code ec; !directory.empty() && !std::filesystem::is_directory(directory, ec))
+        return cli::CommandFailure(globals.json_output, "arguments",
+                                   "output directory does not exist: " + directory.string());
+
     render::RenderSession session(frame ? frame->texture : nullptr);
     if (auto configured = session.Configure(session_config); !configured) {
         return cli::CommandFailure(globals.json_output, "session_configuration",
@@ -1186,6 +1205,7 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
         }
     });
 
+    const base::InterruptScope interrupt([&session] { session.Cancel(); });
     render::SessionState result = session.Execute();
     if (frame && frame->index == frame->first && map_path_ && !load_map_ &&
         result == render::SessionState::Complete) {

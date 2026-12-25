@@ -47,6 +47,9 @@ TRACE_RENDER_KERNEL_LITERAL = re.compile(
 APP_NON_RENDER_RENDER_COMMAND_EXECUTIONS = frozenset({
     "RenderCommandParse.UnknownMetricFailsValidation",
     "RenderCommandParse.UnknownOptionRejected",
+    "RenderCommandParse.MissingOutputDirectoryDeclinesBeforeRendering",
+    "RenderCommandParse.BareMetricSelectionGivesAValidConfiguration",
+    "RenderCommandParse.MetricDefaultsDoNotReplaceExplicitDiskOrLambda",
     "RenderCommandParse.TrailingNumericGarbageRejected",
     "RenderCommandParse.NonFiniteNumericValueRejected",
     "RenderCommandParse.UnexpectedPositionalArgumentRejected",

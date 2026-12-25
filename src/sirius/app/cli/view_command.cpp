@@ -29,6 +29,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 namespace sirius::app {
@@ -157,6 +158,14 @@ double ParseDouble(const std::string& text) {
         throw std::invalid_argument("expected one finite number");
     }
     return value;
+}
+
+// Largest rectangle with the image's aspect ratio inside the given bounds.
+std::pair<int, int> FitAspect(int image_width, int image_height, int max_width, int max_height) {
+    const double scale = std::min(static_cast<double>(max_width) / image_width,
+                                  static_cast<double>(max_height) / image_height);
+    return {std::max(1, static_cast<int>(std::lround(image_width * scale))),
+            std::max(1, static_cast<int>(std::lround(image_height * scale)))};
 }
 
 void KeyCallback(GLFWwindow* window, int key, int /*scancode*/, int action, int /*mods*/) {
@@ -357,6 +366,25 @@ int ViewCommand::Execute(const std::vector<std::string>& args, const GlobalOptio
         return 1;
     }
 
+    // The requested render size may not fit the desktop. Shrink only the
+    // window; the render keeps its size and is fitted to the framebuffer.
+    if (GLFWmonitor* monitor = glfwGetPrimaryMonitor(); monitor != nullptr) {
+        int x = 0, y = 0, width = 0, height = 0;
+        glfwGetMonitorWorkarea(monitor, &x, &y, &width, &height);
+        int left = 0, top = 0, right = 0, bottom = 0;
+        glfwGetWindowFrameSize(window, &left, &top, &right, &bottom);
+        const int free_width = width - left - right;
+        const int free_height = height - top - bottom;
+        if (free_width > 0 && free_height > 0 &&
+            (config.render.width > free_width || config.render.height > free_height)) {
+            const auto [fit_width, fit_height] =
+                FitAspect(config.render.width, config.render.height, free_width, free_height);
+            glfwSetWindowSize(window, fit_width, fit_height);
+            glfwSetWindowPos(window, x + left + (free_width - fit_width) / 2,
+                             y + top + (free_height - fit_height) / 2);
+        }
+    }
+
     glfwMakeContextCurrent(window);
     glfwSwapInterval(1);  // VSync.
 
@@ -547,7 +575,9 @@ int ViewCommand::Execute(const std::vector<std::string>& args, const GlobalOptio
 
     while (!glfwWindowShouldClose(window) && viewer.IsRunning()) {
         auto current_time = glfwGetTime();
-        float dt = static_cast<float>(current_time - last_time);
+        // A Windows title-bar drag or resize blocks event polling; do not turn
+        // that pause into one large camera step.
+        const float dt = std::min(static_cast<float>(current_time - last_time), 0.1f);
         last_time = current_time;
 
         viewer.UpdateCamera(dt);
@@ -593,7 +623,16 @@ int ViewCommand::Execute(const std::vector<std::string>& args, const GlobalOptio
 
         int fb_width, fb_height;
         glfwGetFramebufferSize(window, &fb_width, &fb_height);
-        glViewport(0, 0, fb_width, fb_height);
+        if (fb_width <= 0 || fb_height <= 0) {
+            // Minimised: swapping may not wait for vertical sync, so block on
+            // events rather than spin against the render threads.
+            glfwWaitEventsTimeout(0.1);
+            continue;
+        }
+        const auto [view_width, view_height] = FitAspect(
+            view_config.final_width, view_config.final_height, fb_width, fb_height);
+        glViewport((fb_width - view_width) / 2, (fb_height - view_height) / 2, view_width,
+                   view_height);
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
 

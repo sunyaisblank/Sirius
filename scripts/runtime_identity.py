@@ -132,6 +132,37 @@ def loader_candidates(executable, directories):
     return list({record["path"]: record for record in records}.values())
 
 
+def windows_driver_manifests():
+    """Collect registered native ICD candidates without selecting a device."""
+    import winreg
+
+    candidates = set()
+    display = r"SYSTEM\CurrentControlSet\Control\Class\{4d36e968-e325-11ce-bfc1-08002be10318}"
+    with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, display) as root:
+        for index in range(winreg.QueryInfoKey(root)[0]):
+            adapter = winreg.EnumKey(root, index)
+            if not adapter.isdecimal():
+                continue
+            try:
+                with winreg.OpenKey(root, adapter) as key:
+                    value, kind = winreg.QueryValueEx(key, "VulkanDriverName")
+            except FileNotFoundError:
+                continue
+            if kind == winreg.REG_SZ:
+                candidates.add(value)
+            elif kind == winreg.REG_MULTI_SZ:
+                candidates.update(value)
+    try:
+        with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Khronos\Vulkan\Drivers") as key:
+            for index in range(winreg.QueryInfoKey(key)[1]):
+                name, value, kind = winreg.EnumValue(key, index)
+                if kind == winreg.REG_DWORD and value == 0:
+                    candidates.add(name)
+    except FileNotFoundError:
+        pass
+    return sorted({Path(item) for item in candidates if Path(item).is_absolute()})
+
+
 def provider_inputs(executable, environment, selected, required, inventory=None):
     packaged = packaged_provider(inventory, environment, selected)
     if packaged is not None:
@@ -157,7 +188,10 @@ def provider_inputs(executable, environment, selected, required, inventory=None)
         sdk = environment.get("VULKAN_SDK")
         if sdk:
             roots.append(Path(sdk) / "share/vulkan/icd.d")
-        paths = sorted({path for root in roots for path in root.glob("*.json")}) if selected is not None else []
+        paths = []
+        if selected is not None:
+            paths = (windows_driver_manifests() if sys.platform == "win32" else
+                     sorted({path for root in roots for path in root.glob("*.json")}))
         selector = {"name": None, "value": None, "kind": "default_catalogue_candidates"}
     if selected is None:
         return {"scope": "hashed input candidates; not actual loaded-module or per-ICD execution proof",
@@ -306,7 +340,9 @@ def capture(source_root, revision, clean, executable, required, phase, inventory
     require(actual_revision == revision and actual_clean == clean, "identity source changed after configuration")
     executable_before = identity(executable)
     effective_environment = dict(os.environ if environment is None else environment)
-    environment = {key: effective_environment.get(key, "") for key in ENVIRONMENT}
+    # os.environ ignores case on Windows. Its dict copy does not.
+    named = os.environ if environment is None else environment
+    environment = {key: named.get(key, "") for key in ENVIRONMENT}
     context = {"schema_version": 1, "kind": "sirius-runtime-identity", "status": "capture_failed",
                "qualification_claimed": False, "numerics_executed": False, "phase": phase,
                "source": {"revision": revision, "clean": clean}, "executable": executable_before,

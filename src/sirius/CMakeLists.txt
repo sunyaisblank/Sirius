@@ -7,6 +7,10 @@ add_library(sirius_base STATIC
     base/resource_locator.cpp
 )
 
+if(WIN32)
+    target_sources(sirius_base PRIVATE base/windows_workload.cpp)
+endif()
+
 target_include_directories(sirius_base PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/..")
 
 # This is derived directly from the non-negotiable alignment mode rather than a

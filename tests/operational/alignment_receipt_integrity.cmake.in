@@ -22,7 +22,8 @@ if(NOT "@SIRIUS_ALIGNMENT_MODE@" STREQUAL "development")
     if(_copied_tamper STREQUAL _copied_receipt_contents)
         message(FATAL_ERROR "strict override obstruction could not mutate the copied receipt")
     endif()
-    file(WRITE "${_copied_receipt}" "${_copied_tamper}")
+    file(CONFIGURE OUTPUT "${_copied_receipt}" CONTENT "${_copied_tamper}"
+        @ONLY NEWLINE_STYLE UNIX)
 
     set(_expect_gate_valid FALSE)
     if(EXISTS "${SIRIUS_RESOURCE_SOURCE}/model/mandatory_gate.json")
@@ -187,7 +188,8 @@ string(REPLACE
 if(_tampered_receipt STREQUAL _receipt_contents)
     message(FATAL_ERROR "alignment obstruction could not mutate the receipt schema")
 endif()
-file(WRITE "${_receipt}" "${_tampered_receipt}")
+file(CONFIGURE OUTPUT "${_receipt}" CONTENT "${_tampered_receipt}"
+    @ONLY NEWLINE_STYLE UNIX)
 
 execute_process(
     COMMAND "@CMAKE_COMMAND@" -E env

@@ -204,6 +204,10 @@ endif()
 
 add_executable(sirius main.cpp)
 target_link_libraries(sirius PRIVATE sirius_app_lib)
+if(MSVC)
+    # UTF-8 narrow arguments, environment and paths, and long path support.
+    target_sources(sirius PRIVATE sirius.manifest)
+endif()
 sirius_configure_target(sirius)
 set(sirius_starfield "${CMAKE_SOURCE_DIR}/assets/Starfield.png")
 set(sirius_build_starfield "$<TARGET_FILE_DIR:sirius>/resources/assets/Starfield.png")

@@ -143,6 +143,7 @@ SUITE_LABELS = {
     "SchwarzschildFirstDisk": CORRECTNESS,
     "PNGWriterTest": OPERATIONAL,
     "EXRRoundTripTests": OPERATIONAL,
+    "OutputReplacementTests": OPERATIONAL,
     "FilmSimulationTest": CORRECTNESS,
     "StarEntryTests": CORRECTNESS,
     "StarfieldConfigTests": CORRECTNESS,
@@ -189,6 +190,8 @@ SUITE_LABELS = {
     "KernelBeam": MANDATORY,
     "CpuJacobiOracle": MANDATORY,
     "CpuTraceBoundary": MANDATORY,
+    "KerrSchildSkyAxes": MANDATORY,
+    "TerminalSky": MANDATORY,
     "KernelPortability": OPERATIONAL,
     "PixelSampling": OPERATIONAL,
     "ShadowBoundary": MANDATORY,
@@ -481,7 +484,7 @@ def main():
         return 0
 
     NEW_OUTPUT.parent.mkdir(parents=True, exist_ok=True)
-    NEW_OUTPUT.write_text(new_content, encoding="utf-8")
+    NEW_OUTPUT.write_bytes(new_content.encode("utf-8"))
     print(f"wrote {NEW_OUTPUT} ({len(new_tests)} suites)")
     return 0
 

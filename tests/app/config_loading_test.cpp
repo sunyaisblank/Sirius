@@ -45,6 +45,21 @@ TEST(ConfigLoading, ExplicitMissingFileDeclines) {
     EXPECT_FALSE(ConfigLoader::Load(path.string()).has_value());
 }
 
+TEST(ConfigLoading, NonAsciiNarrowPathLoads) {
+    // Narrow UTF-8, as argv supplies it under the product manifest.
+    const std::string name =
+        "sirius-config-Zoë-π-目-" +
+        std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) + ".json";
+    const auto path = std::filesystem::temp_directory_path() /
+                      std::filesystem::path(std::u8string(name.begin(), name.end()));
+    std::ofstream(path) << R"({"render": {"width": 320}})";
+    const auto loaded = ConfigLoader::Load(path.string());
+    std::error_code ec;
+    std::filesystem::remove(path, ec);
+    ASSERT_TRUE(loaded.has_value()) << loaded.error().Description();
+    EXPECT_EQ(loaded->render.width, 320);
+}
+
 TEST(ConfigLoading, MalformedJsonDeclinesWithoutDefaults) {
     TemporaryConfig config(R"({"render": {"width": 512,})");
     EXPECT_FALSE(ConfigLoader::LoadFromFile(config.Path()).has_value());
@@ -107,6 +122,19 @@ TEST(ConfigLoading, ValidPartialFileMergesOverDefaults) {
             R"({"metric": {"name": "Alcubierre", "mass": 1.0}, "diskEnabled": false})");
         EXPECT_FALSE(ConfigLoader::LoadFromFile(config.Path()).has_value());
     }
+}
+
+TEST(ConfigLoading, MetricNameAloneSelectsUsableDiskAndLambda) {
+    TemporaryConfig sitter(R"({"metric": {"name": "Schwarzschild-de-Sitter"}})");
+    const auto loaded = ConfigLoader::LoadFromFile(sitter.Path());
+    ASSERT_TRUE(loaded.has_value()) << loaded.error().Description();
+    EXPECT_FALSE(loaded->disk_enabled);
+    EXPECT_DOUBLE_EQ(loaded->metric.cosmological_constant, 1.0e-4);
+
+    TemporaryConfig disk(R"({"metric": {"name": "Kerr-Newman"}, "diskEnabled": true})");
+    EXPECT_FALSE(ConfigLoader::LoadFromFile(disk.Path()).has_value());
+    TemporaryConfig zero(R"({"metric": {"name": "de-Sitter", "lambda": 0}})");
+    EXPECT_FALSE(ConfigLoader::LoadFromFile(zero.Path()).has_value());
 }
 
 TEST(ConfigLoading, PointCatalogueSurvivesLoadingSavingAndSessionProjection) {

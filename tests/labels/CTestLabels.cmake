@@ -233,6 +233,8 @@ set_tests_properties(
     CommandRouter.UnknownCommandReturnsFailure
     CommandRouter.NoCommandStillPrintsHelpSuccessfully
     CommandRouter.ExplicitMissingConfigPropagatesFailure
+    CommandRouter.OnlyRenderingCommandLinesStartRenderer
+    CommandRouter.FirstInterruptCancelsUntilTheScopeEnds
     CommandRouter.InfoRejectsEmptyAndSurplusArguments
     CommandRouter.ConfigRejectsMalformedSubcommandArguments
     PROPERTIES LABELS "Mandatory;Operational"
@@ -253,6 +255,7 @@ set_tests_properties(
 
 set_tests_properties(
     ConfigLoading.ExplicitMissingFileDeclines
+    ConfigLoading.NonAsciiNarrowPathLoads
     ConfigLoading.MalformedJsonDeclinesWithoutDefaults
     ConfigLoading.UnknownNestedFieldDeclines
     ConfigLoading.UnknownTopLevelFieldDeclines
@@ -260,6 +263,7 @@ set_tests_properties(
     ConfigLoading.ValidateCommandUsesTheSameStrictParserAsStartup
     ConfigLoading.InvalidKnownValueDeclines
     ConfigLoading.ValidPartialFileMergesOverDefaults
+    ConfigLoading.MetricNameAloneSelectsUsableDiskAndLambda
     ConfigLoading.PointCatalogueSurvivesLoadingSavingAndSessionProjection
     ConfigLoading.PointCatalogueRejectsChangedIntegerIdentitiesAndUnknownFields
     ConfigLoading.SaveDeclinesWhenParentCannotBeCreated
@@ -417,6 +421,7 @@ set_tests_properties(
     CpuTraceBoundary.KottlerReferenceRetainsExactDeSitterAndRadialIdentities
     CpuTraceBoundary.NonradialKottlerFiniteEventsMatchIndependentQuadrature
     CpuTraceBoundary.KottlerBothPastHorizonsRetainRadialAffineOracleAndTracerReuse
+    CpuTraceBoundary.SphericalFiniteSkyRotatesWithTheObserver
     CpuTraceBoundary.KottlerOverlapPreservesCoupledSourceMapAgainstNativeChart
     PROPERTIES LABELS "Mandatory;Correctness"
 )
@@ -659,6 +664,14 @@ set_tests_properties(
 set_tests_properties(
     KerrSchildFieldEquations.LiveCartesianFamilySatisfiesEinsteinMaxwell
     KerrSchildFieldEquations.KerrNewmanPotentialIsSourceFreeOutsideTheRing
+    PROPERTIES LABELS "Mandatory;Correctness"
+)
+
+set_tests_properties(
+    KerrSchildSkyAxes.AreOrthonormalAndSymmetricInBothCharts
+    KerrSchildSkyAxes.DirectionsRotateWithTheMetricIsometries
+    KerrSchildSkyAxes.FlatAndZeroSpinLimitsAreContinuous
+    KerrSchildSkyAxes.DirectionDerivativeMatchesClosedFormDifferences
     PROPERTIES LABELS "Mandatory;Correctness"
 )
 
@@ -1007,10 +1020,13 @@ set_tests_properties(
     RenderCommandParse.ExoticMetricScalesReachTheValidatedSchema
     RenderCommandParse.UnknownMetricFailsValidation
     RenderCommandParse.UnknownOptionRejected
+    RenderCommandParse.MissingOutputDirectoryDeclinesBeforeRendering
     RenderCommandParse.TrailingNumericGarbageRejected
     RenderCommandParse.NonFiniteNumericValueRejected
     RenderCommandParse.UnexpectedPositionalArgumentRejected
     RenderCommandParse.MetricOverrideDefaultsMassWithoutDiscardingExplicitInput
+    RenderCommandParse.BareMetricSelectionGivesAValidConfiguration
+    RenderCommandParse.MetricDefaultsDoNotReplaceExplicitDiskOrLambda
     RenderCommandParse.RetiredBackendNamesAreNotRemapped
     RenderCommandParse.MalformedCameraBetaRejected
     PROPERTIES LABELS "Mandatory;Operational"
@@ -1108,6 +1124,7 @@ set_tests_properties(
 )
 
 set_tests_properties(
+    RetainedValue.RepresentationMatchesTheLibraryDefinition
     RetainedValue.Binary64InputsKeepTheirRepresentationResidual
     PROPERTIES LABELS "Mandatory;Correctness"
 )
@@ -1566,6 +1583,7 @@ set_tests_properties(
     SpectralEmissionTest.MotionBlurAveragesNonlinearTemporalRadiance
     SpectralEmissionTest.SpinDisplayFormat
     SpectralEmissionTest.TrueColorAppliesExactlyOneGFourthIntensityFactor
+    TerminalSky.RadialRaysKeepTheirAxisAndSolversShareOneFrame
     PROPERTIES LABELS "Mandatory;Correctness;Rendering"
 )
 
@@ -1641,6 +1659,9 @@ set_tests_properties(
     MemoryGovernor.TinyBudgetDeclinesLoudly
     MemoryGovernor.TwoGigabyteBudgetSeatsAWorkableTile
     MemoryGovernor.WorkingSetMatchesTheDerivedTile
+    OutputReplacementTests.EveryImageWriterReplacesAnExistingTarget
+    OutputReplacementTests.FailedWriteKeepsThePreviousFileAndNoTemporary
+    OutputReplacementTests.LongNonAsciiPathIsWritten
     PNGWriterTest.DecodeRoundTripMatchesSRGBEncoding
     PNGWriterTest.EmptyBuffer
     PNGWriterTest.GammaCorrection

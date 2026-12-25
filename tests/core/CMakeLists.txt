@@ -54,7 +54,7 @@ add_executable(sirius_core_tests
     tensor_test.cpp
 )
 
-target_link_libraries(sirius_core_tests PRIVATE sirius_core GTest::gtest_main)
+target_link_libraries(sirius_core_tests PRIVATE sirius_core ${sirius_test_main})
 target_include_directories(sirius_core_tests PRIVATE "${PROJECT_SOURCE_DIR}/tests")
 
 sirius_configure_target(sirius_core_tests CONTRACT_MODE 2)

@@ -7,6 +7,7 @@
 
 #include "sirius/app/cli/render_command.h"
 #include "sirius/app/cli/view_command.h"
+#include "sirius/app/config/config_loader.h"
 #include "sirius/app/config/config_schema.h"
 #include "sirius/app/viewer/interactive_viewer.h"
 
@@ -187,6 +188,20 @@ TEST(RenderCommandParse, UnknownOptionRejected) {
     EXPECT_EQ(report.at("error"), "Unknown option: --not-a-flag");
 }
 
+TEST(RenderCommandParse, MissingOutputDirectoryDeclinesBeforeRendering) {
+    RenderCommand cmd;
+    GlobalOptions globals;
+    globals.json_output = true;
+    SiriusConfig config = SiriusConfig::Defaults();
+    ::testing::internal::CaptureStdout();
+    const int rc = cmd.Execute(
+        {"--cpu", "-w", "128", "-h", "128", "-s", "1", "-o", "sirius-absent-directory/x.ppm"},
+        globals, config);
+    const auto report = nlohmann::json::parse(::testing::internal::GetCapturedStdout());
+    EXPECT_EQ(rc, 1);
+    EXPECT_EQ(report.at("phase"), "arguments");
+}
+
 TEST(RenderCommandParse, TrailingNumericGarbageRejected) {
     RenderCommand cmd;
     GlobalOptions globals;
@@ -232,6 +247,48 @@ TEST(RenderCommandParse, MetricOverrideDefaultsMassWithoutDiscardingExplicitInpu
     config.metric.mass = 10.0;
     EXPECT_EQ(cmd.Execute({"--metric", "Kerr", "--width", "64"}, globals, config), 1);
     EXPECT_DOUBLE_EQ(config.metric.mass, 10.0);
+}
+
+TEST(RenderCommandParse, BareMetricSelectionGivesAValidConfiguration) {
+    GlobalOptions globals;
+    for (const char* metric :
+         {"Minkowski", "Schwarzschild", "Kerr", "ReissnerNordstrom", "KerrNewman", "DeSitter",
+          "SchwarzschildDeSitter", "MorrisThorne", "Alcubierre"}) {
+        SCOPED_TRACE(metric);
+        RenderCommand cmd;
+        SiriusConfig config = SiriusConfig::Defaults();
+        // The narrow width stops the command at validation, before any render.
+        EXPECT_EQ(cmd.Execute({"--metric", metric, "--width", "64"}, globals, config), 1);
+        config.render.width = SiriusConfig::Defaults().render.width;
+        const auto errors = ConfigLoader::Validate(config);
+        EXPECT_TRUE(errors.empty()) << errors.front();
+        const std::string name = metric;
+        EXPECT_EQ(config.disk_enabled, name == "Schwarzschild" || name == "Kerr");
+    }
+}
+
+TEST(RenderCommandParse, MetricDefaultsDoNotReplaceExplicitDiskOrLambda) {
+    GlobalOptions globals;
+    for (const std::vector<std::string>& extra :
+         {std::vector<std::string>{"--disk-temperature", "6000"},
+          {"--volumetric"},
+          {"--cinematic"},
+          {"--doppler-beaming", "on"}}) {
+        RenderCommand cmd;
+        SiriusConfig config = SiriusConfig::Defaults();
+        std::vector<std::string> args = {"--metric", "Kerr-Newman"};
+        args.insert(args.end(), extra.begin(), extra.end());
+        EXPECT_EQ(cmd.Execute(args, globals, config), 1) << extra.front();
+        EXPECT_TRUE(config.disk_enabled) << extra.front();
+    }
+    RenderCommand cmd;
+    SiriusConfig config = SiriusConfig::Defaults();
+    EXPECT_EQ(cmd.Execute({"--metric", "de-Sitter", "--lambda", "0"}, globals, config), 1);
+    EXPECT_DOUBLE_EQ(config.metric.cosmological_constant, 0.0);
+
+    config = SiriusConfig::Defaults();
+    EXPECT_EQ(cmd.Execute({"--metric", "Kerr", "--no-disk", "--width", "64"}, globals, config), 1);
+    EXPECT_FALSE(config.disk_enabled);
 }
 
 TEST(ViewCommandOperational, StrictParsingAndSessionProjection) {

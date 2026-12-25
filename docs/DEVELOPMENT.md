@@ -66,6 +66,9 @@ On Linux and macOS, Ctrl+C or a service manager's `SIGTERM` stops the active
 phase's process group before staging is removed. `provision.finished` records
 the interrupted phase and process exit code, 130 for Ctrl+C or 143 for
 `SIGTERM`. The event log stays available to the caller.
+On Windows, Ctrl+C or Ctrl+Break stops the phase's whole process tree and records
+exit code 130 or 149. Terminating the command itself also ends the tree, but
+cannot record the interruption or remove staging.
 
 Use `sirius --json info readiness` for machine-readable health checks and
 `sirius --json render …` for the render result. A failed render reports its
@@ -137,6 +140,7 @@ python3 scripts/render.py --scene kerr --scene schwarzschild --format exr \
 On Linux and macOS, Ctrl+C or `SIGTERM` stops the active example render before
 its partial image is removed. The command records `interrupted` in `run.json`
 and returns 130 for Ctrl+C or 143 for `SIGTERM`.
+On Windows, Ctrl+C returns 130 and Ctrl+Break returns 149, with the same cleanup.
 
 Use `python` instead of `python3` where that is the Python 3 executable.
 No selection lists scenes and exits. `--all` explicitly selects the whole

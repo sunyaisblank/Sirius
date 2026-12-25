@@ -579,13 +579,22 @@ def run_ctest_logged(command: list[str], log: Path, failure_message: str) -> Non
         decoder = getincrementaldecoder("utf-8")(errors="replace")
         line_start = True
 
+        # Redirected Windows consoles often use an ANSI code page which
+        # cannot encode the decoder's replacement character. Preserve raw
+        # bytes in the transcript, replacing unprintable console glyphs only.
+        def display(text: str) -> None:
+            try:
+                sys.stdout.write(text)
+            except UnicodeEncodeError:
+                sys.stdout.write(text.encode(sys.stdout.encoding, "replace").decode(sys.stdout.encoding))
+
         def mirror(chunk: bytes) -> None:
             nonlocal line_start
             # Qualification runbooks also capture an independent CTest run.
             # Mark the console copy so its summary identifies the build gate.
             if line_start:
                 sys.stdout.write("[CTest gate] ")
-            sys.stdout.write(decoder.decode(chunk))
+            display(decoder.decode(chunk))
             line_start = chunk.endswith(b"\n")
 
         with subprocess.Popen(command, stdout=output, stderr=subprocess.STDOUT) as process, \
@@ -600,7 +609,7 @@ def run_ctest_logged(command: list[str], log: Path, failure_message: str) -> Non
                     time.sleep(0.1)
             while chunk := transcript.readline(65536):
                 mirror(chunk)
-            sys.stdout.write(decoder.decode(b"", final=True))
+            display(decoder.decode(b"", final=True))
             sys.stdout.flush()
             return_code = process.returncode
         output.write(f"\nreturn_code: {return_code}\n".encode("utf-8"))

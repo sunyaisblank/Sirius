@@ -153,6 +153,9 @@ class InteractiveViewer {
     CameraState camera_;
     RefinementState refinement_;
 
+    // Shared by every pass, so the background and its catalogue load only once.
+    const std::shared_ptr<render::StarfieldTexture> starfield_ =
+        std::make_shared<render::StarfieldTexture>();
     std::unique_ptr<render::RenderSession> session_;
     std::thread render_thread_;
     std::atomic<bool> running_{false};

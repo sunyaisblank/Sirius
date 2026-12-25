@@ -535,7 +535,7 @@ bool InteractiveViewer::RenderStep() {
     render::RenderSession* session = nullptr;
     {
         std::lock_guard<std::mutex> lock(session_mutex_);
-        session_ = std::make_unique<render::RenderSession>();
+        session_ = std::make_unique<render::RenderSession>(starfield_);
         session = session_.get();
     }
     std::string session_error;

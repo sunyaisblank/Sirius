@@ -30,8 +30,21 @@ sirius_configure_target(sirius_backend)
 
 # --- Slang kernels -> SPIR-V --------------------------------------------------
 
-find_program(SIRIUS_SLANGC slangc
-    HINTS "$ENV{SLANG_ROOT}/bin" "${SLANG_ROOT}/bin" /opt/slang/bin)
+set(sirius_shader_hints)
+if(WIN32 AND DEFINED ENV{VULKAN_SDK})
+    list(APPEND sirius_shader_hints "$ENV{VULKAN_SDK}/Bin")
+endif()
+set(sirius_slang_hints)
+if(NOT "$ENV{SLANG_ROOT}" STREQUAL "")
+    list(APPEND sirius_slang_hints "$ENV{SLANG_ROOT}/bin")
+endif()
+if(SLANG_ROOT)
+    list(APPEND sirius_slang_hints "${SLANG_ROOT}/bin")
+endif()
+if(NOT WIN32)
+    list(APPEND sirius_slang_hints /opt/slang/bin)
+endif()
+find_program(SIRIUS_SLANGC slangc HINTS ${sirius_slang_hints} ${sirius_shader_hints})
 
 if(NOT SIRIUS_SLANGC)
     message(STATUS "Sirius backend: slangc not found; kernels will not be compiled "
@@ -60,7 +73,7 @@ file(GLOB SIRIUS_KERNEL_LIBS CONFIGURE_DEPENDS "${SIRIUS_KERNEL_DIR}/gr_*.slang"
 # spirv-val gates every emitted module when present (verification gate,
 # docs/SPECIFICATION.md section 7); when absent the build proceeds and the note
 # is printed once.
-find_program(SIRIUS_SPIRV_VAL spirv-val)
+find_program(SIRIUS_SPIRV_VAL spirv-val HINTS ${sirius_shader_hints})
 if(NOT SIRIUS_SPIRV_VAL)
     message(STATUS "Sirius backend: spirv-val not found; emitted kernels will not be validated at build time")
 endif()
@@ -68,9 +81,9 @@ endif()
 # Bounded retained programs are embedded with their validated shaders. Their
 # bytes are consequently covered by the normal product/receipt hashes and do
 # not depend on a test fixture or an extra installed runtime file.
-find_program(SIRIUS_SPIRV_AS spirv-as)
-find_program(SIRIUS_SPIRV_DIS spirv-dis)
-find_program(SIRIUS_SPIRV_OPT spirv-opt)
+find_program(SIRIUS_SPIRV_AS spirv-as HINTS ${sirius_shader_hints})
+find_program(SIRIUS_SPIRV_DIS spirv-dis HINTS ${sirius_shader_hints})
+find_program(SIRIUS_SPIRV_OPT spirv-opt HINTS ${sirius_shader_hints})
 if(SIRIUS_REQUIRE_VULKAN_RUNTIME AND
    (NOT SIRIUS_SPIRV_VAL OR NOT SIRIUS_SPIRV_AS OR
     NOT SIRIUS_SPIRV_DIS OR NOT SIRIUS_SPIRV_OPT))
