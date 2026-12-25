@@ -38,13 +38,13 @@ hardware and release requirements, remains in force.
 
 | Metric | Parameters | Backends | Accretion disk |
 |--------|------------|----------|-----------------|
-| Minkowski | none | CPU, Vulkan | Not applicable; use `--no-disk` |
+| Minkowski | none | CPU, Vulkan | Not applicable; off by default |
 | Schwarzschild | mass | CPU, Vulkan | Page-Thorne |
 | Kerr | mass, spin | CPU, Vulkan | Page-Thorne |
-| Reissner-Nordstrom | mass, charge | CPU only | Unavailable; use `--no-disk` |
-| Kerr-Newman | mass, spin, charge | CPU only | Unavailable; use `--no-disk` |
-| de-Sitter | positive lambda | CPU only | Not applicable; use `--no-disk` |
-| Schwarzschild-de-Sitter | mass, positive lambda; $9\Lambda M^2<1$ | CPU only | Unavailable; use `--no-disk` |
+| Reissner-Nordstrom | mass, charge | CPU only | Unavailable; off by default |
+| Kerr-Newman | mass, spin, charge | CPU only | Unavailable; off by default |
+| de-Sitter | positive lambda | CPU only | Not applicable; off by default |
+| Schwarzschild-de-Sitter | mass, positive lambda; $9\Lambda M^2<1$ | CPU only | Unavailable; off by default |
 | Morris-Thorne | Ellis throat radius, topology | CPU, Vulkan | Asymptotically normalised exact two-ended isotropic chart with analytic curvature/NEC gate; no disk; dark one-sheet or traversing two-sheet output |
 | Alcubierre | warp velocity, bubble radius, inverse wall scale `sigma` | CPU, Vulkan | Exact moving Cartesian wall with analytic inverse and negative-energy Einstein gate; no disk |
 
@@ -69,9 +69,39 @@ Requirements: CMake 3.28+, Python 3.10+, and a compiler with a C++26 mode: GCC 1
 cmake --preset linux-gcc && cmake --build --preset linux-gcc
 ./bin/linux-gcc/src/sirius/app/sirius
 
-# Windows
+# Windows, normal build including the Mandatory gate
 cmake --preset windows-msvc && cmake --build --preset windows-msvc
 ```
+
+For a compile-only Windows build, run `./scripts/build-windows.ps1` from
+PowerShell at the checkout root. On the managed workstation, use the bounded
+launcher to contain the compiler process tree.
+
+```powershell
+C:\Tools\sirius-guard.cmd pwsh.exe -NoProfile -File .\scripts\build-windows.ps1
+```
+
+The script requires the native Vulkan SDK and builds only the Release
+`sirius` target with two parallel jobs. It prints the executable SHA-256
+and compares the three staged trace kernels with their build outputs.
+It runs neither CTest nor the renderer and supplies no qualification receipt.
+The ordinary build retains its Mandatory tests.
+
+The guard waits for the compiler's entire process tree. MSVC's `vctip.exe`
+may stay in the job after linking. Leave the launcher unchanged until it
+returns and check the final status in `C:\Tools\sirius-jobs.jsonl` before
+starting another managed build.
+
+On Windows, activate the Vulkan SDK (including Slang and SPIR-V tools) before
+configuring with `cmake --preset windows-msvc -DSIRIUS_REQUIRE_VULKAN_RUNTIME=ON`.
+Run `ctest --preset windows-msvc` for serial Release tests. The `render` and `view`
+commands and the test executables admit one workload at a time, require 12 GiB available physical
+memory and cap the entire Windows Job Object at 36 GiB committed memory. They
+warn at 28 GiB. Exit 75 indicates refused admission and 137 indicates a reported
+job memory violation. Direct launches record outcomes and peak commit in
+`%LOCALAPPDATA%\Sirius\workloads.jsonl`. A compatible outer job supervisor owns
+the records when it launches the process. Let the current workload finish
+before retrying. The terminal remains outside the job.
 
 Presets exist for GCC and Clang (Release and Debug), MSVC, macOS, required Linux Vulkan CI, and GCC ASan/UBSan/LSan. Every supported preset pins warnings as errors, enforce-mode contracts, Mandatory tests, and source governance; `linux-ci` additionally runs the non-skipping Vulkan/P1 operational profile. Source governance also enforces one CMake owner per first-party translation unit, downward-only layer dependencies, boundary naming, and the closed live-vendor set. `cmake --install` creates a relocatable volume containing the binary, starfield, installed operating model, every compiled backend resource, and viewer shaders when the viewer is compiled, then verifies that exact capability-specific structure before succeeding. A release install additionally requires the deterministic Mandatory-gate receipt emitted only after live CTest registration exactly equals a zero-skip JUnit estate; the receipt binds the revision, model, alignment authority, all test executables, and every installed product hash.
 
@@ -254,3 +284,13 @@ reviews, closeout reports and detailed session logs remain in Git history.
 - James, von Tunzelmann, Franklin and Thorne (2015), "Gravitational lensing by spinning black holes in astrophysics, and in the movie Interstellar", Class. Quantum Grav. 32, 065001.
 - Walker and Penrose (1970), "On quadratic first integrals of the geodesic equations for type {22} spacetimes", Commun. Math. Phys. 18, 265.
 - Bardeen, Press and Teukolsky (1972), "Rotating black holes", ApJ 178, 347.
+
+## Licence
+
+Copyright (C) 2026 sunyaisblank
+
+Sirius is free software. You may redistribute it and modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License or, at your option, any later version. It is distributed without any warranty, including the implied warranties of merchantability and fitness for a particular purpose. See [LICENSE](LICENSE) for the full terms.
+
+Bundled libraries and assets keep their own licences. The starfield credit is in [assets/Starfield.CREDIT.md](assets/Starfield.CREDIT.md).
+
+SPDX-License-Identifier: GPL-3.0-or-later
