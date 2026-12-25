@@ -133,6 +133,38 @@ inline Rgb BlackbodyToRgb(double T) {
     return Rgb(rgb.r / maxVal, rgb.g / maxVal, rgb.b / maxVal);
 }
 
+// A body cooler than this has no useful visible glow. Flooring the reference
+// keeps such a disk dark instead of normalising an invisible one to white.
+inline constexpr double kVisibleReferenceFloorKelvin = 1000.0;
+
+// Visible-band colour radiance of a blackbody at `kelvin`, in units of the
+// brightest channel of a blackbody at `reference_kelvin`. The spectrum of a
+// source at T seen with frequency ratio g is exactly a blackbody at g*T, so
+// callers pass the shifted temperature and apply no further power of g or T.
+// Two calls sharing a reference are on one linear radiance scale.
+inline Rgb VisibleBlackbodyRgb(double kelvin, double reference_kelvin) {
+    if (!std::isfinite(kelvin)) {
+        constexpr float nan = std::numeric_limits<float>::quiet_NaN();
+        return Rgb(nan, nan, nan);  // Leave the fault visible to the caller's checks.
+    }
+    const auto band = BlackbodyBandRgb(kelvin);
+    if (!band) return Rgb(0, 0, 0);
+
+    // One reference serves a whole disk, so remember the last one per thread.
+    struct Reference {
+        double kelvin = 0;
+        float peak = 1;
+    };
+    thread_local Reference reference;
+    const double floored = std::max(reference_kelvin, kVisibleReferenceFloorKelvin);
+    if (reference.kelvin != floored) {
+        const auto unit = BlackbodyBandRgb(floored);
+        if (!unit) return Rgb(0, 0, 0);
+        reference = {floored, std::max({unit->r, unit->g, unit->b})};
+    }
+    return Rgb(band->r / reference.peak, band->g / reference.peak, band->b / reference.peak);
+}
+
 // Relativistic Doppler factor nu_obs/nu_emit for radial velocity (positive =
 // receding); c defaults to geometric units.
 inline double DopplerFactor(double velocity, double c = 1.0) {

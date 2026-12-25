@@ -131,8 +131,8 @@ TEST(ConfigSchema, PartialJsonKeepsDefaultsForOmittedFields) {
     EXPECT_EQ(config.metric.name, "Alcubierre");
     EXPECT_DOUBLE_EQ(config.metric.warp_velocity, 0.6);
     // Omitted fields keep defaults.
-    EXPECT_EQ(config.render.width, 1920);
-    EXPECT_EQ(config.render.output_path, "render.ppm");
+    EXPECT_EQ(config.render.width, 1280);
+    EXPECT_EQ(config.render.output_path, "sirius.png");
     EXPECT_DOUBLE_EQ(config.metric.charge, 0.0);
 }
 

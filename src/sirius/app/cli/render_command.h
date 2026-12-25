@@ -4,6 +4,7 @@
 // FSM RenderSession to written output. Ported from CRCL002A.h.
 
 #include "sirius/app/cli/command_router.h"
+#include "sirius/base/windows_workload.h"
 
 #include <expected>
 #include <optional>
@@ -11,11 +12,17 @@
 namespace sirius::render {
 class StarfieldTexture;
 class OrbitCache;
+struct SessionConfig;
 }  // namespace sirius::render
 
 namespace sirius::app {
 
 class CameraSequence;
+
+#if defined(_WIN32)
+// What one resolved still holds, for base::AdmitRender.
+[[nodiscard]] base::RenderDemand SessionDemand(const render::SessionConfig& session);
+#endif
 
 // Renders an image via the CPU geodesic tracer.
 class RenderCommand : public Command {
@@ -52,6 +59,7 @@ class RenderCommand : public Command {
     };
     int ExecuteSequence(const SiriusConfig& config, const GlobalOptions& globals);
     std::optional<std::string> sequence_path_;
+    std::optional<std::string> scene_sequence_;  // Frames described by --scene.
     std::size_t orbit_budget_ = 0;
     std::optional<std::string> map_path_;
     bool adaptive_orbit_ = false;

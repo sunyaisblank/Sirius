@@ -5,6 +5,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <concepts>
+#include <cstddef>
 #include <limits>
 #include <optional>
 #include <type_traits>
@@ -15,12 +17,57 @@ namespace sirius::core::relativity {
 enum class KerrDiskTime { Retarded, Stationary };
 
 // Image-only vacuum Kerr transport. A sky event carries the spatial endpoint
-// and tangent. Only Disk carries ingoing emission time. StationaryDisk
+// and tangent. Disk and Object carry ingoing emission time. StationaryDisk
 // uses the reference slice t=0 and cannot supply a timed emission event.
 struct KerrImageEvent {
-    enum class Kind { Capture, Disk, Sky, StationaryDisk };
+    enum class Kind { Capture, Disk, Sky, StationaryDisk, Object };
     Kind kind = Kind::Capture;
     Vec4 position{}, tangent{};
+};
+
+// Why an empty result was returned. A caller whose fallback cannot draw
+// everything in the scene must report the reason instead of falling back.
+enum class KerrImageDecline {
+    None,
+    Launch,            // Parameters or launch state outside this transport.
+    DiskExtent,        // The disk leaves the exterior or reaches the sky sphere.
+    DiskPlane,         // Coplanar ray, or a crossing on an exact disk edge.
+    Accuracy,          // A step or the step budget missed its error bound.
+    Volume,            // The volume visitor stopped the trace.
+    ObjectExtent,      // Objects do not fit this spin or the sky sphere.
+    ObjectSearch,      // An object could be neither hit nor excluded.
+    ObserverInObject,  // The ray starts inside an opaque object.
+};
+
+[[nodiscard]] constexpr const char* KerrImageDeclineName(KerrImageDecline reason) {
+    switch (reason) {
+        case KerrImageDecline::None:
+            return "none";
+        case KerrImageDecline::Launch:
+            return "unsupported launch or parameters";
+        case KerrImageDecline::DiskExtent:
+            return "disk extent outside the image domain";
+        case KerrImageDecline::DiskPlane:
+            return "ray in the disk plane or on a disk edge";
+        case KerrImageDecline::Accuracy:
+            return "transport accuracy or step budget";
+        case KerrImageDecline::Volume:
+            return "volume integration declined";
+        case KerrImageDecline::ObjectExtent:
+            return "object extent outside the image domain";
+        case KerrImageDecline::ObjectSearch:
+            return "object intersection unresolved";
+        case KerrImageDecline::ObserverInObject:
+            return "observer inside an object";
+    }
+    return "unknown";
+}
+
+// First opaque contact on one accepted segment, as a fraction of its step.
+struct KerrOcclusion {
+    enum class Kind { Clear, Opaque, Decline };
+    Kind kind = Kind::Clear;
+    double fraction = 0;
 };
 
 namespace kerr_image_detail {
@@ -348,7 +395,8 @@ inline std::optional<KerrImageEvent> Endpoint(const State& s, const Constants& c
     const double sigma = 1 + a * a * u * u * n[2] * n[2];
     KerrImageEvent event;
     event.kind = kind;
-    event.position(0) = kind == KerrImageEvent::Kind::Disk ? start_time + mass * s.time : 0;
+    const bool timed = kind == KerrImageEvent::Kind::Disk || kind == KerrImageEvent::Kind::Object;
+    event.position(0) = timed ? start_time + mass * s.time : 0;
     event.tangent(0) = frequency * (-1 + 2 * u * F / sigma);
     for (int i = 0; i < 3; ++i) {
         const double jn = i == 0 ? -n[1] : i == 1 ? n[0] : 0;
@@ -363,30 +411,68 @@ inline std::optional<KerrImageEvent> Endpoint(const State& s, const Constants& c
 }
 }  // namespace kerr_image_detail
 
+// A pointer to opaque objects outside the horizon. Radii are Boyer-Lindquist,
+// in units of M, and bound every object at all times. Supports receives the
+// signed a/M and the sky radius/M. Visit receives timed segments
+// in observer-to-source order and searches [0, end] of each.
+template <class T>
+concept KerrOccluder = requires(T objects, const kerr_image_detail::Segment& segment, double x) {
+    { objects->Supports(x, x) } -> std::same_as<bool>;
+    { objects->MinimumRadius() } -> std::convertible_to<double>;
+    { objects->MaximumRadius() } -> std::convertible_to<double>;
+    { objects->Visit(segment, x, x, x) } -> std::same_as<KerrOcclusion>;
+};
+
 // Only uncharged Kerr, a past null launch with positive camera frequency,
 // and a finite, distant Cartesian sky. An empty result requests full tracing.
 // A volume visitor consumes accepted intervals in observer-to-source
 // order. Its accumulated state must be discarded if the trace declines.
-template <class Visitor = std::nullptr_t>
+// An occluder adds opaque objects. The nearest of object, thin disk and sky
+// ends the ray, and a volume is integrated only up to it. Objects need the
+// emission clock for either disk timing. Without one the code is compiled out.
+template <class Visitor = std::nullptr_t, class Occluder = std::nullptr_t>
+    requires(std::is_same_v<Occluder, std::nullptr_t> || KerrOccluder<Occluder>)
 [[nodiscard]] inline std::optional<KerrImageEvent> KerrFiniteImage(
     const Vec4& position, const Vec4& tangent, double mass, double spin, double boundary,
     double inner = 0, double outer = 0, Visitor visit = nullptr,
-    KerrDiskTime timing = KerrDiskTime::Retarded) {
+    KerrDiskTime timing = KerrDiskTime::Retarded, Occluder occluder = nullptr,
+    KerrImageDecline* decline = nullptr) {
     using namespace kerr_image_detail;
     using Kind = KerrImageEvent::Kind;
+    if (decline) *decline = KerrImageDecline::None;
+    const auto refuse = [&](KerrImageDecline reason) -> std::optional<KerrImageEvent> {
+        if (decline) *decline = reason;
+        return {};
+    };
+    const auto finish = [&](const std::optional<KerrImageEvent>& event) {
+        return event ? event : refuse(KerrImageDecline::Accuracy);
+    };
     if (!(mass > 0 && std::abs(spin) <= .998 && tangent(0) < 0 && std::isfinite(position(0)) &&
           boundary >= 40 * mass && std::isfinite(boundary)))
-        return {};
+        return refuse(KerrImageDecline::Launch);
     constexpr bool volume = !std::is_same_v<Visitor, std::nullptr_t>;
+    constexpr bool occludes = !std::is_same_v<Occluder, std::nullptr_t>;
     const bool disk = inner > 0 && !volume;
     if constexpr (volume) {
-        if (!(inner > 0)) return {};
+        if (!(inner > 0)) return refuse(KerrImageDecline::DiskExtent);
     }
     const double a = spin, aa = a * a, far = boundary / mass;
     const double horizon = 1 / (1 + std::sqrt(1 - aa));
+    // The sky is the Cartesian sphere |x| = boundary, where the equator has
+    // |x|² = r² + a². A disk inside it is met before the ray can leave, since
+    // an escaping ray moves outwards.
     if (!((inner == 0 && outer == 0) ||
-          (inner > mass / horizon && outer > inner && outer < boundary * .75)))
-        return {};
+          (inner > mass / horizon && outer > inner && std::hypot(outer, mass * a) < boundary)))
+        return refuse(KerrImageDecline::DiskExtent);
+    // Capture and the clock must allow for the objects as well as the disk.
+    double innermost = inner, outermost = outer;
+    if constexpr (occludes) {
+        if (occluder == nullptr || !occluder->Supports(a, far))
+            return refuse(KerrImageDecline::ObjectExtent);
+        const double nearest = mass * occluder->MinimumRadius();
+        innermost = inner > 0 ? std::min(inner, nearest) : nearest;
+        outermost = std::max(outer, mass * occluder->MaximumRadius());
+    }
     Vector x{}, k{};
     for (int i = 0; i < 3; ++i) {
         x[i] = position(i + 1) / mass;
@@ -394,7 +480,7 @@ template <class Visitor = std::nullptr_t>
     }
     const double d = Dot(x, x) - aa;
     const double r = std::sqrt(.5 * (d + std::hypot(d, 2 * a * x[2])));
-    if (!(r > 2.1 && r < .95 * far)) return {};
+    if (!(r > 2.1 && r < .95 * far)) return refuse(KerrImageDecline::Launch);
     const double den = r * r + aa;
     const Vector n{(r * x[0] + a * x[1]) / den, (r * x[1] - a * x[0]) / den, x[2] / r};
     const double sigma = r * r + aa * n[2] * n[2];
@@ -403,7 +489,7 @@ template <class Visitor = std::nullptr_t>
     const double frequency = -tangent(0) + shift;
     if (!(frequency > 0 && std::abs(Dot(k, k) - tangent(0) * tangent(0) + shift * ell) <
                                1e-11 * tangent(0) * tangent(0)))
-        return {};
+        return refuse(KerrImageDecline::Launch);
     Vector p;
     for (int i = 0; i < 3; ++i) p[i] = (k[i] + shift * n[i]) / frequency;
     Vector v{r * p[0] + a * p[1], r * p[1] - a * p[0], r * p[2]};
@@ -415,27 +501,28 @@ template <class Visitor = std::nullptr_t>
     const double K = B + 2 * a * L + aa;
     const Constants c{a, L, K, B, aa - B, aa * ((a + L) * (a + L) - K)};
     State s{1 / r, w, n, v};
-    if (!(K >= 0 && c.Consistent(s))) return {};
+    if (!(K >= 0 && c.Consistent(s))) return refuse(KerrImageDecline::Launch);
     const double rate = std::max(3., std::sqrt(std::abs(B) + 2 * aa));
-    if (disk && std::hypot(n[2], v[2] / rate) < 1e-10) return {};
-    if (disk && std::abs(position(3)) < 1e-13 && r * mass >= inner && r * mass <= outer) return {};
+    if (disk && std::hypot(n[2], v[2] / rate) < 1e-10) return refuse(KerrImageDecline::DiskPlane);
+    if (disk && std::abs(position(3)) < 1e-13 && r * mass >= inner && r * mass <= outer)
+        return refuse(KerrImageDecline::DiskPlane);
     Segment segment;
     const auto sky = [&](double u, double z) {
         return u * std::sqrt(far * far - aa * (1 - z * z)) - 1;
     };
     for (int step = 0; step < 256; ++step) {
-        if (s.w < 0 && (inner == 0 || s.u > mass / inner) && c.P(horizon) < 0 && c.P(s.u) < 0 &&
-            c.Plunges(s.u, horizon))
+        if (s.w < 0 && (innermost == 0 || s.u > mass / innermost) && c.P(horizon) < 0 &&
+            c.P(s.u) < 0 && c.Plunges(s.u, horizon))
             return KerrImageEvent{};
         // z'' = (a²-B-2a²z²)z bounds successive zeros at least pi/rate
         // apart. Keep each step well below that spacing.
         // Volume quadrature uses the accepted segments as integration
         // cells. Preserve its existing mesh and binary retries.
         double h = (volume ? .45 : .6) / rate;
-        const bool clock = disk && timing == KerrDiskTime::Retarded &&
-                           !(s.w > 0 && s.u < mass / outer && s.u < .04);
+        const bool clock = (occludes || (disk && timing == KerrDiskTime::Retarded)) &&
+                           !(s.w > 0 && s.u < mass / outermost && s.u < .04);
         if (s.w < 0) h = std::min(h, .45 * (horizon - s.u));
-        if (!(h > 0)) return {};
+        if (!(h > 0)) return refuse(KerrImageDecline::Accuracy);
         State next{};
         bool accurate = segment.Prepare(s, c, h, clock);
         if constexpr (!volume) {
@@ -446,44 +533,72 @@ template <class Visitor = std::nullptr_t>
                 next = segment.End();
                 if (next.u < horizon && c.Consistent(next)) break;
             }
-            if (attempt == 10) return {};
+            if (attempt == 10) return refuse(KerrImageDecline::Accuracy);
             accurate = segment.Retry(s, c, clock);
         }
+        const auto leave = [&](double sky_end) {
+            return Segment::Root(
+                [&](double t) { return sky(Value(segment.u, t), Value(segment.z, t)); },
+                sky(s.u, s.n[2]), sky_end);
+        };
+        // Once the clock stops the ray is beyond every object, moving out.
+        KerrOcclusion contact;
+        if constexpr (occludes) {
+            if (clock) {
+                const double sky_end = sky(next.u, next.n[2]);
+                contact =
+                    occluder->Visit(segment, sky_end <= 0 ? leave(sky_end) : 1., frequency, L);
+                if (contact.kind == KerrOcclusion::Kind::Decline)
+                    return refuse(KerrImageDecline::ObjectSearch);
+                if (contact.kind == KerrOcclusion::Kind::Opaque && step == 0 &&
+                    contact.fraction == 0)
+                    return refuse(KerrImageDecline::ObserverInObject);
+            }
+        }
+        const auto hidden = [&](double f) {
+            return occludes && contact.kind == KerrOcclusion::Kind::Opaque && contact.fraction <= f;
+        };
         if (disk && s.n[2] != 0 && (next.n[2] == 0 || (s.n[2] < 0) != (next.n[2] < 0))) {
             const double f =
                 Segment::Root([&](double t) { return Value(segment.z, t); }, s.n[2], next.n[2]);
             const auto crossing = segment.At(f);
-            if (crossing.u > 0) {
+            if (crossing.u > 0 && !hidden(f)) {
                 const double radius = mass / crossing.u;
                 if (std::min(std::abs(radius - inner), std::abs(radius - outer)) < 1e-8 * mass)
-                    return {};
+                    return refuse(KerrImageDecline::DiskPlane);
                 if (radius >= inner && radius <= outer) {
                     if (timing == KerrDiskTime::Stationary)
-                        return Endpoint(crossing, c, mass, frequency, 0, Kind::StationaryDisk);
-                    if (!clock || !(crossing.time <= 0)) return {};
-                    return Endpoint(crossing, c, mass, frequency, position(0), Kind::Disk);
+                        return finish(
+                            Endpoint(crossing, c, mass, frequency, 0, Kind::StationaryDisk));
+                    if (!clock || !(crossing.time <= 0)) return refuse(KerrImageDecline::Accuracy);
+                    return finish(Endpoint(crossing, c, mass, frequency, position(0), Kind::Disk));
                 }
+            }
+        }
+        if constexpr (occludes) {
+            if (contact.kind == KerrOcclusion::Kind::Opaque) {
+                if constexpr (volume) {
+                    if (!visit(segment, contact.fraction, frequency, L))
+                        return refuse(KerrImageDecline::Volume);
+                }
+                return finish(Endpoint(segment.At(contact.fraction), c, mass, frequency,
+                                       position(0), Kind::Object));
             }
         }
         const double sky_end = sky(next.u, next.n[2]);
         const bool escaped = sky_end <= 0;
-        double end = 1.;
-        if (escaped) {
-            end = Segment::Root(
-                [&](double t) { return sky(Value(segment.u, t), Value(segment.z, t)); },
-                sky(s.u, s.n[2]), sky_end);
-        }
+        const double end = escaped ? leave(sky_end) : 1.;
         if constexpr (volume) {
-            if (!visit(segment, end, frequency, L)) return {};
+            if (!visit(segment, end, frequency, L)) return refuse(KerrImageDecline::Volume);
         }
         if (escaped) {
             const auto hit = segment.At(end);
-            if (!(hit.w > 0)) return {};
-            return Endpoint(hit, c, mass, frequency, position(0), Kind::Sky);
+            if (!(hit.w > 0)) return refuse(KerrImageDecline::Accuracy);
+            return finish(Endpoint(hit, c, mass, frequency, position(0), Kind::Sky));
         }
         s = next;
     }
-    return {};
+    return refuse(KerrImageDecline::Accuracy);
 }
 
 }  // namespace sirius::core::relativity

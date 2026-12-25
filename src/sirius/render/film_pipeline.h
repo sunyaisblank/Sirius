@@ -2,7 +2,8 @@
 
 // Bounded film-inspired display-finishing pipeline (CPU). Ported from RDFL001A.h.
 //
-// Stages, in order: grain -> halation -> colour grade -> vignette -> bloom.
+// Stages, in order: halation -> colour grade -> vignette -> bloom -> grain.
+// Grain is last so that no filter blurs it. Halo radii are pixels at 1080 lines.
 // Each stage operates on an RGBA float framebuffer in place. FilmConfig now
 // comes from film_config.h; the legacy header also pulled in the OptiX launch
 // header solely so test code could reach FilmParamsGPU, and that include is
@@ -35,12 +36,10 @@ class FilmPipeline {
                int worker_limit = 1, bool wrap_horizontal = false) {
         RequireFrame(pixels, width, height);
 
-        if (config_.grain_enabled) {
-            ApplyGrain(pixels, width, height, frame_index, worker_limit);
-        }
+        const double scale = height / 1080.0;
 
         if (config_.halation_enabled) {
-            ApplyHalation(pixels, width, height, worker_limit, wrap_horizontal);
+            ApplyHalation(pixels, width, height, worker_limit, wrap_horizontal, scale);
         }
 
         ApplyColorGrade(pixels, width, height, worker_limit);
@@ -50,7 +49,11 @@ class FilmPipeline {
         }
 
         if (config_.bloom_enabled) {
-            ApplyBloom(pixels, width, height, worker_limit, wrap_horizontal);
+            ApplyBloom(pixels, width, height, worker_limit, wrap_horizontal, scale);
+        }
+
+        if (config_.grain_enabled) {
+            ApplyGrain(pixels, width, height, frame_index, worker_limit);
         }
 
         // Every film stage is display-referred. Additive halation and bloom
@@ -62,12 +65,13 @@ class FilmPipeline {
     }
 
     // Film grain: signal-dependent noise, sigma^2 proportional to luminance.
+    // Each value is a hash of (frame, pixel, channel): no stream to repeat,
+    // and the same frame is the same whatever the worker count.
     void ApplyGrain(float* pixels, int width, int height, std::uint32_t frame_seed,
                     int worker_limit = 1) {
         RequireFrame(pixels, width, height);
 
         core::display_detail::ForRows(width, height, worker_limit, [&](int first, int end) {
-            std::uint32_t seed = GrainSeed(frame_seed, first * width);
             for (int y = first; y < end; ++y) {
                 for (int x = 0; x < width; ++x) {
                     int idx = (y * width + x) * 4;
@@ -77,14 +81,13 @@ class FilmPipeline {
                     float b = pixels[idx + 2];
 
                     float L = 0.299f * r + 0.587f * g + 0.114f * b;
-                    float sigma = config_.grain_intensity * std::sqrt(std::max(L, 0.01f));
+                    float sigma = config_.grain_intensity * std::sqrt(std::max(L, 0.0f));
 
-                    seed = seed * 1664525u + 1013904223u;
-                    float nr = GaussianNoise(seed) * sigma;
-                    seed = seed * 1664525u + 1013904223u;
-                    float ng = GaussianNoise(seed) * sigma;
-                    seed = seed * 1664525u + 1013904223u;
-                    float nb = GaussianNoise(seed) * sigma;
+                    const std::uint64_t key = (static_cast<std::uint64_t>(frame_seed) << 32) +
+                                              3u * static_cast<std::uint64_t>(y * width + x);
+                    float nr = GaussianNoise(key) * sigma;
+                    float ng = GaussianNoise(key + 1) * sigma;
+                    float nb = GaussianNoise(key + 2) * sigma;
 
                     float corr = config_.grain_uniformity;
                     float common = (nr + ng + nb) / 3.0f;
@@ -101,12 +104,14 @@ class FilmPipeline {
     }
 
     // Halation: light scatter from the film base, red-biased highlight bloom.
+    // Art: it adds red light and is not energy conserving.
     void ApplyHalation(float* pixels, int width, int height, int worker_limit = 1,
-                       bool wrap_horizontal = false) {
+                       bool wrap_horizontal = false, double scale = 1) {
         RequireFrame(pixels, width, height);
         const double r = config_.halation_radius;
         core::AddGaussianHalo(
-            pixels, width, height, r * (r + 1) / 3, config_.halation_strength,
+            pixels, width, height, std::min(r * (r + 1) / 3 * scale * scale, 256.0 * 257),
+            config_.halation_strength,
             [&](const float* p) -> std::array<float, 3> {
                 const float luminance = .299f * p[0] + .587f * p[1] + .114f * p[2];
                 if (luminance <= config_.halation_threshold) return {};
@@ -144,9 +149,9 @@ class FilmPipeline {
                     g = FilmicCurve(g);
                     b = FilmicCurve(b);
 
-                    r = ContrastCurve(r);
-                    g = ContrastCurve(g);
-                    b = ContrastCurve(b);
+                    r = ContrastCurve(r) + config_.shadow_lift;
+                    g = ContrastCurve(g) + config_.shadow_lift;
+                    b = ContrastCurve(b) + config_.shadow_lift;
 
                     pixels[idx + 0] = std::clamp(r, 0.0f, 1.0f);
                     pixels[idx + 1] = std::clamp(g, 0.0f, 1.0f);
@@ -185,20 +190,23 @@ class FilmPipeline {
         });
     }
 
-    // Bloom: soft glow extracted from bright areas, Gaussian blurred.
+    // Bloom: light from bright areas redistributed by a Gaussian; energy conserving.
     void ApplyBloom(float* pixels, int width, int height, int worker_limit = 1,
-                    bool wrap_horizontal = false) {
+                    bool wrap_horizontal = false, double scale = 1) {
         RequireFrame(pixels, width, height);
         // Match the combined variance of three former box passes.
         const double r = config_.bloom_radius;
         core::AddGaussianHalo(
-            pixels, width, height, r * (r + 1), config_.bloom_intensity,
+            pixels, width, height, std::min(r * (r + 1) * scale * scale, 256.0 * 257),
+            std::min(config_.bloom_intensity, 1.0f),
             [&](const float* p) -> std::array<float, 3> {
-                const float excess = std::max({p[0], p[1], p[2]}) - config_.bloom_threshold;
+                // At most the whole pixel can scatter.
+                const float excess =
+                    std::min(std::max({p[0], p[1], p[2]}) - config_.bloom_threshold, 1.0f);
                 if (excess <= 0) return {};
                 return {p[0] * excess, p[1] * excess, p[2] * excess};
             },
-            worker_limit, wrap_horizontal);
+            worker_limit, wrap_horizontal, true);
     }
 
     const FilmConfig& Config() const { return config_; }
@@ -208,20 +216,6 @@ class FilmPipeline {
     }
 
   private:
-    // Skip exactly three LCG draws per preceding pixel. Squaring the
-    // affine recurrence modulo 2^32 gives each strip the serial grain seed.
-    static std::uint32_t GrainSeed(std::uint32_t frame_seed, std::uint32_t first_pixel) {
-        std::uint32_t multiplier = 1664525u;
-        std::uint32_t increment = 1013904223u;
-        std::uint32_t seed = frame_seed * multiplier + increment;
-        for (auto draws = 3u * first_pixel; draws; draws >>= 1) {
-            if (draws & 1u) seed = seed * multiplier + increment;
-            increment *= multiplier + 1u;
-            multiplier *= multiplier;
-        }
-        return seed;
-    }
-
     static void ClampDisplayLinear(float* pixels, int width, int height, int worker_limit = 1) {
         core::display_detail::ForRows(width, height, worker_limit, [&](int first, int end) {
             for (int pixel = first * width; pixel < width * end; ++pixel) {
@@ -239,12 +233,16 @@ class FilmPipeline {
         SIRIUS_PRE(width > 0 && width <= 8192 && height > 0 && height <= 8192);
     }
 
-    // Gaussian sample from a uniform seed (Box-Muller); u1 floored off 0 and 1.
-    float GaussianNoise(std::uint32_t seed) const {
-        float u1 = (seed & 0xFFFF) / 65536.0f + 1e-6f;
-        u1 = std::clamp(u1, 1e-6f, 1.0f - 1e-6f);
-        float u2 = ((seed >> 16) & 0xFFFF) / 65535.0f;
-        return std::sqrt(-2.0f * std::log(u1)) * std::cos(6.28318f * u2);
+    // Gaussian sample (Box-Muller) from a SplitMix64 hash of the counter.
+    static float GaussianNoise(std::uint64_t counter) {
+        std::uint64_t z = counter + 0x9E3779B97F4A7C15ull;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+        z ^= z >> 31;
+        // Two 24-bit uniforms, exact in fp32; u1 is in (0, 1].
+        const float u1 = static_cast<float>((z >> 40) + 1) / 16777216.0f;
+        const float u2 = static_cast<float>((z >> 8) & 0xFFFFFF) / 16777216.0f;
+        return std::sqrt(-2.0f * std::log(u1)) * std::cos(6.2831853f * u2);
     }
 
     // Filmic S-curve with toe and shoulder about the midtone point.

@@ -7,7 +7,24 @@ set(_sirius_required
     "${_sirius_install_root}/share/sirius/assets/Starfield.png"
     "${_sirius_install_root}/share/sirius/assets/Starfield.CREDIT.md"
     "${_sirius_install_root}/share/sirius/model/operating_model.json"
-    "${_sirius_install_root}/share/sirius/model/alignment_receipt.json")
+    "${_sirius_install_root}/share/sirius/model/alignment_receipt.json"
+    "${_sirius_install_root}/LICENSE"
+    "${_sirius_install_root}/THIRD_PARTY_NOTICES.md"
+    "${_sirius_install_root}/share/sirius/scripts/assemble-sequence.py"
+    "${_sirius_install_root}/share/sirius/scripts/operator_process.py"
+    "${_sirius_install_root}/share/sirius/scripts/render-sequence.py"
+    "${_sirius_install_root}/share/sirius/scripts/sequence_edit.py"
+    "${_sirius_install_root}/share/sirius/scripts/sequence_transition.py"
+    "${_sirius_install_root}/share/sirius/scripts/spherical_video.py")
+
+# The GPL package may not carry Microsoft runtime DLLs.
+file(GLOB _sirius_runtime
+    "${_sirius_install_root}/bin/msvcp*.dll"
+    "${_sirius_install_root}/bin/vcruntime*.dll"
+    "${_sirius_install_root}/bin/concrt*.dll")
+if(_sirius_runtime)
+    message(FATAL_ERROR "Sirius install invariant failed: Microsoft runtime DLLs in the volume")
+endif()
 
 if("@SIRIUS_INSTALL_HAS_VIEWER@" STREQUAL "TRUE")
     list(APPEND _sirius_required

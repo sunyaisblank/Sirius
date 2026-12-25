@@ -148,7 +148,7 @@ TEST(SpectralEmissionTest, DopplerShiftDirection) {
     EXPECT_GT(blueRatio, redRatio) << "Blue-shifted should have higher b/r ratio";
 }
 
-TEST(SpectralEmissionTest, TrueColorAppliesExactlyOneGFourthIntensityFactor) {
+TEST(SpectralEmissionTest, BolometricModeAppliesExactlyOneGFourthIntensityFactor) {
     using sirius::core::color_modes::ApplyColorMode;
     using sirius::core::color_modes::Mode;
     using sirius::core::spectral::BlackbodyToRgb;
@@ -159,7 +159,7 @@ TEST(SpectralEmissionTest, TrueColorAppliesExactlyOneGFourthIntensityFactor) {
     constexpr float temperature_scale = 50000.0f;
     const float g4 = std::pow(redshift, 4.0f);
     const auto blackbody = BlackbodyToRgb(emitted_temperature * redshift * temperature_scale);
-    const auto actual = ApplyColorMode(Mode::TrueColor, emitted_temperature, redshift,
+    const auto actual = ApplyColorMode(Mode::Bolometric, emitted_temperature, redshift,
                                        emitted_intensity, nullptr, temperature_scale);
 
     EXPECT_FLOAT_EQ(actual.r, blackbody.r * emitted_intensity * g4);

@@ -66,7 +66,7 @@ constexpr std::array<std::string_view, 24> kRequiredDimensionIds = {
     "metric_catalogue_and_declines",
 };
 
-constexpr std::array<std::string_view, 30> kRequiredCapabilityIds = {
+constexpr std::array<std::string_view, 28> kRequiredCapabilityIds = {
     "revision_bound_release_alignment",
     "polarised_thin_disk_cpu",
     "polarised_volumetric_transfer",
@@ -93,9 +93,7 @@ constexpr std::array<std::string_view, 30> kRequiredCapabilityIds = {
     "native_p2900_contracts",
     "native_p2996_reflection",
     "physical_radeon_780m_runtime",
-    "wsl2_dozen_runtime",
     "windows_native_build_and_runtime",
-    "macos_native_build_and_moltenvk",
     "physical_imax_5616x4096",
 };
 
@@ -128,15 +126,12 @@ struct ExternalProfileAuthority {
     std::string_view capability;
 };
 
-constexpr std::array<ExternalProfileAuthority, 8> kExternalProfileAuthorities = {{
-    {"macos-moltenvk", "macos_native_build_and_moltenvk"},
-    {"macos-native-build", "macos_native_build_and_moltenvk"},
+constexpr std::array<ExternalProfileAuthority, 5> kExternalProfileAuthorities = {{
     {"physical-imax-5616x4096", "physical_imax_5616x4096"},
     {"physical-radeon-780m", "physical_radeon_780m_runtime"},
     {"viewer-native-window-input", "viewer_native_window_input"},
     {"windows-native-build", "windows_native_build_and_runtime"},
     {"windows-native-vulkan", "windows_native_build_and_runtime"},
-    {"wsl2-dozen", "wsl2_dozen_runtime"},
 }};
 
 bool NonEmptyString(const nlohmann::json& object, std::string_view field) {
@@ -585,6 +580,9 @@ int InfoCommand::ShowMetrics(const GlobalOptions& globals) {
     // The identity registry is the single metric catalogue; this command has no
     // list of its own.
     const auto& registry = core::MetricRegistry();
+    const auto experimental = [](core::MetricId id) {
+        return id == core::MetricId::DeSitter || id == core::MetricId::SchwarzschildDeSitter;
+    };
 
     if (globals.json_output) {
         nlohmann::json j = nlohmann::json::array();
@@ -595,6 +593,7 @@ int InfoCommand::ShowMetrics(const GlobalOptions& globals) {
             }
             j.push_back({{"name", m.canonical_name},
                          {"aliases", aliases},
+                         {"experimental", experimental(m.id)},
                          {"parameters", m.parameters},
                          {"disk", core::ToString(core::DiskSupportFor(m.id))},
                          {"backends", {{"cpu", m.cpu_supported}, {"gpu", m.gpu_supported}}}});
@@ -606,7 +605,8 @@ int InfoCommand::ShowMetrics(const GlobalOptions& globals) {
             std::string backends =
                 m.gpu_supported ? (m.cpu_supported ? "CPU, GPU" : "GPU") : "CPU only";
             rows.push_back({m.canonical_name,
-                            std::string(m.parameters) + " [" + backends +
+                            std::string(experimental(m.id) ? "EXPERIMENTAL; " : "") +
+                                std::string(m.parameters) + " [" + backends +
                                 "; disk: " + core::ToString(core::DiskSupportFor(m.id)) + "]",
                             false});
         }

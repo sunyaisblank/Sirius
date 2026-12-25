@@ -7,6 +7,7 @@
 #include "sirius/app/platform_paths.h"
 #include "sirius/core/camera.h"
 #include "sirius/core/disk/disk_defaults.h"
+#include "sirius/core/disk/disk_thermodynamics.h"
 #include "sirius/core/feature_defaults.h"
 #include "sirius/core/metrics/registry.h"
 #include "sirius/core/postprocess.h"
@@ -87,7 +88,14 @@ void RequireKnownConfigShape(const nlohmann::json& source) {
     RequireKnownKeys(source, "config",
                      {"render", "metric", "observer", "postprocess", "backend", "volumetric",
                       "film", "motionBlur", "diskEnabled", "dopplerBeaming", "pointStarfield",
-                      "pointStarfieldConfig", "rayBundles", "colorMode"});
+                      "pointStarfieldConfig", "rayBundles", "colorMode", "diskAppearance"});
+    if (source.contains("diskAppearance")) {
+        RequireKnownKeys(
+            source.at("diskAppearance"), "diskAppearance",
+            {"eddingtonRatio", "massSolar", "colourCorrection", "colourCorrectionFactor",
+             "limbDarkening", "structureSigmaDex", "structureLifetimeOrbits", "structureCells",
+             "structureOctaves", "structureSeed"});
+    }
     if (source.contains("pointStarfieldConfig")) {
         RequireKnownKeys(
             source.at("pointStarfieldConfig"), "pointStarfieldConfig",
@@ -367,9 +375,15 @@ std::vector<std::string> ConfigLoader::Validate(const SiriusConfig& config) {
     }
 
     // Spin a/M capped at the near-extremal limit; extremal Kerr is singular.
-    if (finite(config.metric.spin, "metric.spin") &&
-        (config.metric.spin < 0 || config.metric.spin > MetricConfig::kMaxSpin)) {
-        errors.push_back("metric.spin must be between 0 and 0.998 (near-extremal limit)");
+    // The disk always orbits towards +phi, so negative spin is a retrograde disk
+    // (Bardeen, Press and Teukolsky 1972). Only Kerr carries both.
+    if (finite(config.metric.spin, "metric.spin")) {
+        if (std::abs(config.metric.spin) > MetricConfig::kMaxSpin) {
+            errors.push_back("metric.spin must be between -0.998 and 0.998 (near-extremal limit)");
+        } else if (config.metric.spin < 0 && metric_id.has_value() &&
+                   *metric_id != core::MetricId::Kerr) {
+            errors.push_back("negative metric.spin (retrograde) is represented only for Kerr");
+        }
     }
 
     constexpr double kMaxCharge = 0.999;
@@ -429,6 +443,34 @@ std::vector<std::string> ConfigLoader::Validate(const SiriusConfig& config) {
         (!default_temperature_model ||
          config.metric.disk_temperature != core::kDefaultDiskTemperatureKelvin)) {
         errors.push_back("metric temperature model and disk temperature require diskEnabled=true");
+    }
+    if (const auto& disk = config.disk_appearance; disk != DiskAppearanceConfig{}) {
+        if (!config.disk_enabled || config.volumetric.enabled)
+            errors.push_back("diskAppearance requires a thin disk");
+        if (disk.eddington_ratio != 0) {
+            const core::EddingtonDisk source{disk.mass_solar, disk.eddington_ratio,
+                                             config.metric.spin};
+            const auto kelvin = source.ReferenceTemperature();
+            if (!kelvin || *kelvin < 100.0 || *kelvin > 1.0e8)
+                errors.push_back(
+                    "diskAppearance.eddingtonRatio must be between 0.000001 and 1 with massSolar "
+                    "between 1 and 100000000000, giving 100 to 100000000 Kelvin");
+            if (!default_temperature_model ||
+                config.metric.disk_temperature != core::kDefaultDiskTemperatureKelvin)
+                errors.push_back(
+                    "diskAppearance.eddingtonRatio sets the NovikovThorne disk temperature; "
+                    "remove metric.diskTemperature and metric.temperatureModel");
+        }
+        if (disk.colour_correction != "None" && disk.colour_correction != "Fixed" &&
+            disk.colour_correction != "Done2012")
+            errors.push_back("diskAppearance.colourCorrection must be None, Fixed or Done2012");
+        if (!(disk.colour_correction_factor >= 1.0 && disk.colour_correction_factor <= 3.0))
+            errors.push_back("diskAppearance.colourCorrectionFactor must be between 1 and 3");
+        if (!disk.structure.Valid())
+            errors.push_back(
+                "diskAppearance structure needs structureSigmaDex 0 to 0.5, "
+                "structureLifetimeOrbits 0.25 to 4, structureCells 4 to 256 and "
+                "structureOctaves 1 to 6");
     }
     if (!config.disk_enabled && !config.doppler_beaming) {
         errors.push_back("dopplerBeaming is a disk-emission control and requires diskEnabled=true");
@@ -555,10 +597,11 @@ std::vector<std::string> ConfigLoader::Validate(const SiriusConfig& config) {
     }
 
     if (metric_id) {
-        if (auto issue =
-                core::SkySettingsIssue(config.observer.sky, config.observer.opposite_sky,
-                                       *metric_id, config.metric.wormhole_topology == "TwoSheet",
-                                       !config.point_starfield && config.color_mode == "TrueColor"))
+        if (auto issue = core::SkySettingsIssue(
+                config.observer.sky, config.observer.opposite_sky, *metric_id,
+                config.metric.wormhole_topology == "TwoSheet",
+                !config.point_starfield &&
+                    (config.color_mode == "TrueColor" || config.color_mode == "Bolometric")))
             errors.emplace_back(*issue);
     }
     finite(config.observer.camera_roll, "observer.cameraRoll");
@@ -699,17 +742,18 @@ std::vector<std::string> ConfigLoader::Validate(const SiriusConfig& config) {
     }
     if (config.motion_blur.enabled) {
         errors.push_back(
-            "motionBlur is not represented for the stationary axisymmetric disk: a covariant "
-            "temporal emissivity model is required before shutter integration can be enabled");
+            "motionBlur is not available for a still: the stationary disk needs a "
+            "temporal emissivity model to change over a shutter. For camera or disk-clock "
+            "motion blur use 'sirius render --sequence <file>' with a \"shutter\" entry");
     }
 
     static const std::vector<std::string> valid_color_modes = {
-        "TrueColor", "TemperatureMap", "RedshiftMap", "Narrowband", "Polarisation"};
+        "TrueColor", "Bolometric", "TemperatureMap", "RedshiftMap", "Narrowband", "Polarisation"};
     if (std::find(valid_color_modes.begin(), valid_color_modes.end(), config.color_mode) ==
         valid_color_modes.end()) {
         errors.push_back(
-            "colorMode must be one of: TrueColor, TemperatureMap, RedshiftMap, Narrowband, "
-            "Polarisation");
+            "colorMode must be one of: TrueColor, Bolometric, TemperatureMap, RedshiftMap, "
+            "Narrowband, Polarisation");
     }
     if (config.color_mode == "Narrowband") {
         errors.push_back(
@@ -739,10 +783,12 @@ std::vector<std::string> ConfigLoader::Validate(const SiriusConfig& config) {
         }
     }
 
-    static const std::vector<std::string> valid_film_presets = {"Interstellar", "SpaceOdyssey2001"};
+    static const std::vector<std::string> valid_film_presets = {"Interstellar", "SpaceOdyssey2001",
+                                                                "LiftedShadows"};
     if (std::find(valid_film_presets.begin(), valid_film_presets.end(), config.film.preset) ==
         valid_film_presets.end()) {
-        errors.push_back("film.preset must be one of: Interstellar, SpaceOdyssey2001");
+        errors.push_back(
+            "film.preset must be one of: Interstellar, SpaceOdyssey2001, LiftedShadows");
     }
     if (config.film.grain_intensity.has_value() &&
         finite(*config.film.grain_intensity, "film.grain_intensity") &&
@@ -855,7 +901,7 @@ std::optional<int> ConfigLoader::GetEnvInt(const std::string& name) {
             return value;
         } catch (...) {
             throw std::invalid_argument("invalid integer environment variable " + name + "='" +
-                                        *str + "'");
+                                        *str + "' (expected a whole number)");
         }
     }
     return std::nullopt;

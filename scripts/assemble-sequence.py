@@ -16,11 +16,12 @@ import tempfile
 import zlib
 
 from spherical_video import spherical_metadata, tag_video
-from sequence_edit import EditRanges, edit_plan, edit_windows, read_edit, source_ranges
+from sequence_edit import EditRanges, edit_plan, edit_windows, move_new, read_edit, source_ranges
 from sequence_transition import native_processor, transition_image
 
 
 PNG = b"\x89PNG\r\n\x1a\n"
+SRGB = b"\0"  # sRGB chunk payload: perceptual rendering intent.
 
 
 def chunk(output, tag, payload):
@@ -51,6 +52,12 @@ def read_images(path, fps, record=None):
         width, height = struct.unpack(">II", header[:8])
         if not width or not height or header[8:] != bytes((8, 6, 0, 0, 0)):
             raise ValueError(f"{path}: expected Sirius RGBA8")
+        # Older Sirius images carry no colour declaration.
+        position = stream.tell()
+        tag = stream.read(8)[4:]
+        stream.seek(position)
+        if tag == b"sRGB" and read_chunk(stream, b"sRGB", 1) != SRGB:
+            raise ValueError(f"{path}: unexpected sRGB rendering intent")
         animated = fps is None
         count = 1
         if animated:
@@ -196,6 +203,7 @@ def write_animation(path, header, fps, images):
     with path.open("xb") as stream:
         stream.write(PNG)
         chunk(stream, b"IHDR", header)
+        chunk(stream, b"sRGB", SRGB)
         position = stream.tell()
         chunk(stream, b"acTL", bytes(8))
         for index, pixels in enumerate(images):
@@ -268,6 +276,7 @@ def write_video(path, header, fps, images, threads, crf):
                     for count, pixels in enumerate(images, 1):
                         stream.write(PNG)
                         chunk(stream, b"IHDR", header)
+                        chunk(stream, b"sRGB", SRGB)
                         chunk(stream, b"IDAT", pixels)
                         chunk(stream, b"IEND", b"")
             except BrokenPipeError:
@@ -317,7 +326,7 @@ def assemble(pattern, output, frames, fps, append, threads, crf, edit=None, sphe
             with tempfile.TemporaryDirectory(dir=output.parent, prefix=".sirius-") as directory:
                 pending = Path(directory) / "spherical.mp4"
                 tag_video(pattern, pending, metadata)
-                os.link(pending, output)
+                move_new(pending, output)
             return
     if edit:
         processor = native_processor(blend_library) if blend_library else None
@@ -343,7 +352,7 @@ def assemble(pattern, output, frames, fps, append, threads, crf, edit=None, sphe
             tagged = pending.with_name("spherical.mp4")
             tag_video(pending, tagged, metadata)
             pending = tagged
-        os.link(pending, output)
+        move_new(pending, output)
 
 
 def frame_rate(value):

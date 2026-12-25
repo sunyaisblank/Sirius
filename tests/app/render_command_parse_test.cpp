@@ -9,14 +9,26 @@
 #include "sirius/app/cli/view_command.h"
 #include "sirius/app/config/config_loader.h"
 #include "sirius/app/config/config_schema.h"
+#include "sirius/app/config/session_config_adapter.h"
 #include "sirius/app/viewer/interactive_viewer.h"
 
 #include <gtest/gtest.h>
 
+#include "support/scoped_temporary_directory.h"
 #include <nlohmann/json.hpp>
 
+#include <atomic>
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <iterator>
 #include <limits>
+#include <mutex>
 #include <string>
+#include <thread>
+#include <tuple>
+#include <vector>
 
 namespace sirius::app::test {
 
@@ -291,6 +303,102 @@ TEST(RenderCommandParse, MetricDefaultsDoNotReplaceExplicitDiskOrLambda) {
     EXPECT_FALSE(config.disk_enabled);
 }
 
+// An invalid tile size stops each command at validation, before any render.
+TEST(RenderCommandParse, SpinAloneSelectsKerrAndRetrogradeNegatesIt) {
+    GlobalOptions globals;
+    const auto parse = [&globals](std::vector<std::string> args) {
+        RenderCommand cmd;
+        SiriusConfig config = SiriusConfig::Defaults();
+        args.insert(args.end(), {"-t", "7"});
+        EXPECT_EQ(cmd.Execute(args, globals, config), 1);
+        return config;
+    };
+    EXPECT_EQ(parse({"-a", "0.9"}).metric.name, "Kerr");
+    EXPECT_EQ(parse({"--spin", "-0.5"}).metric.name, "Kerr");
+    EXPECT_EQ(parse({"-a", "0"}).metric.name, "Schwarzschild");
+    EXPECT_EQ(parse({"-a", "0.9", "-m", "Schwarzschild"}).metric.name, "Schwarzschild");
+    for (const auto& args : {std::vector<std::string>{"--retrograde", "-a", "0.9"},
+                             std::vector<std::string>{"-a", "-0.9", "--retrograde"}}) {
+        const auto config = parse(args);
+        EXPECT_EQ(config.metric.name, "Kerr");
+        EXPECT_DOUBLE_EQ(config.metric.spin, -0.9);
+    }
+}
+
+TEST(RenderCommandParse, QualityPresetsYieldToExplicitOptionsInAnyOrder) {
+    GlobalOptions globals;
+    for (const auto& args :
+         {std::vector<std::string>{"--quality", "final", "-s", "3", "-t", "7"},
+          std::vector<std::string>{"-s", "3", "--quality", "final", "-t", "7"}}) {
+        RenderCommand cmd;
+        SiriusConfig config = SiriusConfig::Defaults();
+        EXPECT_EQ(cmd.Execute(args, globals, config), 1);
+        EXPECT_EQ(config.render.width, 3840);
+        EXPECT_EQ(config.render.height, 2160);
+        EXPECT_EQ(config.render.samples_per_pixel, 3);
+    }
+    RenderCommand cmd;
+    SiriusConfig config = SiriusConfig::Defaults();
+    EXPECT_EQ(cmd.Execute({"--quality", "best"}, globals, config), 1);
+}
+
+TEST(RenderCommandParse, CinematicKeepsExplicitValuesInAnyOrder) {
+    GlobalOptions globals;
+    nlohmann::json first;
+    for (const auto& args :
+         {std::vector<std::string>{"--exposure", "2", "--no-bloom", "--cinematic", "-t", "7"},
+          std::vector<std::string>{"--cinematic", "--exposure", "2", "--no-bloom", "-t", "7"}}) {
+        RenderCommand cmd;
+        SiriusConfig config = SiriusConfig::Defaults();
+        EXPECT_EQ(cmd.Execute(args, globals, config), 1);
+        EXPECT_FLOAT_EQ(config.postprocess.exposure, 2.0f);
+        EXPECT_FALSE(config.postprocess.enable_bloom);
+        EXPECT_FLOAT_EQ(config.postprocess.contrast, 1.1f);
+        EXPECT_TRUE(config.volumetric.enabled);
+        if (first.is_null())
+            first = config;
+        else
+            EXPECT_EQ(nlohmann::json(config), first);
+    }
+}
+
+TEST(RenderCommandParse, IntegerOptionsRejectFractionsAndBooleans) {
+    GlobalOptions globals;
+    globals.json_output = true;
+    for (const char* value : {"1.5", "true", "", "99999999999"}) {
+        RenderCommand cmd;
+        SiriusConfig config = SiriusConfig::Defaults();
+        ::testing::internal::CaptureStdout();
+        const int rc = cmd.Execute({"--samples", value}, globals, config);
+        const auto report = nlohmann::json::parse(::testing::internal::GetCapturedStdout());
+        EXPECT_EQ(rc, 1);
+        EXPECT_NE(report.at("error").get<std::string>().find("whole number"), std::string::npos);
+    }
+}
+
+#if defined(_WIN32)
+TEST(RenderCommandParse, AdmissionDemandFollowsTheResolvedSession) {
+    render::SessionConfig session;
+    session.width = 640;
+    session.height = 360;
+    session.samples_per_pixel = 16;
+    session.backend = render::RenderBackend::Cpu;
+    auto demand = SessionDemand(session);
+    EXPECT_EQ(demand.width, 640);
+    EXPECT_EQ(demand.height, 360);
+    EXPECT_EQ(demand.samples, 16);
+    EXPECT_FALSE(demand.vulkan);
+    EXPECT_GT(demand.sky_texels, 0U);
+    EXPECT_EQ(demand.catalogue_stars, 0U);
+    session.backend = render::RenderBackend::Vulkan;
+    session.point_starfield = true;
+    demand = SessionDemand(session);
+    EXPECT_TRUE(demand.vulkan);
+    EXPECT_EQ(demand.sky_texels, 0U);
+    EXPECT_EQ(demand.catalogue_stars, session.point_starfield_config.star_count);
+}
+#endif
+
 TEST(ViewCommandOperational, StrictParsingAndSessionProjection) {
     GlobalOptions globals;
     SiriusConfig config = SiriusConfig::Defaults();
@@ -512,6 +620,187 @@ TEST(ViewCommandOperational, InputStateHandlesPressRepeatReleaseMouseAndScroll) 
     EXPECT_DOUBLE_EQ(scaled_viewer.GetCameraState().r, 50.0);
     scaled_viewer.SetCameraPosition(20000.0, 1.0, 0.0);
     EXPECT_DOUBLE_EQ(scaled_viewer.GetCameraState().r, 10000.0);
+}
+
+TEST(ViewCommandOperational, SpinRenamesOnlyTheVacuumMetrics) {
+    MetricConfig metric;
+    ApplyViewSpin(metric, -0.5);
+    EXPECT_EQ(metric.name, "Kerr");
+    EXPECT_DOUBLE_EQ(metric.spin, -0.5);
+    ApplyViewSpin(metric, 0.0);
+    EXPECT_EQ(metric.name, "Schwarzschild");
+    metric.name = "KerrNewman";
+    ApplyViewSpin(metric, 0.5);
+    EXPECT_EQ(metric.name, "KerrNewman");
+
+    ViewerConfig config;
+    config.black_hole_spin = -0.5;
+    InteractiveViewer viewer;
+    EXPECT_TRUE(viewer.Initialise(config));
+    config.metric_id = core::MetricId::Schwarzschild;
+    EXPECT_FALSE(viewer.Initialise(config));
+}
+
+TEST(ViewCommandOperational, AutoPreviewsOnCpuAndLeavesThreadsFree) {
+    SiriusConfig config = SiriusConfig::Defaults();
+    EXPECT_TRUE(PreviewsOnCpu(config));
+    config.metric.name = "Kerr";
+    EXPECT_TRUE(PreviewsOnCpu(config));
+    config.ray_bundles = true;
+    EXPECT_FALSE(PreviewsOnCpu(config));
+    config.ray_bundles = false;
+    config.backend.preferred = "vulkan";
+    EXPECT_FALSE(PreviewsOnCpu(config));
+
+    EXPECT_EQ(ViewerThreads(0), 1);
+    EXPECT_EQ(ViewerThreads(2), 1);
+    EXPECT_EQ(ViewerThreads(8), 6);
+    EXPECT_EQ(ViewerThreads(32), 28);
+#if defined(_WIN32)
+    render::SessionConfig session;
+    EXPECT_FALSE(ViewerRenderDemand(session, 1).vulkan);
+    session.backend = render::RenderBackend::Vulkan;
+    EXPECT_TRUE(ViewerRenderDemand(session, 1).vulkan);
+#endif
+}
+
+TEST(ViewCommandOperational, PassSizesFollowTheRateAndAreTracedOnce) {
+    // 1920x1080: no measurement gives the 64-pixel floor; a tenth of a second
+    // at 1,296,000 samples/s is 480x270 pixels.
+    EXPECT_EQ(MotionResolution(0, 1920, 1080, 64), std::pair(64, 36));
+    EXPECT_EQ(MotionResolution(1296000, 1920, 1080, 64), std::pair(480, 270));
+    EXPECT_EQ(MotionResolution(1e12, 1920, 1080, 64), std::pair(1920, 1080));
+
+    ViewerConfig config;
+    config.preview_width = 480;
+    config.preview_height = 270;
+    EXPECT_EQ(RefinementAfter(config, 0, 0).level, 0);
+    EXPECT_EQ(RefinementAfter(config, 480, 270).level, 1);
+    const auto last = RefinementAfter(config, 1920, 1080);
+    EXPECT_EQ(last.level, 3);
+    EXPECT_EQ(last.pass, 1);
+    EXPECT_FALSE(last.complete);
+    config.samples_per_level = 1;
+    EXPECT_TRUE(RefinementAfter(config, 1920, 1080).complete);
+
+    // Unfinished tiles (alpha zero) show the previous frame.
+    std::vector<float> partial{0, 0, 0, 0, 0.5f, 0.5f, 0.5f, 1};
+    FillUnfinished(partial, 2, 1, {0.25f, 0.5f, 0.75f, 1}, 1, 1);
+    EXPECT_EQ(partial, (std::vector<float>{0.25f, 0.5f, 0.75f, 0, 0.5f, 0.5f, 0.5f, 1}));
+}
+
+// The pass renderer stands in for tracing in the three schedule tests below.
+ViewerConfig ScheduleConfig() {
+    ViewerConfig config;
+    config.preview_width = 64;
+    config.preview_height = 64;
+    config.final_width = 128;
+    config.final_height = 128;
+    config.refinement_levels = 2;
+    return config;
+}
+
+std::string FillPass(const render::SessionConfig& config, std::vector<float>& pixels) {
+    pixels.assign(static_cast<std::size_t>(config.width) * config.height * 4, 0.0f);
+    return {};
+}
+
+bool WaitUntil(const std::function<bool()>& done) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (!done()) {
+        if (std::chrono::steady_clock::now() > deadline) return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return true;
+}
+
+TEST(ViewCommandOperational, RefinementTracesEachPassOnce) {
+    InteractiveViewer viewer;
+    ASSERT_TRUE(viewer.Initialise(ScheduleConfig()));
+    std::mutex mutex;
+    std::vector<std::tuple<int, int>> passes;
+    viewer.SetPassRenderer([&](const render::SessionConfig& config, const std::function<bool()>&,
+                               std::vector<float>& pixels) {
+        std::lock_guard lock(mutex);
+        passes.emplace_back(config.width, config.samples_per_pixel);
+        return FillPass(config, pixels);
+    });
+    ASSERT_TRUE(viewer.Start());
+    EXPECT_TRUE(WaitUntil([&] { return viewer.GetRefinementState().complete; }));
+    viewer.Stop();
+    EXPECT_EQ(passes, (std::vector<std::tuple<int, int>>{{64, 1}, {128, 1}, {128, 4}}));
+}
+
+TEST(ViewCommandOperational, HeldKeyStillPublishesFrames) {
+    InteractiveViewer viewer;
+    ASSERT_TRUE(viewer.Initialise(ScheduleConfig()));
+    viewer.SetPassRenderer([](const render::SessionConfig& config, const std::function<bool()>&,
+                              std::vector<float>& pixels) {
+        // Longer than the gap between input ticks.
+        std::this_thread::sleep_for(std::chrono::milliseconds(40));
+        return FillPass(config, pixels);
+    });
+    std::atomic<int> moving_frames{0};
+    viewer.SetFrameCallback([&](const float*, int, int) {
+        if (viewer.GetRefinementState().moving) ++moving_frames;
+    });
+    viewer.ProcessKey(87, 1);  // W stays held.
+    viewer.UpdateCamera(0.016f);
+    ASSERT_TRUE(viewer.Start());
+    EXPECT_TRUE(WaitUntil([&] {
+        viewer.UpdateCamera(0.016f);
+        return moving_frames >= 3;
+    }));
+    viewer.Stop();
+}
+
+TEST(ViewCommandOperational, FailedPassKeepsTheLastPictureAndTheViewer) {
+    InteractiveViewer viewer;
+    ASSERT_TRUE(viewer.Initialise(ScheduleConfig()));
+    std::atomic<int> calls{0};
+    viewer.SetPassRenderer([&](const render::SessionConfig& config, const std::function<bool()>&,
+                               std::vector<float>& pixels) {
+        if (++calls == 2) return std::string("injected failure");
+        return FillPass(config, pixels);
+    });
+    ASSERT_TRUE(viewer.Start());
+    EXPECT_TRUE(WaitUntil([&] { return !viewer.GetLastError().empty(); }));
+    EXPECT_EQ(viewer.GetLastError(), "injected failure");
+    EXPECT_TRUE(viewer.IsRunning());
+    EXPECT_EQ(viewer.GetFrameWidth(), 64);
+    viewer.ProcessScroll(1);  // New input tries again.
+    EXPECT_TRUE(WaitUntil([&] { return viewer.GetLastError().empty(); }));
+    viewer.Stop();
+}
+
+TEST(ViewCommandOperational, SavedViewReloadsAndNeverOverwrites) {
+    const sirius::test::ScopedTemporaryDirectory directory("sirius-view");
+    SiriusConfig config = SiriusConfig::Defaults();
+    const CameraState camera{.r = 37.5, .theta = 1.1, .phi = -2.5, .fov = 42.0f};
+    const auto first = SaveView(config, camera, render::RenderBackend::Cpu, directory.path());
+    ASSERT_TRUE(first) << first.error().Description();
+    const auto read = [](const std::filesystem::path& path) {
+        std::ifstream file(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    };
+    const std::string written = read(first->config_path);
+    const auto loaded = ConfigLoader::LoadFromFile(first->config_path);
+    ASSERT_TRUE(loaded) << loaded.error().Description();
+    const auto session = MakeSessionConfig(*loaded);
+    ASSERT_TRUE(session) << session.error().Description();
+    EXPECT_DOUBLE_EQ(session->observer_distance, 37.5);
+    EXPECT_NEAR(session->observer_inclination, 1.1, 1e-12);
+    EXPECT_NEAR(session->observer_azimuth, -2.5, 1e-12);
+    EXPECT_FLOAT_EQ(session->camera_fov, 42.0f);
+    EXPECT_EQ(session->backend, render::RenderBackend::Cpu);
+    EXPECT_EQ(loaded->render.output_path, first->image_path.string());
+    EXPECT_EQ(loaded->render.samples_per_pixel, config.render.samples_per_pixel);
+
+    const auto second = SaveView(config, camera, render::RenderBackend::Cpu, directory.path());
+    ASSERT_TRUE(second) << second.error().Description();
+    EXPECT_NE(second->config_path, first->config_path);
+    EXPECT_EQ(read(first->config_path), written);
+    EXPECT_NE(RenderCommandLine(*first).find("render -o"), std::string::npos);
 }
 
 TEST(RenderCommandParse, RetiredBackendNamesAreNotRemapped) {

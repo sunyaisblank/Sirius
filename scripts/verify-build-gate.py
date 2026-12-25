@@ -4,12 +4,14 @@
 from __future__ import annotations
 
 import argparse
+import functools
 from codecs import getincrementaldecoder
 import copy
 import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -130,8 +132,13 @@ def parse_artifacts(values: list[str], option: str) -> dict[str, Path]:
                 f"{option} requires logical_name=path, got {value!r}")
         require(name not in artifacts, f"{option} repeats {name}")
         path = Path(raw_path).resolve()
-        require(path.is_file(), f"{option} artifact is missing: {path}")
-        require(path.stat().st_size > 0, f"{option} artifact is empty: {path}")
+        try:
+            status = path.stat()  # One query: each costs milliseconds on Windows.
+        except OSError:
+            status = None
+        require(status is not None and stat.S_ISREG(status.st_mode),
+                f"{option} artifact is missing: {path}")
+        require(status.st_size > 0, f"{option} artifact is empty: {path}")
         artifacts[name] = path
     return artifacts
 
@@ -240,9 +247,15 @@ def read_inventory(ctest: Path, build_dir: Path, config: str) -> tuple[dict, set
         command.extend(("-C", config))
     try:
         result = subprocess.run(command, check=True, capture_output=True, text=True)
-        document = json.loads(result.stdout)
+        return _inspect_inventory_text(result.stdout)
     except (OSError, subprocess.CalledProcessError, json.JSONDecodeError) as error:
         raise ValueError(f"could not inventory live CTest registration: {error}") from error
+
+
+@functools.lru_cache(maxsize=4)
+def _inspect_inventory_text(text: str) -> tuple[dict, set[str], str]:
+    """Identical CTest output is inspected once; callers must not alter the result."""
+    document = json.loads(text)
     names, digest = inspect_inventory(document)
     return document, names, digest
 

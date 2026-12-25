@@ -14,16 +14,16 @@ namespace sirius::app::test {
 using sirius::test::ScopedEnvironmentVariable;
 
 TEST(ConfigEnvironment, IntegerOverridesApplied) {
-    ScopedEnvironmentVariable width("SIRIUS_WIDTH", "1280");
+    ScopedEnvironmentVariable width("SIRIUS_WIDTH", "1600");
     ScopedEnvironmentVariable samples("SIRIUS_SAMPLES", "32");
 
     SiriusConfig config = SiriusConfig::Defaults();
     ASSERT_TRUE(ConfigLoader::ApplyEnvironmentOverrides(config).has_value());
 
-    EXPECT_EQ(config.render.width, 1280);
+    EXPECT_EQ(config.render.width, 1600);
     EXPECT_EQ(config.render.samples_per_pixel, 32);
     // Untouched fields keep their defaults.
-    EXPECT_EQ(config.render.height, 1080);
+    EXPECT_EQ(config.render.height, 720);
 }
 
 TEST(ConfigEnvironment, MetricOverridesApplyIdentityAwareMassDefault) {

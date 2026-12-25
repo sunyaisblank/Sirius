@@ -74,137 +74,133 @@ only `info system` and `info readiness`, emits `planned_domains` rather than
 source worktree. A successful preflight is necessary preparation, never runtime
 or image evidence.
 
-For the consolidated WSL2/Radeon/Dozen/IMAX/viewer route, compile the candidate
-without invoking the Mandatory target and keep the report outside the source:
+For the Radeon, IMAX and viewer route, compile the candidate without invoking
+the Mandatory target and keep the report outside the source:
 
-```bash
-cmake --preset linux-ci \
-  -DSIRIUS_ALIGNMENT_MODE=qualification \
+```powershell
+cmake --preset windows-msvc -DSIRIUS_ALIGNMENT_MODE=qualification `
   -DSIRIUS_REQUIRE_VULKAN_RUNTIME=ON
-cmake --build --preset linux-ci --target SiriusAlignmentGate sirius
-VK_DRIVER_FILES=/absolute/path/to/dzn_icd.x86_64.json \
-  python3 scripts/attestation_preflight.py \
-    --profile wsl2-radeon-viewer \
-    --candidate bin/linux-ci/src/sirius/app/sirius \
-    --expected-revision "$(git rev-parse HEAD)" \
-    --output out/preflight/sirius-wsl2.json
+cmake --build --preset windows-msvc --parallel 4 --target SiriusAlignmentGate sirius
+python scripts/attestation_preflight.py --profile windows-radeon-viewer `
+  --candidate bin/windows-msvc/src/sirius/app/Release/sirius.exe `
+  --expected-revision (git rev-parse HEAD) --output $env:TEMP/sirius-preflight.json
 ```
 
-The profile requires the real executing host to be WSL2 with `/dev/dxg`, an
-unambiguous integrated/discrete Radeon 780M reporting Dozen/dzn, at least the
-governed 2048 MiB render budget, a compiled viewer, `DISPLAY`, `timeout`, and
-`xdotool`. Native hosts use `--profile windows-native-vulkan` or
-`--profile macos-moltenvk`; they respectively reject Dozen and require
-MoltenVK. Omitting `--output` prints the same report to standard output.
+The profile requires native Windows, one integrated or discrete Radeon 780M
+without Dozen, at least the governed 2048 MiB render budget, a compiled viewer
+and an unlocked interactive desktop. `windows-native-vulkan` accepts any one
+physical device and also rejects Dozen. Omitting `--output` prints the report.
 
-## Physical Radeon and WSL2/Dozen
+## Physical Radeon and IMAX
 
-`scripts/validate-hardware.sh` selects one exact non-software Vulkan device and
-uses that selection for inventory, readiness, the complete test estate, the
-1920x1080 and 5616x4096 governed renders, and every precision rung. Both scenes
-disable disk emission so their structure must come from the ray-bundle-filtered,
-display-calibrated 100,000-star point catalogue; it combines that catalogue with
-a nonzero timelike camera velocity and the finite-aperture thin lens. Film
+`scripts/validate-physical.py` produces the Radeon, IMAX and viewer evidence.
+It starts from a verified `validate-native-runtime.py` record of the same clean
+revision, which supplies the complete zero-skip test estate, build gate,
+candidate, runtime identity, device inventory and transcript. The producer
+verifies that record again, requires the built candidate, its resources and the
+live Radeon 780M device and driver to equal it, and hardlinks its artifacts into
+a new bundle, so keep both on one volume.
+
+```powershell
+python scripts/validate-physical.py prepare --record <native>/attestation.json `
+  --output renders/physical/<name>
+python scripts/validate-physical.py render --output renders/physical/<name>
+python scripts/validate-physical.py viewer --output renders/physical/<name>
+python scripts/validate-physical.py seal   --output renders/physical/<name>
+python scripts/validate-physical.py status --output renders/physical/<name>
+```
+
+Nothing renders until `render` or `viewer` is given. `render` runs each precision
+rung at 512x512 (fp64 may decline only if the device lacks `shaderFloat64`),
+then the governed scene at 1920x1080 and 5616x4096 under a 2048 MiB budget. Both
+governed frames disable disk emission so their structure must come from the
+ray-bundle-filtered, display-calibrated 100,000-star point catalogue, combined
+with a nonzero timelike camera velocity and the finite-aperture thin lens. Film
 jitter and pupil position come from separate deterministic camera-sample
-dimensions; reusing the film pair for the pupil cannot satisfy the build gate.
-Mandatory host/device projection controls first require that this lens moves the metric
-launch event across its bounded rest-frame pupil and reconverges at the focus
-plane; they do not replace the physical frame. The verifier
-requires those P3/P5 semantics in the record, fully decodes both governed PNGs,
-and admits only structured RGB images at 1920 by 1080 and 5616 by 4096 under a
-2048 MiB budget. It also requires one unambiguous hashed typed-session scene
-event at each resolution to agree with every claim, including the catalogue
-seed and minimum/maximum distances in parsecs,
-one scoped source event from the retained renderer’s actual host catalogue,
-and a typed completion record proving positive camera/transport stage work on
-the selected Vulkan device. The record binds complete detector-region coverage,
-the 2048 MiB budget, actual allocation, bounded ray capacity and measured
-submission counts/times. That same render must write the admitted PNG before
-reaching `Complete`. The operational negative control obtains its valid wire
-records from the compiled C++ serializers using an exact non-render test filter;
-handwritten completion strings cannot silently drift from the producer.
-A hashed JUnit report must contain the complete green estate with no skips, agree with the CTest transcript,
-and come from the `linux-ci` profile; the hashed inventory must select the same
-device named by readiness and rendering. This rejects dimensionally valid but
-visually collapsed output as well as metadata that describes a scene or test
-state the runbook did not execute. The runbook refuses a dirty source tree so
-the attested full commit revision identifies the code that was built.
+dimensions. The verifier requires those P3/P5 semantics, fully decodes the PNGs,
+and requires one hashed typed-session scene event per resolution, the actual
+host catalogue event, and a typed completion record of retained work on the
+selected device with measured submission counts and times.
 
-Native Linux/RADV:
+Each child runs at idle priority inside a Job Object, which gives its wall time
+and peak committed memory; both enter the record. A stage is kept only after it
+succeeds and is reused only for the same revision, candidate, device and command
+with unaltered files. Resumption is per stage: an interrupted frame starts again
+from its first ray. The source tree must stay clean throughout.
 
-```bash
-SIRIUS_ATTESTATION_DOMAINS=physical-radeon-780m,physical-imax-5616x4096 \
-  scripts/validate-hardware.sh
-```
+`seal` claims `windows-native-vulkan`, plus Radeon and IMAX if every render stage
+completed, plus the viewer if its stage completed, then verifies the document
+against the clean checkout. Submit the sealed record **instead of** the native
+record it extends: admission requires each domain exactly once. The verifier
+currently demands the `linux-ci` preset for Radeon, IMAX or viewer records that
+do not also claim `windows-native-vulkan`, so seal all stages into one bundle.
 
-WSL2 through Dozen:
+### Cost
 
-```bash
-SIRIUS_ATTESTATION_DOMAINS=physical-radeon-780m,wsl2-dozen,physical-imax-5616x4096 \
-  VK_DRIVER_FILES=/absolute/path/to/dzn_icd.json \
-  scripts/validate-hardware.sh
-```
+Times are estimates extrapolated from 8 to 66 rays per second measured for the
+retained Vulkan path on the 780M on 25 December 2026, without ray bundles; no
+producer stage has yet been run. Memory figures are admission requirements from
+source, not measurements. The record holds the measured values afterwards.
 
-The Dozen domain additionally requires WSL2 to be reported and the selected
-device's Vulkan driver name or information to contain `Dozen` or `dzn`.
-Lavapipe is rejected because its device kind is software.
+| Stage | Rays | Time (estimate) | Memory | Disk (estimate) |
+|---|---|---|---|---|
+| native runtime record (prerequisite) | 0.26 million probe | 1 to 9 hours probe, plus build and full test estate (not timed) | 12 GiB free; 36 GiB job cap | 1 GiB build, under 0.2 GiB bundle |
+| `prepare`, `seal`, `status` | none | under 5 minutes | under 1 GiB | hardlinks |
+| `render`: each of three rungs | 1.05 million | 4 to 36 hours | 12 GiB free | under 2 MiB |
+| `render`: 1920x1080 | 8.3 million | 1.5 to 12 days | 12 GiB free | under 10 MiB |
+| `render`: 5616x4096 | 92 million | 16 to 133 days | 12 GiB free | under 100 MiB |
+| `viewer` | small previews | 1 to 20 minutes | 12 GiB free | under 5 MiB |
 
-## Windows and macOS
+At these rates the IMAX frame is not practical. It needs a much faster retained
+path (or a faster device); the producer does not reduce the workload. Each stage
+also refuses to start with less than 2 GiB free on the output volume.
 
-On explicit workflow dispatches and protected-branch pushes, the native CI
-matrix can emit downloadable `windows-native-build` and `macos-native-build`
-records after a clean strict qualification compilation and the exact non-render
-build-authority estate succeed. The producer derives the recorded commit
-from the tested Git checkout, requires that checkout to remain clean after the
-tests, and cross-checks it against the workflow revision; caller-provided text
-cannot name a different source. Each record also carries the configure-time
-alignment receipt, non-promoting native-build gate, gate JUnit/log, all seven
-compiled executables, all nine products, copied candidate, and current CTest
-registration. The verifier requires at least 700 governed registered tests and
-the exact nine zero-skip authority cases; it rejects any claim that this proves
-runtime or the unexecuted estate. These records do not close native Vulkan.
+## Windows
 
-Pull requests and explicit integration dispatches use the same non-render Linux,
-Windows, and macOS jobs. Pull requests compile and exercise the authority
-controls but cannot publish evidence. An explicit dispatch may additionally
-issue only the Windows/macOS compilation domains through the separate
-native-build gate. Neither path creates a Mandatory promotion receipt;
-runtime qualification requires an opted-in CI dispatch, a protected-branch
-push, or the applicable external runbook. On a clean candidate ref,
-`windows_qualification_only` runs the Windows build and Mandatory job, and
-`macos_qualification_only` runs the macOS build and MoltenVK job. Enabling both
-runs both native jobs. Use `full_qualification` by itself for the full matrix.
-The Windows job publishes its native-build record before setting up SwiftShader.
+Release qualification covers Windows only. On explicit workflow dispatches and
+protected-branch pushes, native CI can emit a downloadable
+`windows-native-build` record after a clean strict qualification compilation and
+the exact non-render build-authority estate succeed. The producer derives the
+recorded commit from the tested Git checkout, requires that checkout to remain
+clean after the tests, and cross-checks it against the workflow revision;
+caller-provided text cannot name a different source. The record also carries the
+configure-time alignment receipt, non-promoting native-build gate, gate
+JUnit/log, all seven compiled executables, all nine products, copied candidate,
+and current CTest registration. The verifier requires at least 700 governed
+registered tests and the exact nine zero-skip authority cases; it rejects any
+claim that this proves runtime or the unexecuted estate. It does not close native
+Vulkan.
+
+Pull requests and explicit integration dispatches use the same non-render Linux
+and Windows jobs. Pull requests compile and exercise the authority controls but
+cannot publish evidence. An explicit dispatch may additionally issue only the
+Windows compilation domain through the separate native-build gate. Neither path
+creates a Mandatory promotion receipt; runtime qualification requires an opted-in
+CI dispatch, a protected-branch push, or the applicable external runbook. On a
+clean candidate ref, `windows_qualification_only` runs the Windows build and
+Mandatory job. Use `full_qualification` by itself for the full matrix. The
+Windows job publishes its native-build record before setting up SwiftShader.
 After preflight, one Mandatory run records the complete CTest estate and its
-bound JUnit. The macOS job publishes its native-build receipt before provisioning
-MoltenVK.
-The runtime producer streams native build and test progress to the job console
-and records JUnit results and the gate log for verification.
+bound JUnit. The runtime producer streams native build and test progress to the
+job console and records JUnit results and the gate log for verification.
 
 `windows-native-vulkan` separately requires a native Windows host, a physical
-Vulkan device, readiness, and runtime artifacts; Dozen is expressly rejected
-for that domain. `macos-moltenvk` separately requires a native macOS host,
-physical device evidence, and a driver identity containing `MoltenVK`. Both
-runtime domains must also bind a non-skipping JUnit estate, the selected-device
-inventory, exact source revision, readiness marker, and their required native
-preset in hashed evidence. A PNG and a success boolean alone are rejected.
+Vulkan device, readiness, and runtime artifacts; Dozen is expressly rejected. It
+must also bind a non-skipping JUnit estate, the selected-device inventory, exact
+source revision, readiness marker, and the required native preset in hashed
+evidence. A PNG and a success boolean alone are rejected.
 
 Run the shared producer from a clean checkout on the native host:
 
-```text
-# Windows PowerShell
+```powershell
 python scripts/validate-native-runtime.py --expected-revision $env:GITHUB_SHA
-
-# macOS shell
-python3 scripts/validate-native-runtime.py --expected-revision "$GITHUB_SHA"
 ```
 
-When more than one physical Vulkan device is present, pass
-`--device-pattern` with an unambiguous substring. The producer chooses only one
-physical device, rejects Dozen on native Windows and non-MoltenVK drivers on
-macOS, binds that selection through inventory/readiness/tests/a small native
-Vulkan probe, rechecks the clean revision, and verifies its own record before
-reporting success.
+When more than one physical Vulkan device is present, pass `--device-pattern`
+with an unambiguous substring. The producer chooses only one physical device,
+rejects Dozen, binds that selection through inventory/readiness/tests/a small
+native Vulkan probe, rechecks the clean revision, and verifies its own record
+before reporting success.
 
 ## Native viewer input
 
@@ -219,43 +215,14 @@ execution log, and callback/frame transcript by hash. Direct calls to handlers,
 a CPU-only frame, software Vulkan, or unsupported booleans do not satisfy this
 domain.
 
-On an X11 or XWayland desktop, install `xdotool` and run:
-
-```bash
-scripts/validate-viewer.sh
-```
-
-The script checks XTEST and maps a temporary X11 client before starting the
-build. The Sirius window must be visible and own X11 keyboard focus before the
-script waits for a frame. Keyboard, drag and scroll events use XTEST.
-
-When the same clean WSL2 checkout has just completed the consolidated Radeon,
-Dozen, and IMAX hardware run, avoid rebuilding and rerunning the full estate:
-
-```bash
-SIRIUS_REUSE_QUALIFICATION_ATTESTATION=/absolute/path/to/hardware-attestation.json \
-  scripts/validate-viewer.sh
-```
-
-`reuse_qualification_evidence.py` first runs the normal attestation verifier on
-that hardware record, then requires its exact source revision, WSL2 platform,
-complete Radeon 780M/Dozen device object, qualification candidate bytes,
-alignment/Mandatory receipts, CTest registration/JUnit, and all governed product
-hashes to equal the live viewer volume. It hardlinks the sealed authority and
-upstream transcript read-only. Place the viewer output and hardware record on
-the same filesystem. Stale, circular viewer, native-Linux, wrong-driver,
-cross-device, or altered-resource reuse fails before a window is created. The
-viewer still must publish a new Vulkan frame and receive new native
-keyboard, cursor and scroll callbacks. Thus one physical qualification estate can
-support both records without reusing either domain's physical observation.
-
-The runbook requires a clean source tree and an X11 display with XTEST.
-It verifies the named physical Vulkan device and runs the complete test estate
-or reuses exact verified WSL2 hardware authority. It opens the real viewer
-and checks for a usable on-screen client area before waiting for a published
-Vulkan frame. It then delivers keyboard, pointer-drag, and scroll events
-through the host window system and exits through an Escape event. The viewer
-writes the transcript only when the runbook sets `SIRIUS_VIEWER_INPUT_TRANSCRIPT`.
+The viewer stage needs an unlocked interactive Windows desktop. It starts the
+real viewer, finds its window among the processes of its own Job Object, and
+requires a usable, uncovered client area and keyboard focus. After the first
+Vulkan frame it delivers W press and release, a pointer drag and one wheel notch
+through `SendInput`, requires a replacement tile after the scroll, and exits
+with Escape. No event is sent unless the viewer owns the foreground, so leave
+the keyboard and mouse alone. The viewer writes the transcript only when the
+producer sets `SIRIUS_VIEWER_INPUT_TRANSCRIPT`.
 
 ## Record disposition
 
@@ -272,24 +239,22 @@ the independently verified, same-revision bundles; its deterministic receipt
 is the authority consumed by release configuration and the installed runtime.
 
 An individual passing record also does not make a release aligned. Sirius
-admits a set only when all eight domains are covered exactly once and every
+admits a set only when all five domains are covered exactly once and every
 record passes this verifier for the same clean source revision. The release
 configuration command is:
 
-```bash
-cmake --preset linux-gcc \
-  -DSIRIUS_ALIGNMENT_MODE=release \
-  -DSIRIUS_REQUIRE_VULKAN_RUNTIME=ON \
-  -DSIRIUS_ATTESTATION_ROOT=/absolute/path/to/attestation-bundles
+```powershell
+cmake --preset windows-msvc -DSIRIUS_ALIGNMENT_MODE=release `
+  -DSIRIUS_REQUIRE_VULKAN_RUNTIME=ON -DSIRIUS_ATTESTATION_ROOT=C:/attestation-bundles
 ```
 
-`scripts/verify-alignment.py` derives those eight domains from the exact
+`scripts/verify-alignment.py` derives those five domains from the exact
 attestation-required capability profiles and binds the operating-model SHA-256
 into the deterministic admission receipt. The governed model is checked out as
 LF-terminated UTF-8 on every host, qualification rejects any platform-local
 CRLF model identity, and the receipt is written as explicit UTF-8/LF bytes;
 therefore the same revision, model, and admitted record set has one byte-level
-authority across Linux, Windows, and macOS.
+authority across Linux and Windows.
 Configuration fails on missing, duplicate, dirty, wrong-revision, or
 non-qualification evidence;
 it also refuses disabled tests, a weakened Mandatory/Werror/contract policy,

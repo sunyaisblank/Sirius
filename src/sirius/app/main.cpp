@@ -8,8 +8,11 @@
 #include "sirius/base/windows_workload.h"
 #endif
 
+#include <cstdlib>
 #include <exception>
 #include <iostream>
+#include <string_view>
+#include <vector>
 
 namespace {
 int RunSirius(int argc, char* argv[]) {
@@ -29,13 +32,25 @@ int RunSirius(int argc, char* argv[]) {
 int main(int argc, char* argv[]) {
 #if defined(_WIN32)
     const sirius::base::Utf8Console console;
+    // Low-impact running is a process setting, so it is taken off the command
+    // line here. The supervised worker repeats this, which is harmless.
+    std::vector<char*> args(argv, argv + argc);
+    const auto flags = std::erase_if(
+        args, [](const char* arg) { return std::string_view(arg) == "--low-impact"; });
+    const char* setting = std::getenv("SIRIUS_LOW_IMPACT");
+    if (flags || (setting && *setting && std::string_view(setting) != "0"))
+        sirius::base::EnterLowImpact();
+    argc = static_cast<int>(args.size());
+    args.push_back(nullptr);
+    argv = args.data();
     try {
         if (!sirius::app::CommandRouter{}.StartsRenderer(argc, argv)) return RunSirius(argc, argv);
     } catch (const std::exception& e) {
         std::cerr << "Error: " << e.what() << std::endl;
         return 1;
     }
-    return sirius::base::RunWindowsWorkload(argc, argv, RunSirius);
+    return sirius::base::RunWindowsWorkload(argc, argv, RunSirius, false,
+                                            sirius::base::WorkloadClass::Render);
 #else
     return RunSirius(argc, argv);
 #endif

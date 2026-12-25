@@ -9,8 +9,8 @@ module gr_disk;
 import gr_types;
 import gr_metrics;
 
-// Bolometric Liouville scaling for disk emission. Both thin and volumetric
-// render paths call this single kernel authority so g^4 is applied once.
+// Bolometric Liouville scaling for disk emission, used by the Bolometric look
+// only. ObservedDiskRadiance applies it once for thin and volumetric paths.
 public float ObservedDiskBolometricSource(float emittedSource, float redshift) {
     float g2 = redshift * redshift;
     return emittedSource * g2 * g2;
@@ -93,6 +93,8 @@ public float3 XyzD65ToLinearSrgb(float3 xyz) {
     return rgb;
 }
 
+static const float PLANCK_C2_NM_K = 1.4387768775e7f;
+
 // The wavelength-independent Planck prefactor and integration interval cancel
 // during chromaticity normalisation. Wavelength is in nm and c2 in nm K.
 public float3 BlackbodyColor(float T) {
@@ -101,10 +103,9 @@ public float3 BlackbodyColor(float T) {
     static const int kSamples = 32;
     static const float kMinimumNm = 380.0f;
     static const float kIntervalNm = 400.0f / float(kSamples);
-    static const float kPlanckC2NmK = 1.4387768775e7f;
     for (int sample = 0; sample < kSamples; ++sample) {
         float wavelengthNm = kMinimumNm + (float(sample) + 0.5f) * kIntervalNm;
-        float exponent = kPlanckC2NmK / (wavelengthNm * T);
+        float exponent = PLANCK_C2_NM_K / (wavelengthNm * T);
         float relativeRadiance =
             1.0f / (pow(wavelengthNm, 5.0f) * (exp(exponent) - 1.0f));
         xyz += Cie1931TwoDegreeFit(wavelengthNm) * relativeRadiance;
@@ -113,6 +114,61 @@ public float3 BlackbodyColor(float T) {
     float3 rgb = XyzD65ToLinearSrgb(xyz);
     rgb = max(rgb, float3(0.0f));
     return rgb / max(max(rgb.x, rgb.y), max(rgb.z, 1.0e-20f));
+}
+
+// 1/(exp(x)-1) for x > 0. The Rayleigh-Jeans end subtracts nearly equal
+// numbers in fp32, so use the series for 1-exp(-x) there. Decaying exponentials
+// underflow to a dark band rather than overflowing at the Wien end.
+// Both forms are evaluated and one is selected: AMD driver 26.12.1 returned
+// infinity from the series when it was assigned inside a branch.
+float PlanckOccupation(float x) {
+    float decay = exp(-x);
+    float y = min(x, 0.5f);
+    float series = y * (1.0f - y / 2.0f * (1.0f - y / 3.0f * (1.0f - y / 4.0f *
+                   (1.0f - y / 5.0f * (1.0f - y / 6.0f * (1.0f - y / 7.0f))))));
+    return decay / select(x < 0.5f, series, 1.0f - decay);
+}
+
+// Linear sRGB band integral on the same 32 midpoints as the host, in units
+// that keep fp32 in range: wavelengths relative to 560 nm and no SI prefactor.
+float3 VisibleBand(float T) {
+    if (T <= 0.0f) return float3(0.0f);
+    float3 xyz = float3(0.0f);
+    static const int kSamples = 32;
+    static const float kIntervalNm = 400.0f / float(kSamples);
+    for (int sample = 0; sample < kSamples; ++sample) {
+        float wavelengthNm = 380.0f + (float(sample) + 0.5f) * kIntervalNm;
+        float inverse = 560.0f / wavelengthNm;
+        float inverse2 = inverse * inverse;
+        xyz += Cie1931TwoDegreeFit(wavelengthNm) *
+               (inverse2 * inverse2 * inverse *
+                PlanckOccupation(PLANCK_C2_NM_K / (wavelengthNm * T)));
+    }
+    return max(XyzD65ToLinearSrgb(xyz), float3(0.0f));
+}
+
+// Mirrors spectral::kVisibleReferenceFloorKelvin.
+static const float VISIBLE_REFERENCE_FLOOR_KELVIN = 1000.0f;
+
+// Brightest channel of the unshifted disk at its temperature scale: the unit
+// of visible-band radiance. Constant for a scene, so volumes evaluate it once.
+public float VisibleBandPeak(float referenceKelvin) {
+    float3 rgb = VisibleBand(max(referenceKelvin, VISIBLE_REFERENCE_FLOOR_KELVIN));
+    return max(rgb.x, max(rgb.y, rgb.z));
+}
+
+// Device mirror of color_modes::ApplyColorMode for TrueColor and Bolometric.
+// A blackbody at T seen at frequency ratio g is a blackbody at gT, so the visible
+// band takes no separate power of g or T. referencePeak is unused by the
+// Bolometric look, whose hue is scaled by g^4 (T/temperatureScale)^4.
+public float3 ObservedDiskRadiance(float temperature, float gFactor, float temperatureScale,
+                                   bool bolometric, float referencePeak) {
+    if (bolometric) {
+        float emittedSource = pow(temperature / temperatureScale, 4.0f);
+        return BlackbodyColor(temperature * gFactor) *
+               ObservedDiskBolometricSource(emittedSource, gFactor);
+    }
+    return VisibleBand(temperature * gFactor) / referencePeak;
 }
 
 // --- Kerr ISCO (Bardeen et al. 1972), signed dimensionless spin ---------------

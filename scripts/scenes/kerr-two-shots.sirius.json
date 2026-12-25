@@ -1,0 +1,34 @@
+// A wide orbit, then a closer view with less spin.
+{
+  "format": "sirius-scene",
+  "version": 1,
+  "spacetime": {"metric": "Kerr", "spin": 0.95},
+  "disk": {"peak_temperature_K": 5800},
+  "sky": {"gain": 0.25},
+  "camera": {"position": {"inclination_deg": 78}},
+  "animation": {
+    "fps": 24,
+    "shots": [
+      {
+        "name": "wide",
+        "frames": 48,
+        "tracks": {
+          "camera.position.radius_M": [[0, 44, "smooth"], [47, 36]],
+          "camera.position.azimuth_deg": [[0, -20, "smooth"], [47, 10]],
+          "camera.lens.fov_deg": [[0, 48]]
+        }
+      },
+      {
+        "name": "close",
+        "frames": 48,
+        "override": {"spacetime": {"spin": 0.5}},
+        "tracks": {
+          "camera.position.radius_M": [[0, 24]],
+          "camera.position.azimuth_deg": [[0, 10, "smooth"], [47, 30]],
+          "look.exposure": [[0, 1, "smooth"], [47, 1.3]]
+        }
+      }
+    ]
+  },
+  "output": {"size": [1280, 720], "samples": 16}
+}

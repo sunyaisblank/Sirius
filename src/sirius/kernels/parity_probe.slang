@@ -55,6 +55,7 @@ static const uint OP_POINT_STAR_ANGULAR_WEIGHT = 22;
 static const uint OP_SPHERICAL_ESCAPE_EVENT = 23;
 static const uint OP_AFFINE_CLOCK = 24;
 static const uint OP_ADAPTIVE_MINIMUM_RETRY = 25;
+static const uint OP_DISK_RADIANCE = 26;
 
 // Future-directed null root used by the render kernel, repeated here only for
 // the diagnostic launch boundary. The integration below calls the production
@@ -271,6 +272,16 @@ void ComputeMain(uint3 tid: SV_DispatchThreadID) {
     } else if (opcode == OP_DISK_REDSHIFT) {
         // c0 = emitted bolometric source, c1 = redshift g.
         results[rb + 0] = ObservedDiskBolometricSource(c0, c1);
+    } else if (opcode == OP_DISK_RADIANCE) {
+        // c0 = emitted temperature (K), c1 = redshift g, c2 = disk scale (K).
+        // Visible-band radiance, then the Bolometric look.
+        float peak = VisibleBandPeak(c2);
+        float3 visible = ObservedDiskRadiance(c0, c1, c2, false, peak);
+        float3 bolometric = ObservedDiskRadiance(c0, c1, c2, true, peak);
+        [unroll] for (int channel = 0; channel < 3; ++channel) {
+            results[rb + uint(channel)] = visible[channel];
+            results[rb + uint(3 + channel)] = bolometric[channel];
+        }
     } else if (opcode == OP_VOLUME_OPACITY) {
         // p1=reference radius, p2=H, p3=tau_ref; c0=radius, c1=z.
         results[rb + 0] =

@@ -98,6 +98,18 @@ TEST(ConfigLoading, ValidateCommandUsesTheSameStrictParserAsStartup) {
     EXPECT_EQ(command.Execute({"validate", valid.Path().string()}, globals, config), 0);
 }
 
+TEST(ConfigLoading, IntegerSettingsRejectFractionsAndBooleans) {
+    for (const auto* text :
+         {R"({"render": {"width": 512.5}})", R"({"render": {"samplesPerPixel": true}})",
+          R"({"render": {"tileSize": "64"}})", R"({"volumetric": {"samples": 1.5}})"}) {
+        SCOPED_TRACE(text);
+        TemporaryConfig config(text);
+        const auto loaded = ConfigLoader::LoadFromFile(config.Path());
+        ASSERT_FALSE(loaded);
+        EXPECT_NE(loaded.error().Description().find("whole number"), std::string::npos);
+    }
+}
+
 TEST(ConfigLoading, InvalidKnownValueDeclines) {
     TemporaryConfig config(R"({"render": {"width": 64}})");
     EXPECT_FALSE(ConfigLoader::LoadFromFile(config.Path()).has_value());

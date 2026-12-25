@@ -14,9 +14,11 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <limits>
 #include <numbers>
+#include <sstream>
 #include <string>
 #include <string_view>
 
@@ -332,6 +334,16 @@ TEST(RenderSessionProbe, FilmFinishPresetsRetainUnspecifiedPresetControls) {
                     render::FilmConfig::SpaceOdyssey2001().vignette_strength);
 }
 
+TEST(RenderSessionProbe, LiftedShadowsPresetIsAcceptedAndProjected) {
+    SiriusConfig config = SiriusConfig::Defaults();
+    config.backend.preferred = "cpu";
+    config.film.enabled = true;
+    config.film.preset = "LiftedShadows";
+    const auto session = MakeSessionConfig(config);
+    ASSERT_TRUE(session) << session.error().Description();
+    EXPECT_EQ(session->film_config, render::FilmConfig::LiftedShadows());
+}
+
 TEST(RenderSessionProbe, BackendAutoResolvesByDeviceRegistryAndCapabilities) {
     sirius::test::ScopedEnvironmentVariable selector("SIRIUS_VULKAN_DEVICE", nullptr);
     sirius::test::ScopedEnvironmentVariable precision("SIRIUS_PRECISION", "fp32");
@@ -341,31 +353,33 @@ TEST(RenderSessionProbe, BackendAutoResolvesByDeviceRegistryAndCapabilities) {
     EXPECT_EQ(MakeSessionConfig(config)->backend, render::RenderBackend::Cpu)
         << "'cpu' must pin the CPU path";
 
+    // 'auto' keeps every Kerr-Schild scene on the CPU: the fast image path
+    // where it applies, otherwise the tracer that outruns the Vulkan route.
     config.backend.preferred = "auto";
-#ifdef SIRIUS_HAS_VULKAN_BACKEND
-    const auto devices = backend::EnumerateVulkanDevices();
     for (const char* mode : {"fp32", "fp32-comp", "fp64"}) {
         sirius::test::ScopedEnvironmentVariable requested("SIRIUS_PRECISION", mode);
-        bool admitted = false;
-#ifdef SIRIUS_HAS_RETAINED_COMPUTE
-        if (devices && !devices->empty()) {
-            const auto& device = devices->front();
-            admitted = std::string_view(mode) != "fp64" ||
-                       (device.supports_fp64 && device.rounds_fp64_to_nearest);
+        for (const bool point_stars : {false, true}) {
+            config.point_starfield = point_stars;
+            std::ostringstream log;
+            const auto adapted = MakeSessionConfig(config, &log);
+            ASSERT_TRUE(adapted) << adapted.error().Description();
+            EXPECT_EQ(adapted->backend, render::RenderBackend::Cpu) << mode;
+            const std::string line = log.str();
+            EXPECT_EQ(std::ranges::count(line, '\n'), 1) << line;
         }
-#endif
-        const auto adapted = MakeSessionConfig(config);
-        ASSERT_TRUE(adapted) << adapted.error().Description();
-        EXPECT_EQ(adapted->backend,
-                  admitted ? render::RenderBackend::Vulkan : render::RenderBackend::Cpu)
-            << mode << ": retained admission must preserve the precision rung";
     }
+    config.point_starfield = false;
 
-    // Legacy metrics retain their scalar precision admission: their fp32 route
-    // does not require the retained expansion's subnormal/rounding controls.
+    // A wormhole without a disk has the fast CPU path.
     config.metric.name = "Morris-Thorne";
     config.metric.mass = 0;
     config.disk_enabled = false;
+    EXPECT_EQ(MakeSessionConfig(config)->backend, render::RenderBackend::Cpu);
+
+    // Alcubierre has none, so the Vulkan kernel keeps its precision admission.
+    config.metric.name = "Alcubierre";
+#ifdef SIRIUS_HAS_VULKAN_BACKEND
+    const auto devices = backend::EnumerateVulkanDevices();
     for (const char* mode : {"fp32", "fp32-comp", "fp64"}) {
         sirius::test::ScopedEnvironmentVariable requested("SIRIUS_PRECISION", mode);
         const bool admitted = devices && !devices->empty() &&
@@ -376,25 +390,38 @@ TEST(RenderSessionProbe, BackendAutoResolvesByDeviceRegistryAndCapabilities) {
                   admitted ? render::RenderBackend::Vulkan : render::RenderBackend::Cpu)
             << "legacy precision admission changed for " << mode;
     }
-    config = SiriusConfig::Defaults();
-    config.metric.name = "Kerr";
-    config.backend.preferred = "auto";
-
-    config.volumetric.enabled = true;
-    config.volumetric.samples = 129;
-    EXPECT_EQ(MakeSessionConfig(config)->backend, render::RenderBackend::Cpu)
-        << "auto must select CPU above the Vulkan volume-sample boundary";
-    config.volumetric.enabled = false;
-    config.volumetric.samples = 64;
-
-    config.metric.name = "Reissner-Nordstrom";
-    config.disk_enabled = false;
-    EXPECT_EQ(MakeSessionConfig(config)->backend, render::RenderBackend::Cpu)
-        << "auto must resolve CPU for a metric the registry marks CPU-only";
 #else
     EXPECT_EQ(MakeSessionConfig(config)->backend, render::RenderBackend::Cpu)
         << "auto must resolve CPU when the Vulkan backend is not compiled in";
 #endif
+
+    config = SiriusConfig::Defaults();
+    config.metric.name = "Reissner-Nordstrom";
+    config.disk_enabled = false;
+    EXPECT_EQ(MakeSessionConfig(config)->backend, render::RenderBackend::Cpu)
+        << "auto must resolve CPU for a metric the registry marks CPU-only";
+}
+
+TEST(RenderSessionProbe, FastCpuImagePathFollowsTheSeparatedSkyConditions) {
+    SessionConfig scene;
+    scene.metric_id = core::MetricId::Kerr;
+    scene.black_hole_spin = 0.9;
+    EXPECT_TRUE(UsesFastCpuImagePath(scene));
+    // r = 50 M: the trace boundary is 200 M, so the kernel admits disks below 150 M.
+    scene.disk_outer_m = 180.0f;
+    EXPECT_FALSE(UsesFastCpuImagePath(scene));
+    scene.disk_outer_m = 20.0f;
+    scene.point_starfield = true;
+    EXPECT_FALSE(UsesFastCpuImagePath(scene));
+    scene.point_starfield = false;
+    scene.ray_bundles = true;
+    EXPECT_FALSE(UsesFastCpuImagePath(scene));
+    scene.ray_bundles = false;
+    scene.color_mode = core::color_modes::Mode::RedshiftMap;
+    EXPECT_FALSE(UsesFastCpuImagePath(scene));
+    scene.color_mode = core::color_modes::Mode::TrueColor;
+    scene.metric_id = core::MetricId::Alcubierre;
+    EXPECT_FALSE(UsesFastCpuImagePath(scene));
 }
 
 TEST(RenderSessionProbe, BackendAutoPreservesStrictDeviceAndPrecisionRequests) {
@@ -565,6 +592,18 @@ TEST(RenderSessionProbe, ConfigurationConversionPreservesObserverAndDiskControls
     malformed.width = 0;
     RenderSession invalid_dimensions_session;
     EXPECT_FALSE(invalid_dimensions_session.Configure(malformed));
+}
+
+TEST(RenderSessionProbe, BolometricDiskLookIsSelectedOnlyByName) {
+    SiriusConfig config = SiriusConfig::Defaults();
+    config.backend.preferred = "cpu";
+    const auto standard = MakeSessionConfig(config);
+    ASSERT_TRUE(standard.has_value()) << standard.error().Description();
+    EXPECT_EQ(standard->color_mode, core::color_modes::Mode::TrueColor);
+    config.color_mode = "Bolometric";
+    const auto named = MakeSessionConfig(config);
+    ASSERT_TRUE(named.has_value()) << named.error().Description();
+    EXPECT_EQ(named->color_mode, core::color_modes::Mode::Bolometric);
 }
 
 TEST(RenderSessionProbe, InMemoryPreviewRejectsInactiveOutputPath) {

@@ -2649,8 +2649,8 @@ bool GeodesicTracer::AccumulateVolumetricEmission(const Vec4& entry_velocity,
                 // A dark source still has the declared extinction. In
                 // particular, the Page-Thorne inner-edge buffer is not vacuum.
                 if (temperature > 0.0f) {
-                    // Relative bolometric units are fixed across thin and
-                    // volume emission; a temperature amplitude retains T^4.
+                    // Thin and volume emission share one colour law. This
+                    // bolometric term serves the modes that need it.
                     const float emitted_source = std::pow(temperature, 4.0f);
                     const double source_frequency = config_.doppler_beaming
                                                         ? emitter_transfer->frame_frequency

@@ -26,7 +26,7 @@ namespace sirius::render {
 
 // Metadata embedded in (or accompanying) an EXR file.
 struct EXRMetadata {
-    std::string software_version = "Sirius 1.0";
+    std::string software_version;  // Empty records the built Sirius version.
     std::string camera_model;
     std::string metric_type;
 
@@ -38,13 +38,12 @@ struct EXRMetadata {
 
     // Render parameters.
     int samples_per_pixel = 1;
-    double render_time_seconds = 0.0;
+    double render_time_seconds = 0.0;  // Zero omits the attribute.
 
-    // Sirius currently emits its linear working RGB values without an ACES
-    // primary conversion. State that exactly instead of attaching false ACES
-    // chromaticity metadata.
+    // Scene-linear working RGB with Rec.709 primaries and D65 white, the space
+    // the blackbody colours are computed in. The file also carries the
+    // standard chromaticities and colorInteropID attributes.
     std::string color_space = "Sirius linear RGB";
-    std::string chromaticities = "unspecified";
     std::string sequence_frame;
     std::optional<float> disk_outer_m;
 };
@@ -80,7 +79,8 @@ class EXRWriter {
         oss << "#\n";
         oss << "# Render Settings:\n";
         oss << "#   Samples Per Pixel: " << meta.samples_per_pixel << "\n";
-        oss << "#   Render Time: " << meta.render_time_seconds << " s\n";
+        if (meta.render_time_seconds > 0)
+            oss << "#   Render Time: " << meta.render_time_seconds << " s\n";
         oss << "#\n";
         oss << "# Color Space: " << meta.color_space << "\n";
 

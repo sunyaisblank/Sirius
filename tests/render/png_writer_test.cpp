@@ -260,22 +260,26 @@ TEST(PNGWriterTest, ParallelStripsProduceOneCheckedStreamWithExactRgbAndLinearAl
         const auto file = read();
         ASSERT_TRUE(encode(4));
         ASSERT_EQ(read(), file);
-        // The APNG assembler accepts precisely IHDR, a single IDAT and IEND.
+        // The APNG assembler accepts precisely IHDR, sRGB, a single IDAT and IEND.
         // stb decodes the pixels but does not enforce the zlib checksum.
         const auto word = [&](std::size_t offset) {
             std::uint32_t value = 0;
             for (int k = 0; k < 4; ++k) value = (value << 8) | file.at(offset + k);
             return value;
         };
-        ASSERT_GT(file.size(), 57u);
-        const auto length = word(33);
-        ASSERT_EQ(file.size(), static_cast<std::size_t>(length) + 57);
-        ASSERT_EQ(word(37), 0x49444154u);
-        ASSERT_EQ(word(49 + length), 0x49454e44u);
-        EXPECT_EQ(word(41 + length), mz_crc32(MZ_CRC32_INIT, file.data() + 37, length + 4));
+        ASSERT_GT(file.size(), 70u);
+        ASSERT_EQ(word(33), 1u);
+        ASSERT_EQ(word(37), 0x73524742u);  // sRGB
+        EXPECT_EQ(file[41], 0);            // Perceptual rendering intent.
+        EXPECT_EQ(word(42), mz_crc32(MZ_CRC32_INIT, file.data() + 37, 5));
+        const auto length = word(46);
+        ASSERT_EQ(file.size(), static_cast<std::size_t>(length) + 70);
+        ASSERT_EQ(word(50), 0x49444154u);
+        ASSERT_EQ(word(62 + length), 0x49454e44u);
+        EXPECT_EQ(word(54 + length), mz_crc32(MZ_CRC32_INIT, file.data() + 50, length + 4));
         std::vector<unsigned char> scanlines((width * channels + 1) * height);
         mz_ulong actual = static_cast<mz_ulong>(scanlines.size());
-        ASSERT_EQ(mz_uncompress(scanlines.data(), &actual, file.data() + 41, length), MZ_OK);
+        ASSERT_EQ(mz_uncompress(scanlines.data(), &actual, file.data() + 54, length), MZ_OK);
         EXPECT_EQ(actual, scanlines.size());
         int w = 0, h = 0, c = 0;
         const std::unique_ptr<unsigned char, decltype(&stbi_image_free)> decoded(

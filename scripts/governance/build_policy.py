@@ -23,12 +23,10 @@ FULL_QUALIFICATION_JOBS = (
     "linux-gate",
     "linux-sanitizers",
     "windows-build",
-    "macos-build",
 )
 NON_RENDER_INTEGRATION_JOBS = (
     "integration-no-render",
     "integration-windows-no-render",
-    "integration-macos-no-render",
 )
 INTEGRATION_CONTROLS = (
     "OperationalEvidence.SourceAndIdealGovernanceRejectUncoveredClaims",
@@ -194,32 +192,20 @@ def workflow_job(workflow: str, name: str) -> str | None:
 
 INTEGRATION_CONDITION = (
     "github.event_name == 'pull_request' || "
-    "(github.event_name == 'workflow_dispatch' && inputs.macos_retained_diagnostic != true "
-    "&& inputs.macos_qualification_only != true && inputs.windows_qualification_only != true)"
+    "(github.event_name == 'workflow_dispatch' && inputs.windows_qualification_only != true)"
 )
 FULL_QUALIFICATION_CONDITION = (
     "github.event_name == 'push' || "
     "(github.event_name == 'workflow_dispatch' && inputs.full_qualification == true "
-    "&& inputs.macos_retained_diagnostic != true && inputs.macos_qualification_only != true "
     "&& inputs.windows_qualification_only != true)"
 )
 WINDOWS_QUALIFICATION_CONDITION = (
     "github.event_name == 'push' || (github.event_name == 'workflow_dispatch' "
-    "&& (inputs.windows_qualification_only == true || (inputs.full_qualification == true "
-    "&& inputs.macos_qualification_only != true)) && inputs.macos_retained_diagnostic != true)"
-)
-MACOS_QUALIFICATION_CONDITION = (
-    "github.event_name == 'push' || (github.event_name == 'workflow_dispatch' "
-    "&& (inputs.macos_qualification_only == true || (inputs.full_qualification == true "
-    "&& inputs.windows_qualification_only != true)) && inputs.macos_retained_diagnostic != true)"
+    "&& (inputs.windows_qualification_only == true || inputs.full_qualification == true))"
 )
 NATIVE_QUALIFICATION_CONDITIONS = {
     "windows-build": WINDOWS_QUALIFICATION_CONDITION,
-    "macos-build": MACOS_QUALIFICATION_CONDITION,
 }
-MACOS_RETAINED_DIAGNOSTIC_CONDITION = (
-    "github.event_name == 'workflow_dispatch' && inputs.macos_retained_diagnostic == true"
-)
 # Dispatch-only build volumes are diagnostic inputs, separate from attestations.
 WINDOWS_DIAGNOSTIC_BUILD_STAGE = r"""      - name: Stage diagnostic Windows build products
         if: github.event_name == 'workflow_dispatch'
@@ -353,49 +339,6 @@ WINDOWS_DIAGNOSTIC_BUILD_UPLOAD = r"""      - name: Preserve diagnostic Windows 
           if-no-files-found: error
 """
 
-# This one-off diagnostic reuses an immutable native export. Keep its entire
-# job bounded: one provider build, four original controls and diagnostic upload.
-MACOS_RETAINED_DIAGNOSTIC_JOB = r"""    if: github.event_name == 'workflow_dispatch' && inputs.macos_retained_diagnostic == true
-    runs-on: macos-15
-    timeout-minutes: 50
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Fetch the exported executable's source identity
-        run: git fetch --no-tags --depth=1 origin 4bcd9875cd9308deabed06a5fa2f17d2321b0cbc
-      - name: Vulkan SDK + MoltenVK diagnostic runtime
-        uses: jakoch/install-vulkan-sdk-action@37effcfa045411f8bfbbda26df2fd1b3bf3436fa
-        with:
-          vulkan_version: 1.4.357.0
-          cache: true
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Fetch pinned native export and diagnostic provider sources
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          mkdir -p out/macos-moltenvk-integration
-          gh api repos/sunyaisblank/Sirius/actions/artifacts/11778215779/zip \
-            > out/macos-moltenvk-integration/export.zip
-          git fetch --no-tags origin 21f87e4806c36cd1ae9e45f912a5817d6878b774
-      - name: Build diagnostic MoltenVK and exercise original retained controls
-        run: |
-          export VK_DRIVER_FILES="$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json"
-          python3 -B scripts/macos_moltenvk_integration.py \
-            --archive out/macos-moltenvk-integration/export.zip \
-            --output out/macos-moltenvk-integration/observation
-      - name: Preserve diagnostic inputs and observations
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: sirius-macos-retained-diagnostic
-          path: |
-            out/macos-moltenvk-integration/observation
-            bin/macos/retained-diagnostic
-            bin/macos/macos-moltenvk-integration
-          if-no-files-found: error
-"""
 GATE_DIAGNOSTIC_PATHS = (
     "bin/**/generated/sirius/*gate*.json",
     "bin/**/generated/sirius/*gate*.xml",
@@ -409,53 +352,6 @@ WINDOWS_VULKAN_PREFLIGHT_DIAGNOSTIC_PATHS = (
     "bin/windows-msvc/generated/sirius/windows_vulkan_preflight.xml",
     "bin/windows-msvc/generated/sirius/windows_vulkan_preflight.log",
 )
-MACOS_RUNTIME_DIAGNOSTIC_PATHS = (
-    '${{ runner.temp }}/sirius-macos-runtime/*/native-runtime-tests.xml',
-    '${{ runner.temp }}/sirius-macos-runtime/*/native-runtime-transcript.log',
-    '${{ runner.temp }}/sirius-macos-runtime/*/native-provider-modules.json',
-    '${{ runner.temp }}/sirius-macos-runtime/*/native-provider-bindings.json',
-    '${{ runner.temp }}/sirius-macos-runtime/producer.log',
-    '${{ runner.temp }}/sirius-macos-runtime/os-version.txt',
-    '${{ runner.temp }}/sirius-macos-runtime/metal-displays.json',
-    '${{ runner.temp }}/sirius-macos-runtime/provider-route.txt',
-    'out/macos-moltenvk-integration/observation/native-provider.json',
-    'out/macos-moltenvk-integration/observation/provider-source-join.json',
-    'out/macos-moltenvk-integration/observation/toolchain/owner.json',
-    'out/macos-moltenvk-integration/observation/toolchain/*.log',
-    'out/macos-moltenvk-integration/observation/provider-build/owner.json',
-    'out/macos-moltenvk-integration/observation/provider-build/*.log',
-    'out/macos-moltenvk-integration/observation/current-candidate/*/owner.json',
-    'out/macos-moltenvk-integration/observation/current-candidate/*/*.log',
-)
-MACOS_PROVIDER_PROVISION_STEP = r"""      - name: Provision pinned custom MoltenVK for current-source qualification
-        if: success()
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch --no-tags origin 21f87e4806c36cd1ae9e45f912a5817d6878b774
-          python3 -B scripts/macos_moltenvk_provider.py --expected-revision "${{ github.sha }}"
-"""
-MACOS_RUNTIME_PRODUCER_STEP = r"""      - name: Exact native MoltenVK runtime evidence
-        if: success()
-        shell: bash
-        env:
-          CMAKE_BUILD_PARALLEL_LEVEL: 3
-        run: |
-          set -euo pipefail
-          python3 scripts/validate-native-runtime.py --expected-revision "${{ github.sha }}" --output-root "$RUNNER_TEMP/sirius-macos-runtime" 2>&1 | tee "$RUNNER_TEMP/sirius-macos-runtime/producer.log"
-"""
-MACOS_RUNTIME_PROVENANCE_STEP = r"""      - name: Record macOS graphics route
-        if: success()
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/sirius-macos-runtime"
-          sw_vers | tee "$RUNNER_TEMP/sirius-macos-runtime/os-version.txt"
-          system_profiler SPDisplaysDataType -json | tee "$RUNNER_TEMP/sirius-macos-runtime/metal-displays.json"
-          printf 'repository=%s\nrevision=%s\nrun_id=%s\nrun_attempt=%s\njob=%s\nrunner=%s\nos=%s\narch=%s\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_JOB" "$RUNNER_NAME" "$RUNNER_OS" "$RUNNER_ARCH" | tee "$RUNNER_TEMP/sirius-macos-runtime/provider-route.txt"
-"""
-
-
 def workflow_steps(job: str) -> list[str]:
     """Read the repository's fixed block-step layout without accepting aliases."""
     return re.findall(r"^      - .*?(?=^      - |\Z)", job, re.MULTILINE | re.DOTALL)
@@ -468,11 +364,10 @@ def workflow_step_field(step: str, field: str) -> list[str]:
                       normalized, re.MULTILINE)
 
 
-def gate_diagnostic_upload_valid(step: str, *, macos_runtime: bool = False,
-                                 windows_preflight: bool = False) -> bool:
+def gate_diagnostic_upload_valid(step: str, *, windows_preflight: bool = False) -> bool:
     # Keep diagnostics unable to publish an attestation or broaden their file
     # scope. Unknown fields/layouts fail closed rather than becoming exceptions.
-    paths = GATE_DIAGNOSTIC_PATHS + (MACOS_RUNTIME_DIAGNOSTIC_PATHS if macos_runtime else ())
+    paths = GATE_DIAGNOSTIC_PATHS
     if windows_preflight:
         paths += WINDOWS_VULKAN_PREFLIGHT_DIAGNOSTIC_PATHS
     pattern = (
@@ -484,19 +379,6 @@ def gate_diagnostic_upload_valid(step: str, *, macos_runtime: bool = False,
         r"          path: \|\n"
         + "".join(re.escape(f"            {path}\n") for path in paths)
         + r"          if-no-files-found: ignore\n\s*\Z"
-    )
-    return re.fullmatch(pattern, step) is not None
-
-
-def macos_runtime_upload_valid(step: str) -> bool:
-    pattern = (
-        r"\A      - name: Preserve verified MoltenVK runtime evidence\n"
-        r"        if: success\(\)\n"
-        r"        uses: actions/upload-artifact@[0-9a-f]{40}(?: +#[^\n]*)?\n"
-        r"        with:\n"
-        r"          name: sirius-macos-moltenvk-attestation\n"
-        r"          path: \$\{\{ runner\.temp \}\}/sirius-macos-runtime\n"
-        r"          if-no-files-found: error\n\s*\Z"
     )
     return re.fullmatch(pattern, step) is not None
 
@@ -525,15 +407,11 @@ def default_off_boolean_input_valid(workflow: str, name: str) -> bool:
 def integration_boundary_errors(workflow: str) -> list[str]:
     """Keep cheap integration proof distinct from promotable qualification."""
     errors: list[str] = []
-    for name in ("full_qualification", "macos_retained_diagnostic", "macos_qualification_only",
-                 "windows_qualification_only"):
+    for name in ("full_qualification", "windows_qualification_only"):
         if not default_off_boolean_input_valid(workflow, name):
             errors.append(f"CI {name} dispatch must use a default-off boolean input")
-    diagnostic = workflow_job(workflow, "macos-retained-diagnostic")
-    if (len(re.findall(r"^  macos-retained-diagnostic:\s*$", workflow, re.MULTILINE)) != 1
-            or diagnostic is None
-            or diagnostic.rstrip() != MACOS_RETAINED_DIAGNOSTIC_JOB.rstrip()):
-        errors.append("macOS retained diagnostic must keep its exact manual-only export, owner and non-promoting upload boundary")
+    if re.search(r"^    runs-on: macos", workflow, re.MULTILINE):
+        errors.append("release qualification covers Windows only; CI may not run a macOS job")
     for name in NON_RENDER_INTEGRATION_JOBS:
         integration = workflow_job(workflow, name)
         if integration is None:
@@ -562,11 +440,7 @@ def integration_boundary_errors(workflow: str) -> list[str]:
             if records_build or uploads or "RunNativeBuildEvidence" in integration:
                 errors.append("Linux integration can publish an unrepresented build domain")
         else:
-            expected_domain = (
-                "windows-native-build"
-                if name == "integration-windows-no-render"
-                else "macos-native-build"
-            )
+            expected_domain = "windows-native-build"
             steps = workflow_steps(integration)
             diagnostic_steps = [step for step in steps
                                 if workflow_step_field(step, "name")
@@ -603,7 +477,7 @@ def integration_boundary_errors(workflow: str) -> list[str]:
                 errors.append(
                     f"native build evidence is not dispatch-only inside integration: {name}"
                 )
-            platform = "windows" if expected_domain == "windows-native-build" else "macos"
+            platform = "windows"
             if (len(evidence_uploads) != 1
                     or re.findall(r"^          name: ([^\n]+)$", evidence_uploads[0],
                                   re.MULTILINE)
@@ -672,45 +546,18 @@ def integration_boundary_errors(workflow: str) -> list[str]:
         diagnostics = [step for step in workflow_steps(job)
                        if workflow_step_field(step, "name") == ["Preserve gate diagnostics"]]
         if len(diagnostics) != 1 or not gate_diagnostic_upload_valid(
-            diagnostics[0], macos_runtime=name == "macos-build",
-            windows_preflight=name == "windows-build"
+            diagnostics[0], windows_preflight=name == "windows-build"
         ):
             errors.append(f"CI full qualification does not retain bounded gate diagnostics: {name}")
-        if name in {"windows-build", "macos-build"}:
-            platform = name.removesuffix("-build")
+        if name == "windows-build":
             uploads = [step for step in workflow_steps(job)
                        if "upload-artifact@" in step and step not in diagnostics]
-            runtime_uploads = [step for step in uploads if macos_runtime_upload_valid(step)]
-            native_uploads = [step for step in uploads if step not in runtime_uploads]
-            if (len(uploads) != (2 if name == "macos-build" else 1)
-                    or len(runtime_uploads) != (1 if name == "macos-build" else 0)
-                    or len(native_uploads) != 1
-                    or re.findall(r"^          name: ([^\n]+)$", native_uploads[0], re.MULTILINE)
-                    != [f"sirius-{platform}-full-native-attestation"]
-                    or re.findall(r"^          path: ([^\n]+)$", native_uploads[0], re.MULTILINE)
-                    != [f"attestations/native-build/{platform}"]):
+            if (len(uploads) != 1
+                    or re.findall(r"^          name: ([^\n]+)$", uploads[0], re.MULTILINE)
+                    != ["sirius-windows-full-native-attestation"]
+                    or re.findall(r"^          path: ([^\n]+)$", uploads[0], re.MULTILINE)
+                    != ["attestations/native-build/windows"]):
                 errors.append(f"CI full native upload must have a distinct bounded artifact: {name}")
-        if name == "macos-build":
-            steps = workflow_steps(job)
-            producers = [step for step in steps if "validate-native-runtime.py" in step]
-            provision = [step for step in steps if "macos_moltenvk_provider.py" in step]
-            provenance = [step for step in steps
-                          if workflow_step_field(step, "name") == ["Record macOS graphics route"]]
-            if (len(provision) != 1
-                    or provision[0].rstrip() != MACOS_PROVIDER_PROVISION_STEP.rstrip()
-                    or len(producers) != 1
-                    or producers[0].rstrip() != MACOS_RUNTIME_PRODUCER_STEP.rstrip()
-                    or len(provenance) != 1
-                    or provenance[0].rstrip() != MACOS_RUNTIME_PROVENANCE_STEP.rstrip()
-                    or steps.index(provenance[0]) >= steps.index(producers[0])
-                    or steps.index(provision[0]) >= steps.index(producers[0])):
-                errors.append("macOS full qualification must provision the pinned custom provider and capture its route before the exact current-source runtime producer")
-            if (len(producers) == 1 and len(runtime_uploads) == 1
-                    and steps.index(runtime_uploads[0]) <= steps.index(producers[0])):
-                errors.append("macOS runtime upload precedes its verified producer")
-            if (len(provision) == 1 and len(native_uploads) == 1
-                    and steps.index(native_uploads[0]) >= steps.index(provision[0])):
-                errors.append("macOS native-build evidence must publish before runtime provisioning")
     return errors
 
 
@@ -754,19 +601,6 @@ def verify_integration_boundary_policy() -> None:
         + "".join(f"            {path}\n" for path in GATE_DIAGNOSTIC_PATHS)
         + "          if-no-files-found: ignore\n"
     )
-    macos_runtime_upload = """      - name: Preserve verified MoltenVK runtime evidence
-        if: success()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: sirius-macos-moltenvk-attestation
-          path: ${{ runner.temp }}/sirius-macos-runtime
-          if-no-files-found: error
-"""
-    macos_diagnostics = diagnostics.replace(
-        "          if-no-files-found: ignore\n",
-        "".join(f"            {path}\n" for path in MACOS_RUNTIME_DIAGNOSTIC_PATHS)
-        + "          if-no-files-found: ignore\n",
-    )
     windows_diagnostics = diagnostics.replace(
         "          if-no-files-found: ignore\n",
         "".join(f"            {path}\n" for path in WINDOWS_VULKAN_PREFLIGHT_DIAGNOSTIC_PATHS)
@@ -777,12 +611,6 @@ def verify_integration_boundary_policy() -> None:
         "  workflow_dispatch:\n"
         "    inputs:\n"
         "      full_qualification:\n"
-        "        type: boolean\n"
-        "        default: false\n"
-        "      macos_retained_diagnostic:\n"
-        "        type: boolean\n"
-        "        default: false\n"
-        "      macos_qualification_only:\n"
         "        type: boolean\n"
         "        default: false\n"
         "      windows_qualification_only:\n"
@@ -804,14 +632,7 @@ def verify_integration_boundary_policy() -> None:
             + (WINDOWS_DIAGNOSTIC_BUILD_STAGE + WINDOWS_DIAGNOSTIC_BUILD_UPLOAD
                if name == "integration-windows-no-render" else "")
             + (
-                native_evidence_body.format(
-                    domain=(
-                        "windows-native-build"
-                        if name == "integration-windows-no-render"
-                        else "macos-native-build"
-                    ),
-                    platform="windows" if name == "integration-windows-no-render" else "macos",
-                )
+                native_evidence_body.format(domain="windows-native-build", platform="windows")
                 + diagnostics
                 if name != "integration-no-render"
                 else ""
@@ -827,15 +648,11 @@ def verify_integration_boundary_policy() -> None:
                 "        with:\n"
                 f"          name: sirius-{name.removesuffix('-build')}-full-native-attestation\n"
                 f"          path: attestations/native-build/{name.removesuffix('-build')}\n"
-                if name in {"windows-build", "macos-build"} else ""
+                if name == "windows-build" else ""
             )
-            + (MACOS_PROVIDER_PROVISION_STEP + MACOS_RUNTIME_PROVENANCE_STEP + MACOS_RUNTIME_PRODUCER_STEP
-               + macos_runtime_upload if name == "macos-build" else "")
-            + (macos_diagnostics if name == "macos-build" else
-               windows_diagnostics if name == "windows-build" else diagnostics)
+            + (windows_diagnostics if name == "windows-build" else diagnostics)
             for name in FULL_QUALIFICATION_JOBS
         )
-        + "  macos-retained-diagnostic:\n" + MACOS_RETAINED_DIAGNOSTIC_JOB
     )
     if integration_boundary_errors(valid):
         raise RuntimeError("integration-boundary policy rejected the strict split")
@@ -891,19 +708,11 @@ def verify_integration_boundary_policy() -> None:
             "            attestations/**\n", 1),
         "diagnostic unbounded scope": valid.replace(
             "            bin/**/generated/sirius/*gate*.json\n", "            **/*\n", 1),
-        "macOS gate diagnostic build tree": valid.replace(
-            "            out/macos-moltenvk-integration/observation/provider-build/owner.json\n",
-            "            bin/macos/macos-moltenvk-integration\n", 1),
-        "macOS gate diagnostic exported provider source": valid.replace(
-            "            out/macos-moltenvk-integration/observation/provider-build/*.log\n",
-            "            out/macos-moltenvk-integration/observation/**/*.log\n", 1),
-        "macOS gate diagnostic missing child errors": valid.replace(
-            "            out/macos-moltenvk-integration/observation/provider-build/*.log\n", "", 1),
         "diagnostic missing failure guard": valid.replace(
             "        if: always()\n", "        if: success()\n", 1),
         "diagnostic extra execution": valid.replace(
             "      - name: Preserve gate diagnostics\n",
-            "      - name: Preserve gate diagnostics\n        run: ctest --preset macos\n", 1),
+            "      - name: Preserve gate diagnostics\n        run: ctest --preset linux-ci\n", 1),
         "attestation always guard": valid.replace(
             "      - if: github.event_name == 'workflow_dispatch'\n"
             "        uses: actions/upload-artifact@",
@@ -913,9 +722,6 @@ def verify_integration_boundary_policy() -> None:
         "missing runtime default": valid.replace("        default: false\n", "", 1),
         "duplicated runtime default": valid.replace(
             "        default: false\n", "        default: false\n        default: true\n", 1),
-        "missing retained diagnostic": valid.replace(
-            "  macos-retained-diagnostic:\n" + MACOS_RETAINED_DIAGNOSTIC_JOB, "", 1),
-        "duplicated retained diagnostic": valid + "  macos-retained-diagnostic:\n" + MACOS_RETAINED_DIAGNOSTIC_JOB,
     }
     for condition in (
         "true",
@@ -923,7 +729,7 @@ def verify_integration_boundary_policy() -> None:
         "github.event_name == 'push' || inputs.full_qualification == true",
         "github.event_name == 'push' || github.event_name == 'pull_request'",
         "github.event_name == 'push' || github.event_name == 'workflow_dispatch'",
-        "github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.macos_retained_diagnostic != true)",
+        "github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.windows_qualification_only != true)",
         "github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full_qualification == true)",
     ):
         mutations[condition] = valid.replace(FULL_QUALIFICATION_CONDITION, condition, 1)
@@ -933,11 +739,7 @@ def verify_integration_boundary_policy() -> None:
         mutations[f"{name} only dispatch skips its native qualification"] = valid.replace(
             f"  {name}:\n    if: {condition}",
             f"  {name}:\n    if: {FULL_QUALIFICATION_CONDITION}", 1)
-    mutations["Windows-only dispatch runs macOS qualification"] = valid.replace(
-        MACOS_QUALIFICATION_CONDITION,
-        MACOS_QUALIFICATION_CONDITION.replace(" && inputs.windows_qualification_only != true", ""),
-        1,
-    )
+    mutations["retired macOS job"] = valid + "  macos-build:\n    runs-on: macos-15\n"
     mutations["Windows qualification input defaults on"] = valid.replace(
         "      windows_qualification_only:\n        type: boolean\n        default: false\n",
         "      windows_qualification_only:\n        type: boolean\n        default: true\n",
@@ -946,93 +748,27 @@ def verify_integration_boundary_policy() -> None:
     for condition in (
         "true",
         "github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'",
-        "github.event_name == 'pull_request' && inputs.macos_retained_diagnostic != true",
+        "github.event_name == 'pull_request' && inputs.windows_qualification_only != true",
     ):
         mutations["integration boundary " + condition] = valid.replace(
             INTEGRATION_CONDITION, condition, 1)
-    diagnostic_input = (
-        "      macos_retained_diagnostic:\n"
+    boolean_input = (
+        "      full_qualification:\n"
         "        type: boolean\n"
         "        default: false\n"
     )
     for description, replacement in {
-        "default on": diagnostic_input.replace("default: false", "default: true"),
-        "string type": diagnostic_input.replace("type: boolean", "type: string"),
-        "missing default": diagnostic_input.replace("        default: false\n", ""),
-        "duplicate default": diagnostic_input + "        default: false\n",
+        "default on": boolean_input.replace("default: false", "default: true"),
+        "string type": boolean_input.replace("type: boolean", "type: string"),
+        "missing default": boolean_input.replace("        default: false\n", ""),
+        "duplicate default": boolean_input + "        default: false\n",
         "missing input": "",
-        "duplicate input": diagnostic_input * 2,
+        "duplicate input": boolean_input * 2,
     }.items():
-        mutations["retained diagnostic input " + description] = valid.replace(
-            diagnostic_input, replacement, 1)
-    diagnostic_mutations = {
-        "unconditional dispatch": (MACOS_RETAINED_DIAGNOSTIC_CONDITION, "github.event_name == 'workflow_dispatch'"),
-        "non-manual escape": (MACOS_RETAINED_DIAGNOSTIC_CONDITION, "inputs.macos_retained_diagnostic == true"),
-        "PR execution": (MACOS_RETAINED_DIAGNOSTIC_CONDITION, "github.event_name == 'pull_request' || inputs.macos_retained_diagnostic == true"),
-        "wrong runner": ("    runs-on: macos-15", "    runs-on: macos-15-large"),
-        "unbounded timeout": ("    timeout-minutes: 50", "    timeout-minutes: 180"),
-        "write permission": ("      actions: read", "      actions: write"),
-        "wrong source": ("origin 4bcd9875cd9308deabed06a5fa2f17d2321b0cbc", "origin main"),
-        "wrong export": ("artifacts/11778215779/zip", "artifacts/1/zip"),
-        "wrong provider source": ("origin 21f87e4806c36cd1ae9e45f912a5817d6878b774", "origin main"),
-        "native compiler proxy": ("scripts/macos_moltenvk_integration.py", "scripts/diagnose-macos-retained.py"),
-        "different provider entry point": ("scripts/macos_moltenvk_integration.py", "scripts/macos_metal_probe.py"),
-        "wrong SDK": ("vulkan_version: 1.4.357.0", "vulkan_version: latest"),
-        "preparation only": ("python3 -B scripts/macos_moltenvk_integration.py", "python3 -B scripts/macos_moltenvk_integration.py --prepare-only"),
-        "rebuild": ("    steps:\n", "    steps:\n      - run: cmake --build --preset macos\n"),
-        "full estate": ("    steps:\n", "    steps:\n      - run: ctest --preset macos\n"),
-        "promotion": ("    steps:\n", "    steps:\n      - run: python3 scripts/verify-attestation.py --record-build\n"),
-        "attestation artifact": ("name: sirius-macos-retained-diagnostic", "name: sirius-macos-moltenvk-attestation"),
-        "unbounded upload": ("            bin/macos/retained-diagnostic", "            attestations/**"),
-        "failure data discarded": ("        if: always()", "        if: success()"),
-        "missing data accepted": ("if-no-files-found: error", "if-no-files-found: ignore"),
-        "extra execution": ("          if-no-files-found: error\n", "          if-no-files-found: error\n      - run: echo bypass\n"),
-    }
-    for description, (before, after) in diagnostic_mutations.items():
-        mutations["retained diagnostic " + description] = valid.replace(
-            MACOS_RETAINED_DIAGNOSTIC_JOB,
-            MACOS_RETAINED_DIAGNOSTIC_JOB.replace(before, after, 1), 1)
-    for platform in ("windows", "macos"):
-        mutations[f"{platform} full/integration artifact collision"] = valid.replace(
-            f"name: sirius-{platform}-full-native-attestation",
-            f"name: sirius-{platform}-native-attestation", 1)
-    runtime_mutations = {
-        "missing custom provider provision": (MACOS_PROVIDER_PROVISION_STEP, ""),
-        "wrong custom provider source": (MACOS_PROVIDER_PROVISION_STEP,
-            MACOS_PROVIDER_PROVISION_STEP.replace("21f87e4806c36cd1ae9e45f912a5817d6878b774", "0" * 40)),
-        "export reuse as current-source provider": (MACOS_PROVIDER_PROVISION_STEP,
-            MACOS_PROVIDER_PROVISION_STEP.replace("macos_moltenvk_provider.py", "macos_moltenvk_integration.py")),
-        "provider SDK mutation": (MACOS_PROVIDER_PROVISION_STEP,
-            MACOS_PROVIDER_PROVISION_STEP + '          cp custom.dylib "$VULKAN_SDK/lib/libMoltenVK.dylib"\n'),
-        "missing custom provider evidence": ("            out/macos-moltenvk-integration/observation\n", ""),
-        "missing explicit producer pipefail": (
-            MACOS_RUNTIME_PRODUCER_STEP,
-            MACOS_RUNTIME_PRODUCER_STEP.replace("          set -euo pipefail\n", "", 1)),
-        "producer disabled guard": ("      - name: Exact native MoltenVK runtime evidence\n        if: success()", "      - name: Exact native MoltenVK runtime evidence\n        if: false"),
-        "missing producer": (MACOS_RUNTIME_PRODUCER_STEP, ""),
-        "producer self-test": ("validate-native-runtime.py --expected-revision", "validate-native-runtime.py --self-test --expected-revision"),
-        "wrong expected revision": (MACOS_RUNTIME_PRODUCER_STEP,
-            MACOS_RUNTIME_PRODUCER_STEP.replace('--expected-revision "${{ github.sha }}"', '--expected-revision "stale"', 1)),
-        "missing expected revision": (MACOS_RUNTIME_PRODUCER_STEP,
-            MACOS_RUNTIME_PRODUCER_STEP.replace(' --expected-revision "${{ github.sha }}"', "", 1)),
-        "provision wrong expected revision": (MACOS_PROVIDER_PROVISION_STEP,
-            MACOS_PROVIDER_PROVISION_STEP.replace('--expected-revision "${{ github.sha }}"', '--expected-revision "stale"', 1)),
-        "provision missing expected revision": (MACOS_PROVIDER_PROVISION_STEP,
-            MACOS_PROVIDER_PROVISION_STEP.replace(' --expected-revision "${{ github.sha }}"', "", 1)),
-        "wrong output root": ('--output-root "$RUNNER_TEMP/sirius-macos-runtime"', '--output-root "$RUNNER_TEMP"'),
-        "unbounded parallel build": ("CMAKE_BUILD_PARALLEL_LEVEL: 3", "CMAKE_BUILD_PARALLEL_LEVEL: 8"),
-        "suppressed producer failure": ('2>&1 | tee "$RUNNER_TEMP/sirius-macos-runtime/producer.log"', '2>&1 | tee "$RUNNER_TEMP/sirius-macos-runtime/producer.log" || true'),
-        "producer without pipefail shell": ("        shell: bash\n        env:", "        shell: sh\n        env:"),
-        "missing route capture": (MACOS_RUNTIME_PROVENANCE_STEP, ""),
-        "missing runtime upload": (macos_runtime_upload, ""),
-        "runtime publication on failure": ("      - name: Preserve verified MoltenVK runtime evidence\n        if: success()", "      - name: Preserve verified MoltenVK runtime evidence\n        if: always()"),
-        "runtime artifact collision": ("name: sirius-macos-moltenvk-attestation", "name: sirius-macos-full-native-attestation"),
-        "unbounded runtime upload": ("          path: ${{ runner.temp }}/sirius-macos-runtime", "          path: ${{ runner.temp }}"),
-        "missing runtime failure JUnit": ("            " + MACOS_RUNTIME_DIAGNOSTIC_PATHS[0] + "\n", ""),
-        "missing producer console log": ("            " + MACOS_RUNTIME_DIAGNOSTIC_PATHS[5] + "\n", ""),
-    }
-    for description, (before, after) in runtime_mutations.items():
-        mutations["macOS " + description] = valid.replace(before, after, 1)
+        mutations["dispatch input " + description] = valid.replace(boolean_input, replacement, 1)
+    mutations["windows full/integration artifact collision"] = valid.replace(
+        "name: sirius-windows-full-native-attestation",
+        "name: sirius-windows-native-attestation", 1)
     for path in WINDOWS_VULKAN_PREFLIGHT_DIAGNOSTIC_PATHS:
         mutations["Windows missing preflight " + path] = valid.replace(
             "            " + path + "\n", "", 1)
@@ -1041,17 +777,6 @@ def verify_integration_boundary_policy() -> None:
         "            bin/windows-msvc/generated/sirius/**\n", 1)
     mutations["preflight diagnostics in integration job"] = valid.replace(
         diagnostics, windows_diagnostics, 1)
-    mutations["macOS provider can block native build evidence"] = valid.replace(
-        MACOS_PROVIDER_PROVISION_STEP, "", 1).replace(
-        f"  macos-build:\n    if: {MACOS_QUALIFICATION_CONDITION}\n    steps:\n",
-        f"  macos-build:\n    if: {MACOS_QUALIFICATION_CONDITION}\n    steps:\n"
-        + MACOS_PROVIDER_PROVISION_STEP, 1)
-    mutations["macOS provision after current-source runtime"] = valid.replace(
-        MACOS_PROVIDER_PROVISION_STEP, "", 1).replace(
-        MACOS_RUNTIME_PRODUCER_STEP, MACOS_RUNTIME_PRODUCER_STEP + MACOS_PROVIDER_PROVISION_STEP, 1)
-    mutations["macOS upload before producer"] = valid.replace(
-        MACOS_RUNTIME_PRODUCER_STEP + macos_runtime_upload,
-        macos_runtime_upload + MACOS_RUNTIME_PRODUCER_STEP, 1)
     for description, mutated in mutations.items():
         if mutated == valid or not integration_boundary_errors(mutated):
             raise RuntimeError(f"integration-boundary policy accepted {description}")
@@ -1271,7 +996,7 @@ def verify_native_runtime_preflight_policy(source: str) -> None:
         "missing test executable": source.replace('    "sirius_backend_tests",\n', "", 1),
         "Mandatory target in compile stage": source.replace('    "SiriusAlignmentGate",\n',
             '    "RunMandatoryTests",\n', 1),
-        "wrong profile": source.replace("profile=profile.domain", 'profile="macos-moltenvk"', 1),
+        "wrong profile": source.replace("profile=profile.domain", 'profile="windows-native-build"', 1),
         "wrong candidate": source.replace("candidate=binary", 'candidate=Path("other")', 1),
         "unbound revision": source.replace("expected_revision=revision", "expected_revision=None", 1),
         "ignored requested device": source.replace("device_pattern=args.device_pattern", "device_pattern=None", 1),
@@ -1293,154 +1018,6 @@ def verify_native_runtime_preflight_policy(source: str) -> None:
     for label, invalid in mutations.items():
         if invalid == source or not native_runtime_preflight_errors(invalid):
             raise RuntimeError("native runtime preflight policy accepted " + label)
-
-
-def native_provider_binding_errors(source: str) -> list[str]:
-    """Require actual current-source/provider binding around the original gates."""
-    try:
-        tree = ast.parse(source)
-        function = next(node for node in tree.body if isinstance(node, ast.FunctionDef)
-                        and node.name == "write_runtime_attestation")
-    except (SyntaxError, StopIteration):
-        return ["native provider binding producer is malformed"]
-    same = lambda node, expression: ast.dump(node) == ast.dump(ast.parse(expression, mode="eval").body)
-    statements = function.body
-    guards = [node for node in statements if isinstance(node, ast.If)]
-    def guarded(condition: str, marker: str) -> list[ast.If]:
-        return [node for node in guards if same(node.test, condition)
-                and marker in ast.unparse(node)]
-    setup = guarded('profile.platform == "macos"', "native_provider.load(revision)")
-    binding = guarded("provider is not None", "native_provider.bind_candidate(")
-    authority = guarded("provider is not None", "native_provider.verify_binding(provider, provider_binding, revision)")
-    frame = guarded("provider is not None", "native_provider.bind_frame(provider, provider_binding, revision, render_output, output)")
-    runs = [node for node in statements if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
-            and isinstance(node.value.func, ast.Name) and node.value.func.id == "run"]
-    errors = []
-    if (len(setup) != 1 or len(binding) != 1 or len(authority) != 2 or len(frame) != 1
-            or len(runs) < 3 or not setup[0].lineno < runs[0].lineno < runs[1].lineno
-            < binding[0].lineno < runs[2].lineno < authority[0].lineno < frame[0].lineno < authority[1].lineno):
-        errors.append("native current-source provider setup/binding/continuity must surround all original runtime gates")
-    if len(setup) == 1:
-        expected = ast.parse('''if profile.platform == "macos":
-    import macos_moltenvk_provider as native_provider
-    provider = native_provider.load(revision)
-    native_provider.activate(provider)
-''').body[0]
-        if ast.dump(setup[0]) != ast.dump(expected):
-            errors.append("native provider must activate its verified current-revision receipt on macOS only")
-    if len(binding) == 1:
-        expected = ast.parse('''if provider is not None:
-    provider_binding = native_provider.bind_candidate(provider, revision, binary,
-        ROOT / "bin/macos/tests/backend/sirius_backend_tests", preflight, environment, output)
-''').body[0]
-        if ast.dump(binding[0]) != ast.dump(expected):
-            errors.append("native provider must bind the current app/backend and original exact preflight")
-    calls = [node for node in ast.walk(function) if isinstance(node, ast.Call)]
-    frame_runs = [node for node in calls if isinstance(node.func, ast.Name) and node.func.id == "run_frame"
-                  and node.args and isinstance(node.args[0], ast.List)
-                  and any(isinstance(item, ast.Constant) and item.value == "render" for item in node.args[0].elts)]
-    frame_env = guarded("provider is not None", "render_environment['DYLD_PRINT_LIBRARIES'] = '1'")
-    frame_arguments = {
-        "environment": "render_environment",
-        "transcript": "transcript_path",
-        "header": "transcript_header",
-    }
-    if (len(frame_runs) != 1 or len(frame_env) != 1
-            or not all(any(keyword.arg == argument and same(keyword.value, value)
-                           for keyword in frame_runs[0].keywords)
-                       for argument, value in frame_arguments.items())):
-        errors.append("original native frame must retain actual provider loaded-image observation")
-    if ('native_provider.bundle_proofs(provider, provider_binding, revision, output)' not in source
-            or '*provider_artifacts,' not in source):
-        errors.append("native provider auxiliary proof bundle must be bound by the existing artifacts hash map")
-    if "native_provider_self_test()" not in source or "verify_native_provider_policy(" not in source:
-        errors.append("native producer omits portable provider/source controls")
-    return errors
-
-
-def native_provider_source_errors(provider: str, owner: str) -> list[str]:
-    """Small source contracts for shared owner reuse and exported-product separation."""
-    errors = []
-    try:
-        tree, owner_tree = ast.parse(provider), ast.parse(owner)
-        functions = {node.name: node for node in tree.body if isinstance(node, ast.FunctionDef)}
-        owner_functions = {node.name: node for node in owner_tree.body if isinstance(node, ast.FunctionDef)}
-        owner_call = owner_functions["run_owned"]
-        owner_test = owner_functions["owner_self_test"]
-        source_state = owner_functions["source_state"]
-        strict = functions["strict_source_snapshot"]
-        imports = [node for node in tree.body if isinstance(node, (ast.Import, ast.ImportFrom))]
-        require_lazy = functions["diagnostic"]
-    except (SyntaxError, KeyError):
-        return ["native provider or mature owner source authority is missing/malformed"]
-    for function in (owner_call, owner_test):
-        keywords = dict(zip((node.arg for node in function.args.kwonlyargs), function.args.kw_defaults))
-        default = keywords.get("source_snapshot")
-        if not isinstance(default, ast.Constant) or default.value is not None:
-            errors.append("shared owner source callback must default to the original diagnostic predicate")
-    if ('observe_source = source_state if source_snapshot is None else source_snapshot' not in owner
-            or 'source = observe_source()' not in owner
-            or 'unchanged = before == after and observe_source() == source' not in owner
-            or 'source_snapshot=source_snapshot' not in ast.unparse(owner_test)):
-        errors.append("shared owner does not retain before/after default and explicit source checks")
-    whitelist = {".github/workflows/ci.yml", "scripts/diagnose-macos-retained.py",
-                 "scripts/governance/build_policy.py", "scripts/macos_metal_probe.py",
-                 "scripts/macos_moltenvk_integration.py", "scripts/macos_vulkan_identity.py",
-                 "scripts/validate-native-runtime.py", "scripts/macos_moltenvk_provider.py", "README.md"}
-    sets = [node for node in ast.walk(source_state) if isinstance(node, ast.Set)]
-    if (len(sets) != 1 or ast.literal_eval(sets[0]) != whitelist
-            or 'changes <= ' not in ast.unparse(source_state)
-            or 'candidate_revision' not in ast.unparse(source_state)
-            or 'SOURCE' not in ast.unparse(source_state)):
-        errors.append("exported-product diagnostic source scope exceeds the explicit nine runner/documentation paths")
-    if any("macos_moltenvk_integration" in ast.unparse(node) or "resource" in ast.unparse(node) for node in imports):
-        errors.append("native provider imports the Darwin owner outside its lazy macOS path")
-    if ('importlib.import_module(\'macos_moltenvk_integration\')' not in ast.unparse(require_lazy)
-            or 'sys.platform' not in ast.unparse(require_lazy)):
-        errors.append("native provider lacks its bounded lazy native import")
-    if ('revision == expected_revision and status == \'\'' not in ast.unparse(strict)
-            or '--untracked-files=normal' not in ast.unparse(strict)):
-        errors.append("production owner source predicate does not bind exact clean current HEAD")
-    for marker in ('source_snapshot=lambda: strict_source_snapshot(revision)',
-                   'payload, payload_inputs = d.stage_payload(OUTPUT)',
-                   'd.verify_payload(payload)', 'd.tool_inputs(tools)',
-                   'verify_pins(receipt["sealed_inputs"])', 'd.loaded_join(inventory_folder, driver, loader)',
-                   'd.common.macho_modules(backend)', 'custom["device"]["pipeline_cache_uuid"].startswith(d.CONTENT_ID[:8])',
-                   'stock_sdk_modified=False', 'content_id_is_git_provenance=False'):
-        if marker not in provider:
-            errors.append("native provider omits existing source/tool/load/cache boundary: " + marker)
-    if provider.count("source_snapshot=lambda: strict_source_snapshot(revision)") != 2:
-        errors.append("both production owner routes must use the exact clean current-source callback")
-    if any(marker in provider for marker in ('common.prepare(', 'common.source_state(', 'd.main(', 'common.CASES')):
-        errors.append("current-source provisioner reuses the diagnostic executable/source predicate or control loop")
-    return errors
-
-
-def verify_native_provider_policy(producer: str, provider: str, owner: str) -> None:
-    if native_provider_binding_errors(producer) or native_provider_source_errors(provider, owner):
-        raise RuntimeError("native provider source policy rejected its valid current-source route")
-    mutations = (
-        (producer.replace("*provider_artifacts,", "", 1), provider, owner),
-        (producer.replace('native_provider.load(revision)', 'native_provider.load(None)', 1), provider, owner),
-        (producer.replace('native_provider.activate(provider)', 'pass', 1), provider, owner),
-        (producer.replace('preflight, environment, output,', 'None, environment, output,', 1), provider, owner),
-        (producer.replace('native_provider.verify_binding(provider, provider_binding, revision)', 'pass', 1), provider, owner),
-        (producer.replace('native_provider.bind_frame(provider, provider_binding, revision, render_output, output)', 'pass', 1), provider, owner),
-        (producer.replace('environment=render_environment,', 'environment=environment,', 1), provider, owner),
-        (producer.replace('transcript=transcript_path,', 'transcript=frame_path,', 1), provider, owner),
-        (producer, provider.replace('revision == expected_revision and status == ""', 'True', 1), owner),
-        (producer, provider.replace('payload, payload_inputs = d.stage_payload(OUTPUT)', 'payload, payload_inputs = d.common.prepare(OUTPUT)', 1), owner),
-        (producer, provider.replace('source_snapshot=lambda: strict_source_snapshot(revision)', 'source_snapshot=None', 1), owner),
-        (producer, provider, owner.replace('seconds=300, source_snapshot=None', 'seconds=300, source_snapshot=source_state', 1)),
-        (producer, provider, owner.replace('observe_source = source_state if source_snapshot is None else source_snapshot',
-                                            'observe_source = source_snapshot', 1)),
-        (producer, provider, owner.replace('"README.md"},', '"README.md", "src/sirius/core/camera.h"},', 1)),
-    )
-    for changed_producer, changed_provider, changed_owner in mutations:
-        if ((changed_producer, changed_provider, changed_owner) == (producer, provider, owner)
-                or not (native_provider_binding_errors(changed_producer)
-                        or native_provider_source_errors(changed_provider, changed_owner))):
-            raise RuntimeError("native provider policy accepted an invalid source/provider/owner boundary")
 
 
 def attestation_preflight_errors(
@@ -1501,18 +1078,16 @@ def attestation_preflight_errors(
     if "preflight_self_test()" not in native_producer:
         errors.append("native producer does not run the imported preflight controls")
     errors.extend(native_runtime_preflight_errors(native_producer))
-    errors.extend(native_provider_binding_errors(native_producer))
     if "verify_native_runtime_preflight_policy(Path(__file__).read_text(" not in native_producer:
         errors.append("native producer self-test omits source-only preflight ordering controls")
     if "subprocess.run(" in reuse:
         errors.append("qualification reuse introduced an execution subprocess")
     for marker in (
         "verifier.verify_document(document, record_path)",
-        '"physical-radeon-780m" in domains',
+        '"windows-native-vulkan" in domains',
         '"viewer-native-window-input" not in domains',
         'document.get("device") == selected',
         "verify_current_volume(candidate, document, reusable, record_path)",
-        '"reused-qualification-transcript.log"',
         '"promotable": False',
     ):
         if marker not in reuse:
@@ -1524,10 +1099,11 @@ def attestation_preflight_errors(
     ):
         errors.append("native producer self-test does not exercise qualification reuse")
     for marker in (
-        "SIRIUS_REUSE_QUALIFICATION_ATTESTATION",
-        "scripts/reuse_qualification_evidence.py",
-        'cat "$OUT/reused-qualification-transcript.log"',
-        'exact full estate reused from verified hardware authority',
+        "reuse.prepare_reuse(",
+        "reuse.verify_current_volume(",
+        '"SIRIUS_VIEWER_INPUT_TRANSCRIPT"',
+        "IDLE_PRIORITY_CLASS",
+        "verifier.verify_document_against_source(",
     ):
         if marker not in viewer_producer:
             errors.append(f"viewer producer omits qualification-reuse marker {marker}")
@@ -1536,6 +1112,6 @@ def attestation_preflight_errors(
         errors.append("attestation preflight control is not one exact configured CTest")
     if "scripts/attestation_preflight.py" not in documentation:
         errors.append("attestation preflight has no operator documentation")
-    if "SIRIUS_REUSE_QUALIFICATION_ATTESTATION" not in documentation:
+    if "scripts/validate-physical.py" not in documentation:
         errors.append("qualification reuse has no operator documentation")
     return errors

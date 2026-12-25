@@ -13,6 +13,9 @@ option(SIRIUS_REQUIRE_VULKAN_RUNTIME
 set(SIRIUS_ALIGNMENT_MODE "development" CACHE STRING
     "Alignment enforcement: development is local; qualification is strict evidence production; release requires all attestations")
 set_property(CACHE SIRIUS_ALIGNMENT_MODE PROPERTY STRINGS development qualification release)
+option(SIRIUS_PREVIEW_PACKAGE
+    "Package an unqualified Windows preview ZIP (development alignment only, never a release)"
+    OFF)
 set(SIRIUS_ATTESTATION_ROOT "" CACHE PATH
     "Root containing revision-bound external attestation bundles")
 

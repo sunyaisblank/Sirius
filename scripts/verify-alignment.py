@@ -23,14 +23,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 ATTESTATION_VERIFIER = ROOT / "scripts" / "verify-attestation.py"
 REQUIRED_DOMAINS = (
-    "macos-moltenvk",
-    "macos-native-build",
     "physical-imax-5616x4096",
     "physical-radeon-780m",
     "viewer-native-window-input",
     "windows-native-build",
     "windows-native-vulkan",
-    "wsl2-dozen",
 )
 
 

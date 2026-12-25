@@ -41,6 +41,44 @@ TEST(CommandRouter, NoCommandStillPrintsHelpSuccessfully) {
     EXPECT_EQ(InvokeRouter(router, {"sirius"}), 0);
 }
 
+TEST(CommandRouter, ShortHelpAndHelpCommandShowUsage) {
+    for (const auto& line : {std::vector<std::string>{"sirius", "render", "-h"},
+                             std::vector<std::string>{"sirius", "-h", "render"},
+                             std::vector<std::string>{"sirius", "help", "render"}}) {
+        CommandRouter router;
+        std::vector<std::string> storage = line;
+        std::vector<char*> argv;
+        for (std::string& value : storage) argv.push_back(value.data());
+        ::testing::internal::CaptureStdout();
+        const int code = router.Run(static_cast<int>(argv.size()), argv.data());
+        const std::string output = ::testing::internal::GetCapturedStdout();
+        EXPECT_EQ(code, 0) << ::testing::PrintToString(line);
+        EXPECT_NE(output.find("Usage: sirius render"), std::string::npos)
+            << ::testing::PrintToString(line);
+    }
+    CommandRouter router;
+    EXPECT_EQ(InvokeRouter(router, {"sirius", "-h"}), 0);
+    EXPECT_EQ(InvokeRouter(router, {"sirius", "help", "nothing"}), 1);
+}
+
+TEST(CommandRouter, InfoMetricsMarksCosmologicalMetricsExperimental) {
+    InfoCommand command;
+    GlobalOptions globals;
+    globals.json_output = true;
+    SiriusConfig config = SiriusConfig::Defaults();
+    ::testing::internal::CaptureStdout();
+    ASSERT_EQ(command.Execute({"metrics"}, globals, config), 0);
+    const auto report = nlohmann::json::parse(::testing::internal::GetCapturedStdout());
+    int marked = 0;
+    for (const auto& metric : report) {
+        const std::string name = metric.at("name");
+        const bool cosmological = name.find("Sitter") != std::string::npos;
+        EXPECT_EQ(metric.at("experimental").get<bool>(), cosmological) << name;
+        marked += cosmological;
+    }
+    EXPECT_EQ(marked, 2);
+}
+
 TEST(CommandRouter, ExplicitMissingConfigPropagatesFailure) {
     CommandRouter router;
     EXPECT_EQ(InvokeRouter(router, {"sirius", "--config", "/definitely/absent/sirius.json", "info",
@@ -70,6 +108,9 @@ TEST(CommandRouter, OnlyRenderingCommandLinesStartRenderer) {
                                                {"sirius", "help"},
                                                {"sirius", "--help"},
                                                {"sirius", "--version"},
+                                               {"sirius", "-h"},
+                                               {"sirius", "render", "-h"},
+                                               {"sirius", "help", "render"},
                                                {"sirius", "render", "--help"},
                                                {"sirius", "info", "system"},
                                                {"sirius", "--json", "info", "readiness"},
@@ -79,6 +120,7 @@ TEST(CommandRouter, OnlyRenderingCommandLinesStartRenderer) {
     for (const std::vector<std::string>& heavy : std::vector<std::vector<std::string>>{
              {"sirius", "render"},
              {"sirius", "view"},
+             {"sirius", "render", "-h", "360"},  // -h with a value is the height.
              {"sirius", "--json", "--config", "info", "render"},
              {"sirius", "-v", "view"},
              {"sirius", "--width", "64"}})  // Implicit render syntax.

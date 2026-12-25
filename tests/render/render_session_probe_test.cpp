@@ -212,12 +212,14 @@ DiskCompositionExpected IndependentDiskPixel(const SessionConfig& config,
         const long double outer_ratio = 1.5L - .5L * u;
         temperature *= inner_ratio + (outer_ratio - inner_ratio) * (r / mass - 2) / 18;
     }
-    // The represented thin-disk colour is relative hue (brightest channel one)
-    // times observed bolometric intensity, not an absolute visible-band flux.
+    // The represented thin-disk colour is visible-band radiance at g T, relative
+    // to the brightest channel of the unshifted disk at its temperature scale.
     auto rgb = disk_band_reference::Rgb(disk_band_reference::Integrate(
         temperature * g * config.disk_temperature_scale, 1, 32, false, false));
-    const long double normalizer = std::max({rgb[0], rgb[1], rgb[2], .001L});
-    for (auto& channel : rgb) channel = channel / normalizer * std::pow(temperature * g, 4);
+    const auto unit = disk_band_reference::Rgb(
+        disk_band_reference::Integrate(config.disk_temperature_scale, 1, 32, false, false));
+    const long double peak = std::max({unit[0], unit[1], unit[2]});
+    for (auto& channel : rgb) channel /= peak;
     return {std::move(event), r, temperature, g, rgb};
 }
 

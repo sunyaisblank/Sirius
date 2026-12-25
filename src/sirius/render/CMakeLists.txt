@@ -36,6 +36,8 @@ add_library(sirius_render STATIC
 
 target_link_libraries(sirius_render PUBLIC sirius_core sirius_backend_cpu Threads::Threads)
 target_link_libraries(sirius_render PRIVATE nlohmann_json::nlohmann_json)
+# Recorded in EXR metadata.
+target_compile_definitions(sirius_render PRIVATE SIRIUS_VERSION="${PROJECT_VERSION}")
 
 # Vulkan render path: the trace-kernel dispatch through the ComputeDevice seam.
 # The backend target returns early when Vulkan dev files are absent, so this is

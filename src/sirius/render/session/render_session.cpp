@@ -55,8 +55,7 @@ using core::MetricId;
 namespace math = core::constants::math;
 
 namespace {
-constexpr int kBloomRadius = 12;
-constexpr float kShadowLift = 0.02f;
+constexpr int kBloomRadius = 12;  // Pixels at 1080 lines.
 
 // Keep exposure diagnostics distinct from the complete-frame records
 // consumed by the attestation verifier.
@@ -127,10 +126,10 @@ void ApplySessionDisplayPipeline(std::vector<float>& pixels, int width, int heig
         postprocess_config.bloom_intensity = config.bloom_intensity;
         postprocess_config.bloom_threshold = config.bloom_threshold;
         postprocess_config.bloom_radius = kBloomRadius;
+        postprocess_config.bloom_scale = static_cast<float>(height) / 1080.0f;
     }
     postprocess_config.saturation = config.saturation;
     postprocess_config.contrast = config.contrast;
-    postprocess_config.lift = kShadowLift;
     postprocess_config.gain = 1.0f;
     const int workers = DisplayWorkers(config);
     core::PostProcessor::Process(pixels, width, height, postprocess_config, workers);
@@ -195,6 +194,7 @@ bool RenderSession::Start() {
 }
 
 void RenderSession::RunSession() {
+    started_ = std::chrono::steady_clock::now();
     try {
         if (!fsm_.Process(SessionEvent::Start)) {
             error_message_ = "render session could not enter Initialising";
@@ -287,7 +287,7 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
     if (auto issue = core::SkySettingsIssue(
             config.sky, config.opposite_sky, config.metric_id,
             config.wormhole_topology == WormholeTopology::TwoSheet,
-            !config.point_starfield && config.color_mode == core::color_modes::Mode::TrueColor))
+            !config.point_starfield && core::color_modes::IsLinearLight(config.color_mode)))
         return std::string(*issue);
     if (!finite(config.camera_roll_degrees)) return "camera roll must be finite";
     if (!core::ValidDiskOuterM(config.disk_outer_m))
@@ -302,10 +302,16 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
     if (config.HasDiskClock()) {
         if ((config.metric_id != MetricId::Kerr && config.metric_id != MetricId::Schwarzschild) ||
             !config.enable_disk || config.enable_volumetric_disk || config.enable_turbulence ||
-            config.color_mode != core::color_modes::Mode::TrueColor || config.point_starfield ||
+            !core::color_modes::IsLinearLight(config.color_mode) || config.point_starfield ||
             config.ray_bundles)
             return "timed disk emission requires a Kerr or Schwarzschild TrueColor thin disk with "
                    "texture sky";
+        if (!config.disk_atmosphere.colour.Valid()) return "invalid disk colour correction";
+        const auto inner = core::relativity::TryKerrIscoRadius(1, config.black_hole_spin);
+        if (!inner ||
+            !core::DiskSurfaceStructure::Create(config.disk_structure, config.black_hole_spin,
+                                                *inner, config.disk_outer_m))
+            return "invalid disk temperature structure";
         if (config.disk_emission && !config.disk_emission->Valid(config.disk_outer_m))
             return "invalid diskEmission clock or ring profiles";
         if (config.disk_emission && !config.disk_spots.empty() &&
@@ -330,7 +336,7 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
             return "Morris-Thorne orbit maps require the CPU tracer";
         if (!SupportsOrbitMap(config.metric_id) || config.point_starfield || config.ray_bundles ||
             (config.enable_volumetric_disk && config.backend != RenderBackend::Cpu) ||
-            config.enable_turbulence || config.color_mode != core::color_modes::Mode::TrueColor)
+            config.enable_turbulence || !core::color_modes::IsLinearLight(config.color_mode))
             return "orbit cache requires a non-flat Kerr-Schild or Ellis TrueColor texture scene "
                    "without bundles, Vulkan volume transfer or turbulence";
         const auto bytes = OrbitCache::RequiredBytes(
@@ -391,7 +397,7 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
         if (count == 0) {
             if (timing.shutter_angle != 0) return "shutter angle requires camera samples";
         } else {
-            if (config.color_mode != core::color_modes::Mode::TrueColor)
+            if (!core::color_modes::IsLinearLight(config.color_mode))
                 return "camera shutter requires TrueColor radiance";
             const bool instantaneous = timing.bands > 1 && timing.SamplesPerBand() == 1;
             if (count < 2 || count > 4096 ||
@@ -562,6 +568,7 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
         case core::color_modes::Mode::TemperatureMap:
         case core::color_modes::Mode::RedshiftMap:
         case core::color_modes::Mode::Polarisation:
+        case core::color_modes::Mode::Bolometric:
             break;
         default:
             return "invalid colour mode";
@@ -617,7 +624,10 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
             config.motion_blur_samples > 4096) {
             return "motion-blur parameters are outside the represented domain";
         }
-        return "temporal disk motion blur requires a represented time-dependent emissivity model";
+        return "motion blur is not available for a still: the stationary disk needs a "
+               "time-dependent emissivity model to change over a shutter. For camera or disk-clock "
+               "motion blur use 'sirius render --sequence <file>' with a \"shutter\" entry "
+               "(angle and samples)";
     }
     if (config.enable_film_finish) {
         if (!IsRepresentedFilmConfig(config.film_config)) {
@@ -753,6 +763,12 @@ std::string OrbitCache::MapHeader(const Key& key) {
     // Kerr-Schild records hold sky directions in the symmetric axes. Maps made
     // with the earlier ordered axes must not replay.
     if (key.metric != core::MetricId::MorrisThorne) out << "symmetric-sky-v1 ";
+    // Stationary disk and volume records hold finished radiance. Untagged maps
+    // hold the bolometric look, which is still available by name.
+    if (key.colour == core::color_modes::Mode::TrueColor && key.disk && !key.evolving)
+        out << "visible-band-v1 ";
+    // Event records gained the emission cosine; shorter ones must not replay.
+    if (key.disk && key.evolving) out << "emission-cosine-v1 ";
     // Charge and cosmological terms only apply to their respective sectors.
     if (key.metric == core::MetricId::ReissnerNordstrom || key.metric == core::MetricId::KerrNewman)
         out << "charge " << std::hexfloat << key.charge << ' ';
@@ -829,7 +845,8 @@ bool OrbitCache::TransferRecord(Storage& storage, Record& record, bool reading, 
         if (reading) std::construct_at(&sample.disk);
         auto& d = sample.disk;
         if (!field(d.time) || !field(d.azimuth) || !field(d.radius) || !field(d.temperature) ||
-            !field(d.redshift) || d.radius <= 0 || d.temperature < 0)
+            !field(d.redshift) || !field(d.emission_cosine) || d.radius <= 0 || d.temperature < 0 ||
+            d.emission_cosine < 0 || d.emission_cosine > 1)
             return false;
     } else if (sample.scale == 0) {
         if (reading) std::construct_at(&sample.rgb);
@@ -981,6 +998,8 @@ bool OrbitCache::Spherical(const SessionConfig& config) {
 OrbitCache::Key OrbitCache::MakeKey(const SessionConfig& config, std::optional<Device> device) {
     // Always trace at the same reference meridian, including standalone
     // ranges. Rotate escape events before projecting onto the fixed sky.
+    // Thermal event maps are coloured on replay, so both looks share them.
+    const bool evolving = config.cache_disk_events || config.HasDiskClock();
     return Key{
         ReferenceCamera(config, Spherical(config), config.cache_disk_events),
         config.width,
@@ -996,9 +1015,10 @@ OrbitCache::Key OrbitCache::MakeKey(const SessionConfig& config, std::optional<D
         config.disk_outer_m,
         config.enable_disk,
         config.doppler_beaming,
-        config.cache_disk_events || config.HasDiskClock(),
+        evolving,
         Spherical(config),
         config.temperature_model,
+        config.enable_disk && !evolving ? config.color_mode : core::color_modes::Mode::TrueColor,
         config.enable_volumetric_disk
             ? std::optional{Volume{config.volumetric_h_over_r, config.volumetric_h_power,
                                    config.volumetric_tau_midplane, config.volumetric_samples}}
@@ -1149,6 +1169,12 @@ base::Expected<void> RenderSession::Initialise() {
 
     for (const auto& spot : config_.disk_spots)
         spot_frequencies_.push_back(*spot.Frequency(config_.black_hole_spin, config_.disk_outer_m));
+    disk_structure_.reset();
+    if (config_.disk_structure.temperature_sigma_dex > 0) {
+        disk_inner_m_ = core::AccretionDiskD::ComputeIsco(config_.black_hole_spin);
+        disk_structure_ = core::DiskSurfaceStructure::Create(
+            config_.disk_structure, config_.black_hole_spin, disk_inner_m_, config_.disk_outer_m);
+    }
     sky_ = core::SkyOrientation(config_.sky);
     opposite_sky_ = core::SkyOrientation(config_.opposite_sky);
     if (config_.orbit_cache || config_.stream_orbit) {
@@ -1210,7 +1236,7 @@ base::Expected<void> RenderSession::Initialise() {
          ((config_.metric_id == MetricId::Schwarzschild || config_.metric_id == MetricId::Kerr) &&
           !config_.point_starfield)) &&
         config_.backend == RenderBackend::Cpu && !config_.enable_polarisation &&
-        !config_.ray_bundles && config_.color_mode == core::color_modes::Mode::TrueColor;
+        !config_.ray_bundles && core::color_modes::IsLinearLight(config_.color_mode);
     if (UsesFlatTextureEscape(config_) ||
         (separated_sky_ && config_.lens_type != core::LensType::ThinLens)) {
         // In flat space even displaced pupil events share one tetrad.
@@ -1334,7 +1360,10 @@ base::Expected<void> RenderSession::Initialise() {
         const char* mode_name = "TrueColor";
         switch (config_.color_mode) {
             case core::color_modes::Mode::TrueColor:
-                mode_name = "TrueColor (Physical)";
+                mode_name = "TrueColor (Visible band)";
+                break;
+            case core::color_modes::Mode::Bolometric:
+                mode_name = "Bolometric (g^4 T^4)";
                 break;
             case core::color_modes::Mode::TemperatureMap:
                 mode_name = "TemperatureMap (False Color)";
@@ -1912,7 +1941,12 @@ base::Expected<void> RenderSession::WriteOutput() {
         meta.observer_inclination = config_.observer_inclination * 180.0 / math::kPi;
         meta.samples_per_pixel = config_.samples_per_pixel;
         if (config_.enable_disk) meta.disk_outer_m = config_.disk_outer_m;
-        if (config_.frame_timing) meta.sequence_frame = SequenceFrameJson(config_);
+        if (config_.frame_timing)
+            meta.sequence_frame = SequenceFrameJson(config_);
+        else
+            // Stills only: a resumed sequence must reproduce each frame's bytes.
+            meta.render_time_seconds =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - started_).count();
 
         if (!display_.ReadFloatData([&](std::span<const float> pixels) {
                 return EXRWriter::WriteExrRgba(config_.output_path, width, height, pixels, meta,
@@ -2040,7 +2074,7 @@ void RenderSession::OnSessionEnd(SessionState state) {
 // =============================================================================
 // Multi-threaded tile rendering.
 // =============================================================================
-// Small frames can have fewer tiles than CPU workers. Distribute private
+// Small frames have too few tiles to balance CPU workers. Distribute private
 // scanlines in spiral tile order while preserving the operator's publication
 // rectangles. Detector blocks and device dispatch keep their own grouping.
 struct RenderSession::TileRows {
@@ -2077,10 +2111,11 @@ void RenderSession::RenderTilesParallel() {
     active_workers_ = 0;
     worker_errors_.assign(static_cast<std::size_t>(num_threads_), std::nullopt);
 
-    // Bound staging to fewer full tiles than the ordinary per-worker path.
+    // With under four tiles per worker the costliest tile sets the wall time.
+    // Staging is then bounded by four tiles per worker.
     std::shared_ptr<TileRows> rows;
     if (!external_step_executor_ && !UsesPhysicalPointDetector() && RenderHeight() > 1 &&
-        config_.tile_size > 1 && tiles_.GetTileCount() < num_threads_)
+        config_.tile_size > 1 && tiles_.GetTileCount() < 4 * num_threads_)
         rows = std::make_shared<TileRows>(tiles_);
 
     if (exposure_workers_) {

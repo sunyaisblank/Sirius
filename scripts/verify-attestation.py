@@ -2,6 +2,7 @@
 """Validate external-domain attestations without converting them into local evidence."""
 
 import argparse
+import functools
 import hashlib
 import importlib.util
 import json
@@ -21,11 +22,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 KNOWN_DOMAINS = {
     "physical-radeon-780m",
-    "wsl2-dozen",
     "windows-native-build",
     "windows-native-vulkan",
-    "macos-native-build",
-    "macos-moltenvk",
     "physical-imax-5616x4096",
     "viewer-native-window-input",
 }
@@ -93,6 +91,7 @@ def source_operating_model_sha256(source_root=ROOT) -> str:
     return hashlib.sha256(payload).hexdigest()
 
 
+@functools.lru_cache(maxsize=None)
 def load_build_gate_verifier():
     path = Path(__file__).with_name("verify-build-gate.py")
     spec = importlib.util.spec_from_file_location("sirius_build_gate_verifier", path)
@@ -227,6 +226,18 @@ def paeth_predictor(left, above, upper_left):
 def inspect_png(path):
     """Decode an 8-bit non-interlaced PNG and measure represented RGB structure."""
     payload = path.read_bytes()
+    # The decode is slow and the same image is verified many times. Keying on the
+    # content means any changed byte is decoded and checked afresh.
+    digest = hashlib.sha256(payload).digest()
+    if digest not in _PNG_INSPECTIONS:
+        _PNG_INSPECTIONS[digest] = _inspect_png_payload(payload, path)
+    return dict(_PNG_INSPECTIONS[digest])
+
+
+_PNG_INSPECTIONS = {}
+
+
+def _inspect_png_payload(payload, path):
     require(payload.startswith(b"\x89PNG\r\n\x1a\n"),
             f"artifact is not a PNG: {path.name}")
     cursor = 8
@@ -976,9 +987,7 @@ def verify_document(data, location, expected_operating_model_sha256=None):
 
     physical_domains = {
         "physical-radeon-780m",
-        "wsl2-dozen",
         "windows-native-vulkan",
-        "macos-moltenvk",
         "physical-imax-5616x4096",
     }
     runtime_device_domains = physical_domains | {"viewer-native-window-input"}
@@ -1004,22 +1013,12 @@ def verify_document(data, location, expected_operating_model_sha256=None):
     if "physical-radeon-780m" in domains or "viewer-native-window-input" in domains:
         require("radeon 780m" in str(device.get("name", "")).casefold(),
                 "Radeon 780M domain requires an exact device-name witness")
-    if "wsl2-dozen" in domains:
-        require(platform.get("wsl2") is True, "Dozen domain requires WSL2")
-        require(text_contains(device, "dozen", "dzn"),
-                "Dozen domain requires driver identity containing Dozen/dzn")
     if "windows-native-build" in domains or "windows-native-vulkan" in domains:
         require(str(platform.get("os", "")).casefold() == "windows",
                 "Windows domains require a native Windows host")
     if "windows-native-vulkan" in domains:
         require(not text_contains(device, "dozen", "dzn"),
                 "native Windows Vulkan may not be attested through Dozen")
-    if "macos-native-build" in domains or "macos-moltenvk" in domains:
-        require(str(platform.get("os", "")).casefold() == "macos",
-                "macOS domains require a native macOS host")
-    if "macos-moltenvk" in domains:
-        require(text_contains(device, "moltenvk"),
-                "MoltenVK domain requires MoltenVK driver identity")
     if "viewer-native-window-input" in domains:
         viewer = claims.get("viewer", {})
         require(viewer.get("backend") == "Vulkan",
@@ -1090,8 +1089,7 @@ def verify_document(data, location, expected_operating_model_sha256=None):
             == expected_operating_model_sha256,
             "attested operating model differs from the exact source model")
 
-    build_domains = {"windows-native-build", "macos-native-build"}
-    if build_domains.intersection(domains):
+    if "windows-native-build" in domains:
         require(claims.get("test_estate_kind") ==
                 "native-build-non-render-authority" and
                 claims.get("compiled_topology_complete") is True and
@@ -1145,7 +1143,6 @@ def verify_document(data, location, expected_operating_model_sha256=None):
                 "native build authority estate is absent from CTest registration")
     hardware_floor_domains = {
         "physical-radeon-780m",
-        "wsl2-dozen",
         "physical-imax-5616x4096",
         "viewer-native-window-input",
     }
@@ -1202,7 +1199,7 @@ def verify_document(data, location, expected_operating_model_sha256=None):
             if isinstance(document, dict) and document.get("kind") == "sirius-runtime-identity"
         ]
         identity_claim = claims.get("runtime_identity")
-        native_runtime = bool({"windows-native-vulkan", "macos-moltenvk"}.intersection(domains))
+        native_runtime = "windows-native-vulkan" in domains
         require(not native_runtime or identity_claim is not None,
                 "native runtime attestation requires the actual identity sidecar")
         require(len(json_artifacts) == 4 + (1 if identity_claim is not None else 0),
@@ -1274,8 +1271,6 @@ def verify_document(data, location, expected_operating_model_sha256=None):
         preset = claims.get("preset")
         if "windows-native-vulkan" in domains:
             expected_preset = "windows-msvc"
-        elif "macos-moltenvk" in domains:
-            expected_preset = "macos"
         else:
             expected_preset = "linux-ci"
         require(
@@ -2385,7 +2380,7 @@ def self_test(render_test_executable=None):
         else:
             raise ValueError("negative control accepted: viewer claims without callback transcript")
 
-        # Native runtime domains use their own presets, but must meet the same
+        # The native runtime domain uses its own preset, but must meet the same
         # revision/readiness/JUnit/inventory/transcript chain as the Linux
         # hardware profiles. Positive controls prevent a fail-only verifier;
         # the paired removals prove metadata booleans cannot substitute for
@@ -2398,17 +2393,6 @@ def self_test(render_test_executable=None):
                 {
                     **self_test_device,
                     "driver_name": "AMD Windows Vulkan",
-                    "driver_info": "native self-test",
-                },
-            ),
-            (
-                "macos-moltenvk",
-                "macos",
-                "macos",
-                {
-                    **self_test_device,
-                    "name": "Apple GPU",
-                    "driver_name": "MoltenVK",
                     "driver_info": "native self-test",
                 },
             ),
@@ -2450,7 +2434,7 @@ def self_test(render_test_executable=None):
                 "executable": {**qualification_claim, "path": "synthetic executable"},
                 "classification": "vulkan_selected", "selected_device": native_device,
                 "inventory": native_inventory_document, "environment": {"VK_DRIVER_FILES": "synthetic.json"},
-                "host": {"platform": "win32" if platform_name == "windows" else "darwin"},
+                "host": {"platform": "win32"},
                 "ci": {"hosted": False, **dict.fromkeys(("repository", "run_id", "run_attempt", "job", "runner", "os", "arch"))},
                 "query": {"argv": ["--json", "info", "system"], "exit_code": 0,
                           "stdout_base64": base64.b64encode(raw_inventory).decode(),
@@ -2687,16 +2671,6 @@ def self_test(render_test_executable=None):
 
         domain_controls = [
             (
-                "Dozen outside WSL2",
-                ["wsl2-dozen"],
-                {"os": "linux", "wsl2": False},
-                {"name": "AMD Radeon 780M", "kind": "integrated",
-                 "driver_name": "Mesa Dozen", "driver_info": "dzn",
-                 "vendor_id": 4098, "device_id": 5567, "api_version": 4206592,
-                 "driver_id": 3, "device_local_bytes": 8589934592,
-                 "render_memory_bytes": 2147483648, "supports_fp64": True},
-            ),
-            (
                 "Dozen called native Windows",
                 ["windows-native-vulkan"],
                 {"os": "windows", "wsl2": False},
@@ -2705,16 +2679,6 @@ def self_test(render_test_executable=None):
                  "vendor_id": 4098, "device_id": 5567, "api_version": 4206592,
                  "driver_id": 3, "device_local_bytes": 8589934592,
                  "render_memory_bytes": 2147483648, "supports_fp64": True},
-            ),
-            (
-                "non-MoltenVK macOS runtime",
-                ["macos-moltenvk"],
-                {"os": "macos", "wsl2": False},
-                {"name": "Apple GPU", "kind": "integrated",
-                 "driver_name": "unknown", "driver_info": "unknown",
-                 "vendor_id": 4203, "device_id": 1, "api_version": 4206592,
-                 "driver_id": 14, "device_local_bytes": 8589934592,
-                 "render_memory_bytes": 2147483648, "supports_fp64": False},
             ),
         ]
         for label, domains, platform, device in domain_controls:
@@ -2727,6 +2691,15 @@ def self_test(render_test_executable=None):
             except ValueError:
                 continue
             raise ValueError(f"negative control accepted: {label}")
+
+        for retired in ("wsl2-dozen", "macos-native-build", "macos-moltenvk"):
+            candidate = json.loads(json.dumps(valid))
+            candidate["domains"].append(retired)
+            try:
+                verify_document(candidate, root / "attestation.json")
+            except ValueError:
+                continue
+            raise ValueError(f"negative control accepted: retired domain {retired}")
 
         native_build_report = root / "native-build-tests.xml"
         build_gate_verifier = load_build_gate_verifier()
@@ -3103,11 +3076,10 @@ def self_test(render_test_executable=None):
             == clean_revision,
             "clean native-build source identity was not accepted",
         )
-        require(validate_build_host("windows", "win32") == "windows" and
-                validate_build_host("macos", "darwin") == "macos",
+        require(validate_build_host("windows", "win32") == "windows",
                 "native build host identity was not accepted")
-        for reported, host in (("windows", "darwin"), ("macos", "win32"),
-                               ("windows", "linux")):
+        for reported, host in (("windows", "darwin"), ("macos", "darwin"),
+                               ("macos", "win32"), ("windows", "linux")):
             try:
                 validate_build_host(reported, host)
             except ValueError:
@@ -3137,7 +3109,7 @@ def validate_build_source_identity(revision, status, expected_revision=None):
 
 def validate_build_host(reported_platform, host_platform=None):
     platform_id = sys.platform if host_platform is None else host_platform
-    actual = "windows" if platform_id == "win32" else "macos" if platform_id == "darwin" else None
+    actual = "windows" if platform_id == "win32" else None
     require(actual is not None and reported_platform == actual,
             "native build attestation platform differs from the executing host")
     return actual
@@ -3167,8 +3139,8 @@ def inspect_build_source(source_root, expected_revision=None):
 
 
 def record_build(args):
-    require(args.domain in {"windows-native-build", "macos-native-build"},
-            "record-build accepts only native build domains")
+    require(args.domain == "windows-native-build",
+            "record-build accepts only the Windows native build domain")
     validate_build_host(args.platform)
     revision = inspect_build_source(args.source_root, args.source_revision)
     require(args.artifact.is_file(), f"build evidence is missing: {args.artifact}")
@@ -3395,8 +3367,8 @@ def main():
             self_test(args.render_test_executable)
             print("attestation verifier rejected every false-evidence control")
         elif args.record_build:
-            require(args.platform in {"windows", "macos"},
-                    "record-build platform must be windows or macos")
+            require(args.platform == "windows",
+                    "record-build platform must be windows")
             require(args.artifact is not None and args.alignment_receipt is not None
                     and args.native_build_gate is not None
                     and args.qualification_executable is not None

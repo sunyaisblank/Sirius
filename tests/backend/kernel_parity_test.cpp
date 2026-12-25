@@ -35,6 +35,7 @@
 
 #include <gtest/gtest.h>
 
+#include "../support/point_source_band_reference.h"
 #include "../support/point_star_angular_oracle.h"
 
 #include <algorithm>
@@ -98,6 +99,7 @@ constexpr std::uint32_t kOpPointStarAngularWeight = 22;
 constexpr std::uint32_t kOpSphericalEscapeEvent = 23;
 constexpr std::uint32_t kOpAffineClock = 24;
 constexpr std::uint32_t kOpAdaptiveMinimumRetry = 25;
+constexpr std::uint32_t kOpDiskRadiance = 26;
 
 std::vector<std::uint32_t> LoadSpirv(const std::string& path) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
@@ -1844,6 +1846,71 @@ TEST(KernelParity, DiskEmissionAppliesExactlyOneGFourthFactor) {
             sirius::core::color_modes::ObservedBolometricIntensity(samples[i].c0, samples[i].c1);
         EXPECT_FLOAT_EQ(results[i * kResultStride], expected);
     }
+}
+
+TEST(KernelParity, DiskRadianceMatchesIndependentVisibleBandInEveryPrecision) {
+    namespace band = sirius::test::point_source_band_reference;
+    Fixture fp32 = OpenProbe();
+    if (!fp32.ready) GTEST_SKIP() << "no Vulkan device or kernels absent";
+
+    std::vector<Sample> samples;
+    for (const float scale : {500.0f, 4600.0f, 50000.0f, 1.0e7f}) {
+        for (const float temperature : {3.0e3f, 6.5e3f, 2.0e4f, 1.0e5f, 1.0e6f, 1.0e7f}) {
+            for (const float g : {0.3f, 0.7f, 1.0f, 1.5f}) {
+                Sample sample;
+                sample.c0 = temperature;
+                sample.c1 = g;
+                sample.c2 = scale;
+                samples.push_back(sample);
+            }
+        }
+    }
+    const auto check = [&](Fixture& fixture) {
+        std::vector<float> results;
+        ASSERT_NO_FATAL_FAILURE(
+            RunProbe(*fixture.device, fixture.kernel, kOpDiskRadiance, samples, results));
+        for (std::size_t i = 0; i < samples.size(); ++i) {
+            const float temperature = samples[i].c0, g = samples[i].c1, scale = samples[i].c2;
+            SCOPED_TRACE(::testing::Message()
+                         << "T=" << temperature << " g=" << g << " scale=" << scale);
+            const auto unit =
+                band::Rgb(band::Integrate(std::max(scale, 1000.0f), 1, 32, false, false));
+            const auto shifted = band::Rgb(band::Integrate(temperature, g, 32, false, true));
+            const long double reference = std::max({unit[0], unit[1], unit[2]});
+            const long double peak = std::max({shifted[0], shifted[1], shifted[2]});
+            const auto brightest = static_cast<double>(peak / reference);
+            const double observed = static_cast<double>(temperature) * g;
+            const double bolometric = std::pow(observed / scale, 4);
+            const auto host = sirius::core::spectral::VisibleBlackbodyRgb(observed, scale);
+            const std::array<float, 3> host_rgb{host.r, host.g, host.b};
+            for (std::size_t channel = 0; channel < 3; ++channel) {
+                const double actual = results[i * kResultStride + channel];
+                const auto hue = static_cast<double>(shifted[channel] / peak);
+                // Emulated binary32 with the largest Vulkan exp error stays
+                // below 7e-6 of the brightest channel over this range.
+                EXPECT_NEAR(actual / brightest, hue, 3.0e-5);
+                EXPECT_NEAR(actual / brightest, host_rgb[channel] / brightest, 3.0e-5);
+                // The named look keeps its hue and g^4 T^4. Its hue normaliser is
+                // floored for colder sources, so judge it above that floor.
+                if (observed >= 2000.0) {
+                    const double look = results[i * kResultStride + 3 + channel];
+                    EXPECT_NEAR(look / bolometric, hue, 2.2e-3);
+                }
+            }
+        }
+    };
+    ASSERT_NO_FATAL_FAILURE(check(fp32));
+    Fixture compensated = OpenProbe("parity_probe_fp32comp.spv");
+    ASSERT_TRUE(compensated.ready) << "compensated precision probe unavailable";
+    ASSERT_NO_FATAL_FAILURE(check(compensated));
+    if (!fp32.device->Info().supports_fp64) {
+        RecordProperty("fp64_evidence", "unsupported");
+        return;
+    }
+    Fixture fp64 = OpenProbe("parity_probe_fp64.spv");
+    ASSERT_TRUE(fp64.ready) << "fp64 precision probe unavailable";
+    ASSERT_NO_FATAL_FAILURE(check(fp64));
+    RecordProperty("fp64_evidence", "visible_band_executed");
 }
 
 TEST(KernelParity, NearExtremalKerrLiveRenderIntegratorConservesEnergyAngularMomentumAndCarter) {

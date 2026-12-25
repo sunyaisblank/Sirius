@@ -6,6 +6,7 @@
 
 #include "sirius/core/camera.h"
 #include "sirius/core/disk/disk_defaults.h"
+#include "sirius/core/disk/surface_structure.h"
 #include "sirius/core/feature_defaults.h"
 #include "sirius/core/metrics/registry.h"
 #include "sirius/core/point_starfield_config.h"
@@ -14,6 +15,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <limits>
@@ -21,16 +23,30 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 
 namespace sirius::app {
 
+// Named size and sampling presets. Fewer samples only means more sampling
+// noise; the physics is the same at every quality.
+struct QualityPreset {
+    std::string_view name;
+    int width, height, samples_per_pixel;
+};
+inline constexpr std::array<QualityPreset, 3> kQualityPresets{{
+    {"draft", 1280, 720, 16},
+    {"standard", 1920, 1080, 64},
+    {"final", 3840, 2160, 256},
+}};
+
 struct RenderConfig {
-    int width = 1920;
-    int height = 1080;
-    int samples_per_pixel = 64;
+    // The default is the draft preset, so a first image arrives quickly.
+    int width = kQualityPresets[0].width;
+    int height = kQualityPresets[0].height;
+    int samples_per_pixel = kQualityPresets[0].samples_per_pixel;
     int tile_size = 64;
     int thread_count = 0;
-    std::string output_path = "render.ppm";
+    std::string output_path = "sirius.png";
 };
 
 struct MetricConfig {
@@ -54,8 +70,8 @@ struct MetricConfig {
 
 struct ObserverConfig {
     core::SkySettings sky, opposite_sky;
-    double distance = 50.0;  // Coordinate radius r, not the dimensionless ratio r/M.
-    double inclination = 90.0;
+    double distance = 50.0;     // Coordinate radius r, not the dimensionless ratio r/M.
+    double inclination = 80.0;  // Framing choice: just above the disk plane, not inside it.
     double azimuth = 0.0;
     double fov = 60.0;
     double camera_beta_forward = 0.0;
@@ -98,6 +114,20 @@ struct VolumetricConfig {
     bool enable_corona = false;
 };
 
+// Thin-disk physics beyond the steady blackbody. Every default is off.
+struct DiskAppearanceConfig {
+    // Above zero, luminosity over Eddington sets the disk temperature from
+    // mass_solar and the metric spin, in place of metric.diskTemperature.
+    double eddington_ratio = 0.0;
+    double mass_solar = 10.0;
+    std::string colour_correction = "None";  // None, Fixed or Done2012.
+    double colour_correction_factor = 1.7;   // Used by Fixed only.
+    bool limb_darkening = false;
+    core::DiskStructureConfig structure;
+
+    friend bool operator==(const DiskAppearanceConfig&, const DiskAppearanceConfig&) = default;
+};
+
 struct MotionBlurConfig {
     bool enabled = false;
     float shutter_time = core::kDefaultMotionBlurShutterTime;
@@ -128,6 +158,7 @@ struct SiriusConfig {
     PostProcessConfig postprocess;
     BackendConfig backend;
     VolumetricConfig volumetric;
+    DiskAppearanceConfig disk_appearance;
     MotionBlurConfig motion_blur;
     FilmFinishConfig film;
     bool disk_enabled = true;
@@ -158,6 +189,19 @@ void Read(const nlohmann::json& json, const char* key, T& value) {
     }
 }
 
+// The JSON library would truncate 1.5 to 1 and read true as 1.
+inline void ReadInteger(const nlohmann::json& json, const char* section, const char* key,
+                        int& value) {
+    if (const auto item = json.find(key); item != json.end()) {
+        const double number = item->is_number() ? item->get<double>() : 0.5;
+        if (std::trunc(number) != number || number < std::numeric_limits<int>::min() ||
+            number > std::numeric_limits<int>::max())
+            throw std::invalid_argument(std::string(section) + "." + key +
+                                        " must be a whole number, got " + item->dump());
+        value = static_cast<int>(number);
+    }
+}
+
 // Catalogue identities must not wrap negative/oversized integers or truncate
 // fractional JSON numbers into a different deterministic catalogue.
 inline void ReadPointStarfieldIndex(const nlohmann::json& json, const char* key,
@@ -169,6 +213,17 @@ inline void ReadPointStarfieldIndex(const nlohmann::json& json, const char* key,
             throw std::invalid_argument(std::string("pointStarfieldConfig.") + key +
                                         " must be an integer between 0 and 4294967295");
         // Every admitted uint32_t is exactly represented by double.
+        value = static_cast<std::uint32_t>(number);
+    }
+}
+
+inline void ReadStructureIndex(const nlohmann::json& json, const char* key, std::uint32_t& value) {
+    if (const auto item = json.find(key); item != json.end()) {
+        const double number = item->is_number() ? item->get<double>() : -1;
+        if (!(number >= 0) || number > std::numeric_limits<std::uint32_t>::max() ||
+            std::trunc(number) != number)
+            throw std::invalid_argument(std::string("diskAppearance.") + key +
+                                        " must be an integer between 0 and 4294967295");
         value = static_cast<std::uint32_t>(number);
     }
 }
@@ -203,11 +258,11 @@ inline void to_json(nlohmann::json& json, const RenderConfig& config) {
 
 inline void from_json(const nlohmann::json& json, RenderConfig& config) {
     config = {};
-    detail::Read(json, "width", config.width);
-    detail::Read(json, "height", config.height);
-    detail::Read(json, "samplesPerPixel", config.samples_per_pixel);
-    detail::Read(json, "tileSize", config.tile_size);
-    detail::Read(json, "threadCount", config.thread_count);
+    detail::ReadInteger(json, "render", "width", config.width);
+    detail::ReadInteger(json, "render", "height", config.height);
+    detail::ReadInteger(json, "render", "samplesPerPixel", config.samples_per_pixel);
+    detail::ReadInteger(json, "render", "tileSize", config.tile_size);
+    detail::ReadInteger(json, "render", "threadCount", config.thread_count);
     detail::Read(json, "outputPath", config.output_path);
 }
 
@@ -328,7 +383,7 @@ inline void from_json(const nlohmann::json& json, VolumetricConfig& config) {
     detail::Read(json, "hOverR", config.h_over_r);
     detail::Read(json, "hPower", config.h_power);
     detail::Read(json, "tauMidplane", config.tau_midplane);
-    detail::Read(json, "samples", config.samples);
+    detail::ReadInteger(json, "volumetric", "samples", config.samples);
     detail::Read(json, "enableTurbulence", config.enable_turbulence);
     detail::Read(json, "enableCorona", config.enable_corona);
 }
@@ -343,7 +398,7 @@ inline void from_json(const nlohmann::json& json, MotionBlurConfig& config) {
     config = {};
     detail::Read(json, "enabled", config.enabled);
     detail::Read(json, "shutterTime", config.shutter_time);
-    detail::Read(json, "samples", config.samples);
+    detail::ReadInteger(json, "motionBlur", "samples", config.samples);
 }
 
 inline void to_json(nlohmann::json& json, const FilmFinishConfig& config) {
@@ -365,6 +420,33 @@ inline void from_json(const nlohmann::json& json, FilmFinishConfig& config) {
         config.vignette_strength = value->get<float>();
 }
 
+inline void to_json(nlohmann::json& json, const DiskAppearanceConfig& config) {
+    json = {{"eddingtonRatio", config.eddington_ratio},
+            {"massSolar", config.mass_solar},
+            {"colourCorrection", config.colour_correction},
+            {"colourCorrectionFactor", config.colour_correction_factor},
+            {"limbDarkening", config.limb_darkening},
+            {"structureSigmaDex", config.structure.temperature_sigma_dex},
+            {"structureLifetimeOrbits", config.structure.lifetime_orbits},
+            {"structureCells", config.structure.azimuthal_cells},
+            {"structureOctaves", config.structure.octaves},
+            {"structureSeed", config.structure.seed}};
+}
+
+inline void from_json(const nlohmann::json& json, DiskAppearanceConfig& config) {
+    config = {};
+    detail::Read(json, "eddingtonRatio", config.eddington_ratio);
+    detail::Read(json, "massSolar", config.mass_solar);
+    detail::Read(json, "colourCorrection", config.colour_correction);
+    detail::Read(json, "colourCorrectionFactor", config.colour_correction_factor);
+    detail::Read(json, "limbDarkening", config.limb_darkening);
+    detail::Read(json, "structureSigmaDex", config.structure.temperature_sigma_dex);
+    detail::Read(json, "structureLifetimeOrbits", config.structure.lifetime_orbits);
+    detail::ReadStructureIndex(json, "structureCells", config.structure.azimuthal_cells);
+    detail::ReadStructureIndex(json, "structureOctaves", config.structure.octaves);
+    detail::ReadStructureIndex(json, "structureSeed", config.structure.seed);
+}
+
 inline void to_json(nlohmann::json& json, const BackendConfig& config) {
     json = {{"preferred", config.preferred}};
     // Retain unsupported values through a configuration merge so
@@ -377,7 +459,7 @@ inline void from_json(const nlohmann::json& json, BackendConfig& config) {
     config = {};
     detail::Read(json, "preferred", config.preferred);
     detail::Read(json, "enableDenoiser", config.enable_denoiser);
-    detail::Read(json, "cudaDevice", config.cuda_device);
+    detail::ReadInteger(json, "backend", "cudaDevice", config.cuda_device);
 }
 
 inline void to_json(nlohmann::json& json, const SiriusConfig& config) {
@@ -395,6 +477,9 @@ inline void to_json(nlohmann::json& json, const SiriusConfig& config) {
             {"pointStarfieldConfig", detail::PointStarfieldJson(config.point_starfield_config)},
             {"rayBundles", config.ray_bundles},
             {"colorMode", config.color_mode}};
+    // Saved configurations stay unchanged until the section is used.
+    if (config.disk_appearance != DiskAppearanceConfig{})
+        json["diskAppearance"] = config.disk_appearance;
 }
 
 inline void from_json(const nlohmann::json& json, SiriusConfig& config) {
@@ -405,6 +490,7 @@ inline void from_json(const nlohmann::json& json, SiriusConfig& config) {
     detail::Read(json, "postprocess", config.postprocess);
     detail::Read(json, "backend", config.backend);
     detail::Read(json, "volumetric", config.volumetric);
+    detail::Read(json, "diskAppearance", config.disk_appearance);
     detail::Read(json, "motionBlur", config.motion_blur);
     detail::Read(json, "film", config.film);
     detail::Read(json, "diskEnabled", config.disk_enabled);

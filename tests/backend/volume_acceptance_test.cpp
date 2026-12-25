@@ -152,8 +152,8 @@ double Temperature(double radius, const TracerConfig& config) {
 
 Channels IndependentColour(double temperature) {
     // Same declared 32-midpoint approximate visible response, evaluated from
-    // the defining SI Planck constants in long double. These outputs are
-    // brightest-channel-normalised display colour, not SI visible radiance.
+    // the defining SI Planck constants in long double. The caller divides by
+    // the brightest channel at the declared disk scale.
     std::array<long double, 3> xyz{};
     constexpr long double h = 6.62607015e-34L, c = 299792458.L, k = 1.380649e-23L;
     constexpr long double step = 400e-9L / 32;
@@ -175,13 +175,12 @@ Channels IndependentColour(double temperature) {
         for (int channel = 0; channel < 3; ++channel)
             xyz[channel] += matching[channel] * radiance * step;
     }
-    const std::array<long double, 3> rgb{
-        std::max(0.L, 12831.L / 3959 * xyz[0] - 329.L / 214 * xyz[1] - 1974.L / 3959 * xyz[2]),
-        std::max(0.L, -851781.L / 878810 * xyz[0] + 1648619.L / 878810 * xyz[1] +
-                          36519.L / 878810 * xyz[2]),
-        std::max(0.L, 705.L / 12673 * xyz[0] - 2585.L / 12673 * xyz[1] + 705.L / 667 * xyz[2])};
-    const long double normalizer = std::max({rgb[0], rgb[1], rgb[2], .001L});
-    return {double(rgb[0] / normalizer), double(rgb[1] / normalizer), double(rgb[2] / normalizer)};
+    return {double(std::max(
+                0.L, 12831.L / 3959 * xyz[0] - 329.L / 214 * xyz[1] - 1974.L / 3959 * xyz[2])),
+            double(std::max(0.L, -851781.L / 878810 * xyz[0] + 1648619.L / 878810 * xyz[1] +
+                                     36519.L / 878810 * xyz[2])),
+            double(std::max(
+                0.L, 705.L / 12673 * xyz[0] - 2585.L / 12673 * xyz[1] + 705.L / 667 * xyz[2]))};
 }
 
 Channels RelativeSource(double t, double g, const TracerConfig& config) {
@@ -196,7 +195,11 @@ Channels RelativeSource(double t, double g, const TracerConfig& config) {
                 emitted};
     }
     auto colour = IndependentColour(t * g * config.disk_temperature_scale_kelvin);
-    for (auto& channel : colour) channel *= emitted * std::pow(g, 4);
+    // A blackbody seen at frequency ratio g is a blackbody at g T, so the band
+    // integral already holds every power of g and T.
+    const auto unit = IndependentColour(config.disk_temperature_scale_kelvin);
+    const double peak = std::max({unit[0], unit[1], unit[2]});
+    for (auto& channel : colour) channel /= peak;
     return colour;
 }
 

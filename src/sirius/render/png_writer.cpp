@@ -96,6 +96,10 @@ bool Publish(const std::string& path, int width, int height, int channels,
         payload(BigEndian(height));
         payload(std::array<Byte, 5>{8, static_cast<Byte>(channels == 4 ? 6 : 2), 0, 0, 0});
         end();
+        // Declare the encode applied below; 0 is perceptual rendering intent.
+        begin(1, {'s', 'R', 'G', 'B'});
+        payload(std::array<Byte, 1>{0});
+        end();
         begin(static_cast<std::uint32_t>(length), {'I', 'D', 'A', 'T'});
         payload(std::array<Byte, 2>{0x78, 0x01});
         for (const auto& strip : strips) payload(strip.compressed);

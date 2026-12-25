@@ -102,6 +102,8 @@ set_tests_properties(
     BloomFilterTests.PointResponseIsRadialAndPreservesEnergyAtEdges
     BloomFilterTests.RollingRowsMatchDirectTwoDimensionalConvolution
     BloomFilterTests.ParallelBandsKeepExactPixelsAcrossRingWrapAndPartialRows
+    BloomFilterTests.ExposureAppliesBeforeThresholdAndConservesEnergy
+    BloomFilterTests.SpreadScalesWithResolution
     PROPERTIES LABELS "Mandatory;Correctness"
 )
 
@@ -181,6 +183,7 @@ set_tests_properties(
     CameraSequence.CutsKeepLocalTracksOpticsAndShuttersIndependent
     CameraSequence.LateShutterSamplesExactlyReproduceStandaloneShot
     CameraSequence.PhysicalCutsResetAtBoundariesAndKeepEveryPhaseOnOneMetric
+    CameraSequence.ShotsAcceptRetrogradeSpin
     CameraSequence.RejectsAmbiguousOrInvalidShotLists
     CameraSequence.MonotoneRunsShareSpeedOnUnevenKeysAndStopAtTurns
     CameraSequence.BezierControlsUsePhysicalValuesAtFractionalTime
@@ -232,6 +235,8 @@ set_tests_properties(
 set_tests_properties(
     CommandRouter.UnknownCommandReturnsFailure
     CommandRouter.NoCommandStillPrintsHelpSuccessfully
+    CommandRouter.ShortHelpAndHelpCommandShowUsage
+    CommandRouter.InfoMetricsMarksCosmologicalMetricsExperimental
     CommandRouter.ExplicitMissingConfigPropagatesFailure
     CommandRouter.OnlyRenderingCommandLinesStartRenderer
     CommandRouter.FirstInterruptCancelsUntilTheScopeEnds
@@ -261,6 +266,7 @@ set_tests_properties(
     ConfigLoading.UnknownTopLevelFieldDeclines
     ConfigLoading.DuplicateFieldsDeclineInsteadOfUsingParserOrder
     ConfigLoading.ValidateCommandUsesTheSameStrictParserAsStartup
+    ConfigLoading.IntegerSettingsRejectFractionsAndBooleans
     ConfigLoading.InvalidKnownValueDeclines
     ConfigLoading.ValidPartialFileMergesOverDefaults
     ConfigLoading.MetricNameAloneSelectsUsableDiskAndLambda
@@ -297,6 +303,8 @@ set_tests_properties(
     ConfigValidation.NonFiniteValuesAreRejected
     ConfigValidation.UnknownOutputExtensionIsRejected
     ConfigValidation.UnrepresentedNarrowbandEmissionDeclines
+    ConfigValidation.NegativeSpinIsARetrogradeKerrDiskOnly
+    ConfigValidation.BolometricDiskLookIsAccepted
     ConfigValidation.TurbulenceRequiresVolumeAndSpectralCoronaDeclines
     ConfigValidation.UnimplementedDenoiserRequestIsRejected
     ConfigValidation.ObserverAzimuthRangeIsValidated
@@ -444,8 +452,45 @@ set_tests_properties(
 )
 
 set_tests_properties(
+    DiskAtmosphereTest.ColourCorrectionFollowsThePublishedFit
+    DiskAtmosphereTest.DilutionPreservesTheTotalFlux
+    DiskAtmosphereTest.LimbDarkeningConservesFluxAndMatchesChandrasekhar
+    DiskAtmosphereTest.DisabledAtmosphereIsBitIdentical
+    PROPERTIES LABELS "Mandatory;Correctness"
+)
+
+set_tests_properties(
     DiskCoordinateTest.CylindricalHeightAndPolarAngleRoundTripOnTheirOwnedDomain
     DiskCoordinateTest.AxisAndNonFiniteCoordinatesDeclineInsteadOfBecomingEquatorial
+    PROPERTIES LABELS "Mandatory;Correctness"
+)
+
+set_tests_properties(
+    DiskFootprintTest.NeighbourSpacingBecomesABoxInTheOrbitingFrame
+    PROPERTIES LABELS "Mandatory;Correctness"
+)
+
+set_tests_properties(
+    DiskSurfaceStructureTest.ZeroAmplitudeReturnsExactlyOne
+    DiskSurfaceStructureTest.UnrepresentedInputsDecline
+    DiskSurfaceStructureTest.SeedAloneDecidesTheField
+    DiskSurfaceStructureTest.EnsembleKeepsMeanFluxAndAmplitude
+    DiskSurfaceStructureTest.AzimuthIsPeriodic
+    DiskSurfaceStructureTest.PatternOrbitsAtTheKerrRate
+    DiskSurfaceStructureTest.WindingStaysBounded
+    DiskSurfaceStructureTest.SpiralsTrail
+    DiskSurfaceStructureTest.ContinuousAcrossBandsAndGenerations
+    DiskSurfaceStructureTest.FootprintRemovesUnresolvedStructure
+    PROPERTIES LABELS "Mandatory;Correctness"
+)
+
+set_tests_properties(
+    DiskThermodynamicsTest.EfficiencyMatchesKnownBindingEnergies
+    DiskThermodynamicsTest.UnrepresentedInputsDecline
+    DiskThermodynamicsTest.EddingtonLuminosityMatchesTheStandardValue
+    DiskThermodynamicsTest.TemperaturesMatchTheIndependentPageThorneIntegral
+    DiskThermodynamicsTest.TemperatureScalesAsRatioOverMassToTheQuarter
+    DiskThermodynamicsTest.RadiatedPowerClosesOnTheEddingtonRatio
     PROPERTIES LABELS "Mandatory;Correctness"
 )
 
@@ -603,6 +648,7 @@ set_tests_properties(
     KernelParity.XyzD65ToLinearSrgbMatchesHostAuthority
     KernelParity.Cie1931TwoDegreeFitMatchesHostAuthority
     KernelParity.DiskEmissionAppliesExactlyOneGFourthFactor
+    KernelParity.DiskRadianceMatchesIndependentVisibleBandInEveryPrecision
     KernelParity.NearExtremalKerrLiveRenderIntegratorConservesEnergyAngularMomentumAndCarter
     KernelParity.PrecisionProbeArtifactsCarryOnlyTheirDeclaredFloat64Capability
     KernelParity.PrecisionRungsConserveNearExtremalKerrWithoutImageComparison
@@ -621,6 +667,11 @@ set_tests_properties(
     KernelPortability.CudaEmissionCarriesTheNativeComputeEntryPoint
     KernelPortability.MetalEmissionCarriesTheNativeComputeEntryPoint
     PROPERTIES LABELS "Mandatory;Operational"
+)
+
+set_tests_properties(
+    KerrFiniteImage.DiskReachingNearlyToTheSkyIsHitWhereItIsCrossed
+    PROPERTIES LABELS "Mandatory;Correctness"
 )
 
 set_tests_properties(
@@ -889,6 +940,48 @@ set_tests_properties(
 )
 
 set_tests_properties(
+    ObjectFrame.CentreFollowsTheGeodesicAndAxesMeasureItsRestSpace
+    ObjectFrame.NormalCoordinatesLeaveOnlyCurvatureInTheRestMetric
+    ObjectFrame.RadialLinesKeepTheirBoyerLindquistProperLength
+    ObjectFrame.EnclosesTheSurfaceInItsStatedBounds
+    ObjectFrame.RejectsBodiesItCannotRepresentWithAReason
+    PROPERTIES LABELS "Mandatory;Correctness"
+)
+
+set_tests_properties(
+    ObjectHit.MatchesIndependentIntegrationInEveryImageOrder
+    ObjectHit.RadialLightTravelTimeHasTheClosedForm
+    ObjectHit.ApproachesAMovingSphereInFlatSpace
+    ObjectHit.AxisCameraSeesTheClosedFormFrequencyRatio
+    ObjectHit.ContactIsIndependentOfTheStepSize
+    ObjectHit.GrazingDecisionFollowsTheTrueClosestApproach
+    ObjectHit.EarlyCaptureKeepsABodyInsideTheDiskHole
+    ObjectHit.NearestOfBodiesAndDiskEndsTheRay
+    ObjectHit.VolumeIsVisitedOnlyUpToTheBody
+    ObjectHit.DeclinesStateTheirReason
+    PROPERTIES LABELS "Mandatory;Correctness"
+)
+
+set_tests_properties(
+    ObjectScale.ConvertsStatedUnits
+    PROPERTIES LABELS "Mandatory;Correctness"
+)
+
+set_tests_properties(
+    ObjectSurface.LongitudeStartsAtTheHoleAndRunsEast
+    ObjectSurface.EastwardRotationMovesTheHoleWestInProperTime
+    PROPERTIES LABELS "Mandatory;Correctness"
+)
+
+set_tests_properties(
+    ObjectTides.TideFactorMatchesTheConservedQuantitiesOfTheOrbit
+    ObjectTides.FarLimitsAreTheNewtonianOnes
+    ObjectTides.EarthNumbersSeparateTheThreeOutcomes
+    ObjectTides.ExaggeratedBodiesWarnWithoutChangingTheScene
+    PROPERTIES LABELS "Mandatory;Correctness"
+)
+
+set_tests_properties(
     ObserverFrameTests.MovingKerrSchildObserverProducesAnOrthonormalTetrad
     ObserverFrameTests.InvalidWorldlineCannotBecomeASilentStaticObserver
     ObserverFrameTests.MovingCameraLaunchMatchesIndependentLorentzTransform
@@ -1027,6 +1120,11 @@ set_tests_properties(
     RenderCommandParse.MetricOverrideDefaultsMassWithoutDiscardingExplicitInput
     RenderCommandParse.BareMetricSelectionGivesAValidConfiguration
     RenderCommandParse.MetricDefaultsDoNotReplaceExplicitDiskOrLambda
+    RenderCommandParse.SpinAloneSelectsKerrAndRetrogradeNegatesIt
+    RenderCommandParse.QualityPresetsYieldToExplicitOptionsInAnyOrder
+    RenderCommandParse.CinematicKeepsExplicitValuesInAnyOrder
+    RenderCommandParse.IntegerOptionsRejectFractionsAndBooleans
+    RenderCommandParse.AdmissionDemandFollowsTheResolvedSession
     RenderCommandParse.RetiredBackendNamesAreNotRemapped
     RenderCommandParse.MalformedCameraBetaRejected
     PROPERTIES LABELS "Mandatory;Operational"
@@ -1056,10 +1154,13 @@ set_tests_properties(
     RenderSessionProbe.FeatureSpecificControlsRequireOwnersAtTypedBoundary
     RenderSessionProbe.LowLevelTracerRejectsUnownedOrPartialFeatureControls
     RenderSessionProbe.FilmFinishPresetsRetainUnspecifiedPresetControls
+    RenderSessionProbe.LiftedShadowsPresetIsAcceptedAndProjected
     RenderSessionProbe.BackendAutoResolvesByDeviceRegistryAndCapabilities
+    RenderSessionProbe.FastCpuImagePathFollowsTheSeparatedSkyConditions
     RenderSessionProbe.BackendAutoPreservesStrictDeviceAndPrecisionRequests
     RenderSessionProbe.BackendAutoUsesCpuWithNoIcdAndKeepsExplicitVulkanIntent
     RenderSessionProbe.ConfigurationConversionPreservesObserverAndDiskControls
+    RenderSessionProbe.BolometricDiskLookIsSelectedOnlyByName
     RenderSessionProbe.InMemoryPreviewRejectsInactiveOutputPath
     PROPERTIES LABELS "Mandatory;Operational"
 )
@@ -1126,6 +1227,21 @@ set_tests_properties(
 set_tests_properties(
     RetainedValue.RepresentationMatchesTheLibraryDefinition
     RetainedValue.Binary64InputsKeepTheirRepresentationResidual
+    PROPERTIES LABELS "Mandatory;Correctness"
+)
+
+set_tests_properties(
+    SceneFile.MinimalSceneIsTheVersionOneDefaults
+    SceneFile.ErrorsNameTheFieldTheProblemAndAnExample
+    SceneFile.CommentsAreAccepted
+    SceneFile.PathsStayInsideAllowedFolders
+    SceneFile.FrameRateDoesNotChangeTheSceneClock
+    SceneFile.RealTimeUsesTheSolarMass
+    SceneFile.StillWithRingsBecomesOneFrame
+    SceneFile.ApplyingKeepsMachineSettings
+    SceneFile.ConversionExpressesLengthsInM
+    SceneFile.ConvertedSequencesSampleTheSameFrames
+    SceneFile.ShippedExamplesLoad
     PROPERTIES LABELS "Mandatory;Correctness"
 )
 
@@ -1231,6 +1347,10 @@ set_tests_properties(
     SpectralValidationTests.ComovingOpacityUsesInvariantAffinePathLength
     SpectralValidationTests.ObserverToSourceTransferPreservesForegroundEmissionOrder
     SpectralValidationTests.OpticallyThinGreyLayerPreservesFirstOrderEmission
+    SpectralValidationTests.VisibleDiskRadianceMatchesShiftedPlanckCieIntegration
+    SpectralValidationTests.VisibleDiskRadianceReachesRayleighJeansAndWienLimits
+    SpectralValidationTests.VisibleDiskReferenceHasUnitPeakAndNeverBrightensAnInvisibleDisk
+    SpectralValidationTests.TrueColorDiskBrightnessComesFromTheVisibleBandAlone
     SpectralValidationTests.BlackbodyColourProgressionConsumesIntegratedSpectrum
     PROPERTIES LABELS "Mandatory;Correctness"
 )
@@ -1400,6 +1520,13 @@ set_tests_properties(
     ViewCommandOperational.RefinementLadderPreservesRequestedDimensions
     ViewCommandOperational.EquidistantViewerCanZoomToTheAntipode
     ViewCommandOperational.InputStateHandlesPressRepeatReleaseMouseAndScroll
+    ViewCommandOperational.SpinRenamesOnlyTheVacuumMetrics
+    ViewCommandOperational.AutoPreviewsOnCpuAndLeavesThreadsFree
+    ViewCommandOperational.PassSizesFollowTheRateAndAreTracedOnce
+    ViewCommandOperational.RefinementTracesEachPassOnce
+    ViewCommandOperational.HeldKeyStillPublishesFrames
+    ViewCommandOperational.FailedPassKeepsTheLastPictureAndTheViewer
+    ViewCommandOperational.SavedViewReloadsAndNeverOverwrites
     PROPERTIES LABELS "Mandatory;Operational"
 )
 
@@ -1466,6 +1593,15 @@ set_tests_properties(
 )
 
 set_tests_properties(
+    WindowsWorkload.SmallRenderNeedsFarLessThanTheOldTwelveGiB
+    WindowsWorkload.EstimateGrowsWithTheWorkAndNeverWraps
+    WindowsWorkload.AdmissionKeepsTwoGiBFreeAndCapsTheJob
+    WindowsWorkload.RetainedVulkanStillNeedsTwelveGiBFree
+    WindowsWorkload.LowImpactKeepsHalfTheProcessorsAndRepeatsSafely
+    PROPERTIES LABELS "Mandatory;Operational"
+)
+
+set_tests_properties(
     XyzSrgbAuthority.MatchesIndependentPrimaryWhiteDerivation
     XyzSrgbAuthority.PreservesExtendedGamutAndPropagatesNonfiniteInputs
     XyzSrgbAuthority.BlackbodyColourFacadeDelegatesToTheExactTransform
@@ -1485,14 +1621,17 @@ set_tests_properties(
     EllisFiniteSky.CriticalAndInvalidLaunchesReturnToTheCartesianTracer
     EllisFiniteSky.MatchesCartesianTraceOfBoostedDisplacedCameraOnBothSheets
     EllisFiniteSky.MatchesIndependentProperDistanceQuadratureAcrossTheCriticalCurve
+    FilmSimulationTest.BlackStaysBlackUnlessTheLiftedPresetIsChosen
     FilmSimulationTest.DefaultAndPresetConfigsUseOnlyRepresentedControls
     FilmSimulationTest.DisabledGrainRequiresNeutralControls
     FilmSimulationTest.DisabledHalationRequiresNeutralControls
     FilmSimulationTest.DisabledVignetteAndBloomRequireNeutralControls
     FilmSimulationTest.Exposure_Negative_Darkens
     FilmSimulationTest.Exposure_Positive_Brightens
+    FilmSimulationTest.FilmBloomConservesEnergy
     FilmSimulationTest.FilmHalosRetainDistinctHighlightColoursAndSpatialScales
     FilmSimulationTest.FullPipeline_DoesNotCrash
+    FilmSimulationTest.GrainIsIndependentAtLongLagsAndRepeatableByFrame
     FilmSimulationTest.Grain_AddsNoise
     FilmSimulationTest.Grain_DifferentFrames_DifferentNoise
     FilmSimulationTest.Grain_NonNegativeResult
@@ -1577,12 +1716,12 @@ set_tests_properties(
     ShadowBoundary.SchwarzschildCriticalImpactParameterMatchesAnalyticAt1080p
     SpectralEmissionTest.BlackbodyColourDirection
     SpectralEmissionTest.BolometricDiskAuthorityAppliesExactlyOneGFourthFactor
+    SpectralEmissionTest.BolometricModeAppliesExactlyOneGFourthIntensityFactor
     SpectralEmissionTest.DopplerShiftDirection
     SpectralEmissionTest.EveryVisibleWeightMatchesScalarIncludingRoundingBoundaries
     SpectralEmissionTest.FixedNodesMatchDirectVisibleBandIntegrationExactly
     SpectralEmissionTest.MotionBlurAveragesNonlinearTemporalRadiance
     SpectralEmissionTest.SpinDisplayFormat
-    SpectralEmissionTest.TrueColorAppliesExactlyOneGFourthIntensityFactor
     TerminalSky.RadialRaysKeepTheirAxisAndSolversShareOneFrame
     PROPERTIES LABELS "Mandatory;Correctness;Rendering"
 )
@@ -1623,6 +1762,7 @@ set_tests_properties(
     EXRRoundTripTests.HDRGradientSurvivesWriteAndRead
     EXRRoundTripTests.MalformedBufferShapesAreRejectedByEveryPublicWriter
     EXRRoundTripTests.NonFiniteRadianceIsRejected
+    EXRRoundTripTests.PngDeclaresItsSrgbEncode
     EXRRoundTripTests.PpmRgbaBoundaryAppliesExactlyOneSrgbEncode
     EXRRoundTripTests.WriteFailsCleanlyOnBadPath
     GeodesicTracerRedshift.NearExtremalInnerDiskEmissionRemainsFinite
@@ -1691,6 +1831,7 @@ set_tests_properties(
     RenderCommandParse.SequencePlanPricesOrbitWithoutPublishingFrames
     RenderCommandParse.SequencePreflightsAndReproducesAbsoluteStillFrames
     RenderEvidence.DeviceIdentityEscapesJsonWithoutChangingItsValue
+    RenderEvidence.DiskRadianceNamesItsLawAndReference
     RenderEvidence.RetainedWireRecordsFeedAttestationControls
     RenderSessionProbe.BackendAutoPublishesCpuWithNoIcd
     RenderSessionProbe.CameraShutterResolvesLinearStillsBeforeDisplayAndCancelsCleanly

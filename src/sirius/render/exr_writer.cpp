@@ -15,6 +15,8 @@
 #include "tinyexr.h"
 
 #include <algorithm>
+#include <array>
+#include <bit>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -24,11 +26,15 @@
 #include <string_view>
 #include <vector>
 
+#ifndef SIRIUS_VERSION
+#define SIRIUS_VERSION "unknown"
+#endif
+
 namespace sirius::render {
 
 namespace {
 
-// Write an interleaved RGB float buffer to EXR (channels stored B, G, R).
+// Own the bytes that the tinyexr attribute records point into.
 struct AttributeStorage {
     std::vector<std::string> values;
     std::vector<EXRAttribute> attributes;
@@ -36,48 +42,42 @@ struct AttributeStorage {
 
 AttributeStorage BuildAttributes(const EXRMetadata& meta) {
     AttributeStorage storage;
-    storage.values = {
-        meta.software_version,
-        meta.camera_model,
-        meta.metric_type,
-        std::to_string(meta.black_hole_mass),
-        std::to_string(meta.black_hole_spin),
-        std::to_string(meta.observer_distance),
-        std::to_string(meta.observer_inclination),
-        std::to_string(meta.samples_per_pixel),
-        std::to_string(meta.render_time_seconds),
-        meta.color_space,
-        meta.chromaticities,
-        "geometric-coordinate",
+    std::vector<const char*> names, types;
+    const auto add = [&](const char* name, std::string value, const char* type = "string") {
+        names.push_back(name);
+        types.push_back(type);
+        storage.values.push_back(std::move(value));
     };
-    std::vector<const char*> names = {
-        "siriusSoftware",
-        "siriusCamera",
-        "siriusMetric",
-        "siriusBlackHoleMass",
-        "siriusBlackHoleSpin",
-        "siriusObserverDistance",
-        "siriusObserverInclination",
-        "siriusSamplesPerPixel",
-        "siriusRenderTimeSeconds",
-        "siriusColorSpace",
-        "siriusChromaticities",
-        "siriusLengthUnit",
-    };
-    if (!meta.sequence_frame.empty()) {
-        names.push_back("siriusSequenceFrame");
-        storage.values.push_back(meta.sequence_frame);
-    }
-    if (meta.disk_outer_m) {
-        names.push_back("siriusDiskOuterM");
-        storage.values.push_back(std::format("{}", *meta.disk_outer_m));
-    }
+    // CIE (x, y) of the Rec.709 red, green and blue primaries and D65 white,
+    // in the little-endian float layout OpenEXR defines.
+    static_assert(std::endian::native == std::endian::little);
+    constexpr std::array<float, 8> rec709{0.64f, 0.33f, 0.30f,   0.60f,
+                                          0.15f, 0.06f, 0.3127f, 0.3290f};
+    const auto primaries = std::bit_cast<std::array<char, sizeof(rec709)>>(rec709);
+    add("chromaticities", std::string(primaries.begin(), primaries.end()), "chromaticities");
+    add("colorInteropID", "lin_rec709_scene");
+    add("siriusSoftware", meta.software_version.empty() ? std::string("Sirius " SIRIUS_VERSION)
+                                                        : meta.software_version);
+    add("siriusCamera", meta.camera_model);
+    add("siriusMetric", meta.metric_type);
+    add("siriusBlackHoleMass", std::to_string(meta.black_hole_mass));
+    add("siriusBlackHoleSpin", std::to_string(meta.black_hole_spin));
+    add("siriusObserverDistance", std::to_string(meta.observer_distance));
+    add("siriusObserverInclination", std::to_string(meta.observer_inclination));
+    add("siriusSamplesPerPixel", std::to_string(meta.samples_per_pixel));
+    add("siriusColorSpace", meta.color_space);
+    add("siriusLengthUnit", "geometric-coordinate");
+    if (meta.render_time_seconds > 0)
+        add("siriusRenderTimeSeconds", std::to_string(meta.render_time_seconds));
+    if (!meta.sequence_frame.empty()) add("siriusSequenceFrame", meta.sequence_frame);
+    if (meta.disk_outer_m) add("siriusDiskOuterM", std::format("{}", *meta.disk_outer_m));
+
     storage.attributes.resize(storage.values.size());
     for (std::size_t i = 0; i < storage.values.size(); ++i) {
         EXRAttribute& attribute = storage.attributes[i];
         std::memset(&attribute, 0, sizeof(attribute));
         std::strncpy(attribute.name, names[i], sizeof(attribute.name) - 1);
-        std::strncpy(attribute.type, "string", sizeof(attribute.type) - 1);
+        std::strncpy(attribute.type, types[i], sizeof(attribute.type) - 1);
         attribute.value = reinterpret_cast<unsigned char*>(storage.values[i].data());
         attribute.size = static_cast<int>(storage.values[i].size());
     }

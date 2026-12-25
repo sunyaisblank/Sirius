@@ -272,6 +272,7 @@ def provision(preset: str, attestations: Path, output: Path,
             owns_staging = True
             configure = ["cmake", "--preset", preset, "-DSIRIUS_ALIGNMENT_MODE=release",
                          "-DSIRIUS_REQUIRE_VULKAN_RUNTIME=ON",
+                         "-DSIRIUS_PREVIEW_PACKAGE=OFF",
                          f"-DSIRIUS_ATTESTATION_ROOT={attestations}",
                          f"-DSIRIUS_SOFTWARE_VULKAN_BUNDLE={software_vulkan_bundle or ''}"]
             if preset == "windows-msvc":

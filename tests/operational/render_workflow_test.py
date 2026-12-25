@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import struct
 import subprocess
@@ -1122,6 +1123,9 @@ with open(sys.argv[3], 'a+b', buffering=0) as stream:
         for n in range(2):
             control = struct.pack(">IIIIIHHBB", n, 1, 1, 0, 0, 1001, 24000, 0, 0)
             self.assertIn(chunk(b"fcTL", control), data)
+        # Inputs without the colour declaration are accepted; outputs carry it.
+        self.assertIn(chunk(b"IHDR", struct.pack(">II5B", 1, 1, 8, 6, 0, 0, 0)) +
+                      chunk(b"sRGB", bytes(1)), data)
         self.assertIn(chunk(b"IDAT", red), data)
         self.assertIn(chunk(b"fdAT", struct.pack(">I", 2) + black), data)
         self.assertTrue(data.endswith(chunk(b"IEND", b"")))
@@ -1501,6 +1505,36 @@ with open(sys.argv[3], 'a+b', buffering=0) as stream:
         self.assertFalse((self.root / "out").exists())
 
 
+class PublishTest(unittest.TestCase):
+    """Volumes without hard links must neither lose nor replace a finished file."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix="sirius-publish-")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        spec = importlib.util.spec_from_file_location("edit_module", ROOT / "scripts/sequence_edit.py")
+        self.module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.module)
+
+    def test_missing_hard_links_fall_back_without_replacement(self):
+        source, target = self.root / "pending", self.root / "video"
+        source.write_bytes(b"first")
+        refused = OSError(errno.EPERM, "hard links are unsupported")
+        with patch.object(self.module.os, "link", side_effect=refused):
+            if os.name != "nt":
+                with self.assertRaises(OSError):
+                    self.module.move_new(source, target)
+                return
+            self.module.move_new(source, target)
+            self.assertEqual(target.read_bytes(), b"first")
+            self.assertFalse(source.exists())
+            source.write_bytes(b"second")
+            with self.assertRaises(FileExistsError):
+                self.module.move_new(source, target)
+        self.assertEqual(target.read_bytes(), b"first")
+        self.assertEqual(source.read_bytes(), b"second")
+
+
 class RelocatedRenderTest(unittest.TestCase):
     def test_provisioning_keeps_the_journal_and_preserves_unowned_release(self):
         for error in (BrokenPipeError("stdout reader closed"),
@@ -1733,6 +1767,8 @@ class RelocatedRenderTest(unittest.TestCase):
                         install_executable.parent.mkdir(parents=True)
                         install_executable.write_bytes(b"executable fixture")
                         install_executable.chmod(0o700)
+                    elif command[:2] == ["cmake", "--preset"]:
+                        self.assertIn("-DSIRIUS_PREVIEW_PACKAGE=OFF", command)
                     elif command[0] == "cpack":
                         package_stage = Path(command[-1])
                         package_stage.mkdir()
@@ -1832,6 +1868,218 @@ class RelocatedRenderTest(unittest.TestCase):
                         else:
                             with self.assertRaisesRegex(ValueError, error):
                                 provision.verify_relocated_render(executable, scratch, lambda _: None)
+
+
+class PreviewPackageTest(unittest.TestCase):
+    """Run the configured preview gate with stand-ins for git and the product."""
+
+    REVISION = "0123456789abcdef0123456789abcdef01234567"
+
+    def setUp(self):
+        (ROOT / "out").mkdir(exist_ok=True)
+        temporary = tempfile.TemporaryDirectory(prefix="preview-package-", dir=ROOT / "out")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.volume = self.root / "volume"
+
+    def stub(self, name, lines):
+        path = self.root / (name + (".cmd" if os.name == "nt" else ".sh"))
+        program = self.root / (name + ".py")
+        program.write_text("import sys\n" + lines, encoding="utf-8")
+        launcher = (f'@"{sys.executable}" "{program}" %*\n' if os.name == "nt"
+                    else f'#!/bin/sh\nexec "{sys.executable}" "{program}" "$@"\n')
+        path.write_text(launcher, encoding="utf-8")
+        path.chmod(0o700)
+        return path
+
+    def gate(self, *, mode="development", config="Release", dirty="", extra=(), missing=None,
+             version="Sirius v2.0.0 (preview, not fully qualified)", release_ready=False):
+        shutil.rmtree(self.volume, ignore_errors=True)
+        suffix = ".cmd" if os.name == "nt" else ".sh"
+        (self.volume / "bin").mkdir(parents=True)
+        readiness = json.dumps({"release_ready": release_ready,
+                                "ultimate_ideal": {"source_revision": self.REVISION}})
+        product = self.stub("product", f"print({version!r} if '--version' in sys.argv "
+                                       f"else {readiness!r})\n")
+        shutil.copy2(product, self.volume / "bin" / f"sirius{suffix}")
+        git = self.stub("git", f"print({self.REVISION!r} if 'rev-parse' in sys.argv "
+                               f"else {dirty!r}, end='')\n")
+        for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", "README.txt",
+                     "share/sirius/assets/Starfield.CREDIT.md", *extra):
+            if name != missing:
+                (self.volume / name).parent.mkdir(parents=True, exist_ok=True)
+                (self.volume / name).write_text("fixture", encoding="utf-8")
+        script = (ROOT / "cmake/verify_sirius_preview.cmake.in").read_text(encoding="utf-8")
+        for key, value in {"SIRIUS_ALIGNMENT_MODE": mode, "CMAKE_BUILD_TYPE": "",
+                           "SIRIUS_SOURCE_REVISION": self.REVISION,
+                           "CMAKE_SOURCE_DIR": self.root.as_posix(),
+                           "GIT_EXECUTABLE": git.as_posix(),
+                           "CMAKE_EXECUTABLE_SUFFIX": suffix}.items():
+            script = script.replace(f"@{key}@", value)
+        path = self.root / "gate.cmake"
+        path.write_text(script, encoding="utf-8")
+        cmake = os.environ.get("SIRIUS_CMAKE") or shutil.which("cmake")
+        self.assertIsNotNone(cmake, "cmake is required")
+        return RUN([cmake, f"-DCMAKE_INSTALL_PREFIX={self.volume.as_posix()}",
+                    f"-DCMAKE_INSTALL_CONFIG_NAME={config}", "-P", str(path)],
+                   capture_output=True, text=True, timeout=20)
+
+    def test_preview_is_labelled_and_needs_no_release_evidence(self):
+        result = self.gate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        install = (ROOT / "cmake/sirius_install.cmake").read_text(encoding="utf-8")
+        self.assertIn("-preview-not-fully-qualified-windows-x64-", install)
+        readme = (ROOT / "cmake/preview_readme.txt.in").read_text(encoding="utf-8")
+        for required in ("preview, not fully qualified", "ESO/S. Brunier", "GPL-3.0-or-later",
+                         "archive/@SIRIUS_SOURCE_REVISION@.zip"):
+            self.assertIn(required, readme)
+
+    def test_preview_gate_refuses_anything_resembling_a_release(self):
+        for change, reason in (
+                ({"mode": "release"}, "development alignment"),
+                ({"mode": "qualification"}, "development alignment"),
+                ({"release_ready": True}, "release readiness"),
+                ({"extra": ("share/sirius/model/mandatory_gate.json",)}, "Mandatory gate"),
+                ({"version": "Sirius v2.0.0"}, "version output"),
+                ({"config": "Debug"}, "Release configuration"),
+                ({"dirty": " M file"}, "uncommitted"),
+                ({"missing": "LICENSE"}, "missing LICENSE"),
+                ({"extra": ("bin/vcruntime140.dll",)}, "Microsoft runtime")):
+            with self.subTest(change=change):
+                result = self.gate(**change)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(reason, " ".join(result.stderr.split()))
+
+
+# A viewer stand-in: writes the transcript lines the real window would, then
+# exits when the fake desktop delivers Escape.
+FAKE_VIEWER = """
+import os, sys, time
+from pathlib import Path
+with open(os.environ['SIRIUS_VIEWER_INPUT_TRANSCRIPT'], 'a', encoding='utf-8') as log:
+    log.write('window-created opengl-version=3.3\\n'
+              'tile-preview-published generation=1 width=32 height=24\\n'
+              'frame-published backend=Vulkan width=32 height=24\\n')
+deadline = time.monotonic() + 30
+while not Path(sys.argv[1]).exists() and time.monotonic() < deadline:
+    time.sleep(.02)
+raise SystemExit(0 if Path(sys.argv[1]).exists() else 3)
+"""
+
+
+class FakeDesktop:
+    def __init__(self, transcript, escape, *, drags=True):
+        self.transcript, self.escape, self.drags = transcript, escape, drags
+
+    def emit(self, line):
+        with self.transcript.open("a", encoding="utf-8") as log:
+            log.write(line + "\n")
+
+    def find_window(self, tree):
+        return 1
+
+    def focus(self, window):
+        pass
+
+    def key(self, window, name):
+        if name == "escape":
+            self.escape.touch()
+            return
+        self.emit("keyboard-callback key=87 action=press")
+        self.emit("keyboard-callback key=87 action=release")
+
+    def drag(self, window):
+        if self.drags:
+            self.emit("pointer-callback kind=cursor x=1 y=1 dragging=true")
+
+    def scroll(self, window):
+        self.emit("pointer-callback kind=scroll yoffset=1")
+        self.emit("tile-preview-published generation=2 width=32 height=24")
+
+
+@unittest.skipUnless(os.name == "nt", "physical producers are native Windows")
+class PhysicalQualificationTest(unittest.TestCase):
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location(
+            "validate_physical", ROOT / "scripts/validate-physical.py")
+        self.physical = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.physical)
+        (ROOT / "out").mkdir(exist_ok=True)
+        temporary = tempfile.TemporaryDirectory(prefix="physical-", dir=ROOT / "out")
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        output = contextlib.redirect_stdout(io.StringIO())
+        output.__enter__()
+        self.addCleanup(output.__exit__, None, None, None)
+
+    def stage(self, code, *, binding=None, image="frame.png", may_decline=False):
+        command = [sys.executable, "-c", code, str(self.root / image)]
+        return self.physical.run_stage(
+            self.root, "render-1080p", binding or {"revision": "a"}, command,
+            os.environ.copy(), image, may_decline=may_decline)
+
+    def test_stage_is_measured_at_idle_priority_and_resumed_only_unaltered(self):
+        code = ("import ctypes, sys; from ctypes import wintypes; from pathlib import Path\n"
+                "k = ctypes.windll.kernel32; k.GetCurrentProcess.restype = wintypes.HANDLE\n"
+                "k.GetPriorityClass.argtypes = (wintypes.HANDLE,)\n"
+                "held = bytearray(32 * 1024 * 1024)\n"
+                "print(k.GetPriorityClass(k.GetCurrentProcess()))\n"
+                "Path(sys.argv[1]).write_bytes(b'image')\n")
+        record = self.stage(code)
+        self.assertEqual((self.root / "render-1080p.log").read_text().strip(), str(0x40))
+        self.assertGreater(record["peak_job_bytes"], 32 * 1024 * 1024)
+        self.assertGreater(record["wall_seconds"], 0)
+        with patch.object(self.physical, "Measured", side_effect=AssertionError("ran again")):
+            self.assertEqual(self.stage(code), record)
+            with self.assertRaisesRegex(ValueError, "different revision"):
+                self.stage(code, binding={"revision": "b"})
+            (self.root / "frame.png").write_bytes(b"other")
+            with self.assertRaisesRegex(ValueError, "altered"):
+                self.stage(code)
+
+    def test_failed_or_imageless_stage_records_nothing(self):
+        for code in ("raise SystemExit(7)", "pass",
+                     "import sys; open(sys.argv[1], 'wb').write(b'x'); raise SystemExit(1)"):
+            with self.assertRaisesRegex(ValueError, "failed with exit code"):
+                self.stage(code)
+            self.assertFalse((self.root / "stage-render-1080p.state").exists())
+        self.assertTrue(self.stage("raise SystemExit(1)", may_decline=True,
+                                   image="absent.png")["declined"])
+
+    def session(self, *, drags):
+        transcript, escape = self.root / "viewer-input.log", self.root / "escape"
+        return self.physical.viewer_session(
+            [sys.executable, "-c", FAKE_VIEWER, str(escape)], os.environ.copy(), transcript,
+            self.root / "viewer-session.log", FakeDesktop(transcript, escape, drags=drags),
+            window_seconds=10, frame_seconds=20)
+
+    def test_viewer_protocol_records_native_input_and_a_replacement_frame(self):
+        run = self.session(drags=True)
+        self.assertGreater(run.peak_job_bytes, 0)
+        self.assertEqual(run.child.returncode, 0)
+
+    def test_viewer_protocol_rejects_a_missing_drag(self):
+        with self.assertRaisesRegex(ValueError, "cursor drag"):
+            self.session(drags=False)
+
+    def test_seal_claims_only_completed_stages(self):
+        upstream = {"source_revision": "a" * 40, "claims": {}, "artifacts": {},
+                    "device": {"supports_fp64": True}, "domains": ["windows-native-vulkan"]}
+        stage = {"files": {}, "wall_seconds": 2.0, "peak_job_bytes": 1}
+        with self.assertRaisesRegex(ValueError, "nothing to seal"):
+            self.physical.build_document(upstream, {"render-imax": stage}, self.root)
+        document = self.physical.build_document(
+            upstream, {name: stage for name, *_ in self.physical.RENDERS}, self.root)
+        self.assertEqual(document["domains"], ["windows-native-vulkan", "physical-radeon-780m",
+                                               "physical-imax-5616x4096"])
+        self.assertNotIn("viewer", document["claims"])
+
+    def test_no_stage_starts_without_an_explicit_command_and_a_prepared_bundle(self):
+        with contextlib.redirect_stderr(io.StringIO()):
+            with patch.object(self.physical, "Measured", side_effect=AssertionError("ran")):
+                for argv in ([], ["render", "--output", str(self.root)]):
+                    with self.assertRaises(SystemExit):
+                        self.physical.main(argv)
 
 
 if __name__ == "__main__":

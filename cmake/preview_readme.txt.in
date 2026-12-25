@@ -1,0 +1,33 @@
+Sirius @PROJECT_VERSION@ for Windows x64: preview, not fully qualified
+
+This build has not passed Sirius release qualification. No claim is made about
+its accuracy, stability or hardware support. "sirius info readiness" reports
+that it is not release ready, which is expected.
+
+Needs
+- 64-bit Windows with enough free memory for the render. A refusal says how much.
+- Microsoft Visual C++ Redistributable 2015-2022 (x64), not included:
+  https://aka.ms/vs/17/release/vc_redist.x64.exe
+- A graphics driver that provides the Vulkan loader (vulkan-1.dll). Sirius does
+  not start without it, even for CPU rendering.
+
+Try it (in a terminal, from this folder)
+  bin\sirius.exe --version
+  bin\sirius.exe render --backend cpu -w 640 -h 360 -s 4 -o first.png
+Keep the bin and share folders together.
+Resume and video scripts are in share\sirius\scripts (Python 3.10 or later;
+video also needs FFmpeg).
+
+Licence
+Copyright (C) 2026 sunyaisblank
+Sirius is free software under GPL-3.0-or-later, without any warranty. See
+LICENSE. Third-party components are listed in THIRD_PARTY_NOTICES.md.
+
+Sky image
+The Milky Way panorama: ESO/S. Brunier, CC BY 4.0, converted to PNG.
+See share\sirius\assets\Starfield.CREDIT.md.
+
+Matching source code
+Revision @SIRIUS_SOURCE_REVISION@
+  https://github.com/sunyaisblank/Sirius/archive/@SIRIUS_SOURCE_REVISION@.zip
+Libraries fetched by the build are pinned in cmake/sirius_dependencies.cmake.

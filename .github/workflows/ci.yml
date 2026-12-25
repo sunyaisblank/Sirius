@@ -1,6 +1,7 @@
 # CI matrix per docs/SPECIFICATION.md programme 6. Lavapipe is the required
-# software-Vulkan runtime gate; WSL2/Dozen and physical-driver evidence remain
-# separate hardware attestations produced by scripts/validate-hardware.sh.
+# software-Vulkan runtime gate; physical-driver evidence remains
+# a separate hardware attestation produced by scripts/validate-physical.py.
+# Release qualification covers Windows only; CI has no macOS jobs.
 name: ci
 
 on:
@@ -11,14 +12,6 @@ on:
     inputs:
       full_qualification:
         description: Run the complete runtime and sanitizer jobs
-        type: boolean
-        default: false
-      macos_retained_diagnostic:
-        description: Diagnose retained pipeline compilation without qualification
-        type: boolean
-        default: false
-      macos_qualification_only:
-        description: Run only the current-source macOS build and MoltenVK qualification
         type: boolean
         default: false
       windows_qualification_only:
@@ -33,7 +26,7 @@ jobs:
   # full_qualification additionally runs the complete runtime and sanitizer
   # jobs; native-build attestations still do not claim native runtime readiness.
   integration-no-render:
-    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.macos_retained_diagnostic != true && inputs.macos_qualification_only != true && inputs.windows_qualification_only != true)
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.windows_qualification_only != true)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -77,7 +70,7 @@ jobs:
         run: python3 scripts/generate-ctest-labels.py --check
 
   integration-windows-no-render:
-    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.macos_retained_diagnostic != true && inputs.macos_qualification_only != true && inputs.windows_qualification_only != true)
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.windows_qualification_only != true)
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -287,80 +280,8 @@ jobs:
             bin/**/Testing/Temporary/LastTestsFailed.log
           if-no-files-found: ignore
 
-  integration-macos-no-render:
-    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.macos_retained_diagnostic != true && inputs.macos_qualification_only != true && inputs.windows_qualification_only != true)
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Toolchain
-        run: brew install ninja
-      - name: Vulkan SDK qualification toolchain
-        uses: jakoch/install-vulkan-sdk-action@37effcfa045411f8bfbbda26df2fd1b3bf3436fa
-        with:
-          vulkan_version: 1.4.357.0
-          cache: true
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Prove qualification compile tools
-        run: |
-          command -v slangc
-          command -v spirv-val
-      - name: Configure strict non-promoting candidate
-        run: >-
-          cmake --preset macos
-          -DSIRIUS_ALIGNMENT_MODE=qualification
-          -DSIRIUS_REQUIRE_VULKAN_RUNTIME=ON
-      - name: Compile complete product and test topology
-        run: >-
-          cmake --build --preset macos
-          --target SiriusAlignmentGate SiriusSourceGovernance sirius
-          sirius_base_tests sirius_core_tests sirius_oracle_tests
-          sirius_backend_tests sirius_app_tests sirius_render_tests
-          -j3
-      - name: Non-render authority controls
-        run: |
-          test ! -e bin/macos/generated/sirius/mandatory_gate.json
-          ctest --test-dir bin/macos --output-on-failure --no-tests=error \
-            -R '^(OperationalEvidence\.SourceAndIdealGovernanceRejectUncoveredClaims|OperationalBuildPolicy\.ReleaseCannotWeakenGates|OperationalRetainedShaders\.OptionalCapabilitiesPreserveFloatControls|OperationalBuildGate\.ReleaseInstallRequiresExactPassedEstate|OperationalAttestation\.FalseExternalEvidenceIsRejected|OperationalAttestation\.PreflightAndNativeRuntimeRejectFalseHostDevice|OperationalAlignment\.IncompleteOrAmbiguousAttestationSetIsRejected|OperationalAlignment\.InstalledReceiptTamperingBlocksReadiness|AlignmentAuthority\.CompiledReceiptMatchesTheStagedRuntimeAuthority|BuildGateAuthority\.ReleaseReceiptBindsEveryInstalledProductAtInitialisation)$'
-          test ! -e bin/macos/generated/sirius/mandatory_gate.json
-      - name: Exact native-build evidence gate
-        if: github.event_name == 'workflow_dispatch'
-        run: cmake --build --preset macos --target RunNativeBuildEvidence -j3
-      - name: Native-build attestation
-        if: github.event_name == 'workflow_dispatch'
-        run: >-
-          python3 scripts/verify-attestation.py --record-build
-          --domain macos-native-build --platform macos
-          --source-revision ${{ github.sha }}
-          --source-root .
-          --artifact bin/macos/generated/sirius/native_build_gate_junit.xml
-          --alignment-receipt bin/macos/generated/sirius/alignment_receipt.json
-          --native-build-gate bin/macos/generated/sirius/native_build_gate.json
-          --native-build-gate-log bin/macos/generated/sirius/native_build_gate_ctest.log
-          --qualification-executable bin/macos/src/sirius/app/sirius
-          --test-dir bin/macos
-          --output attestations/native-build/macos/macos-build.json
-      - name: Publish native macOS build evidence
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: sirius-macos-native-attestation
-          path: attestations/native-build/macos
-          if-no-files-found: error
-      - name: Preserve gate diagnostics
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: sirius-gate-diagnostics-${{ github.job }}
-          path: |
-            bin/**/generated/sirius/*gate*.json
-            bin/**/generated/sirius/*gate*.xml
-            bin/**/generated/sirius/*gate*.log
-            bin/**/Testing/Temporary/LastTest.log
-            bin/**/Testing/Temporary/LastTestsFailed.log
-          if-no-files-found: ignore
-
   linux-gate:
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full_qualification == true && inputs.macos_retained_diagnostic != true && inputs.macos_qualification_only != true && inputs.windows_qualification_only != true)
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full_qualification == true && inputs.windows_qualification_only != true)
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -411,7 +332,7 @@ jobs:
           if-no-files-found: ignore
 
   linux-sanitizers:
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full_qualification == true && inputs.macos_retained_diagnostic != true && inputs.macos_qualification_only != true && inputs.windows_qualification_only != true)
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.full_qualification == true && inputs.windows_qualification_only != true)
     runs-on: ubuntu-24.04
     # The registration-complete Mandatory estate exceeded 71 minutes under
     # three sanitizers on ubuntu-24.04 before the previous job-level timeout
@@ -460,7 +381,7 @@ jobs:
           if-no-files-found: ignore
 
   windows-build:
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.windows_qualification_only == true || (inputs.full_qualification == true && inputs.macos_qualification_only != true)) && inputs.macos_retained_diagnostic != true)
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.windows_qualification_only == true || inputs.full_qualification == true))
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -619,154 +540,3 @@ jobs:
             bin/windows-msvc/generated/sirius/windows_vulkan_preflight.xml
             bin/windows-msvc/generated/sirius/windows_vulkan_preflight.log
           if-no-files-found: ignore
-
-  macos-build:
-    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && (inputs.macos_qualification_only == true || (inputs.full_qualification == true && inputs.windows_qualification_only != true)) && inputs.macos_retained_diagnostic != true)
-    runs-on: macos-15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Toolchain
-        run: brew install ninja
-      - name: Vulkan SDK + MoltenVK qualification runtime
-        uses: jakoch/install-vulkan-sdk-action@37effcfa045411f8bfbbda26df2fd1b3bf3436fa
-        with:
-          vulkan_version: 1.4.357.0
-          cache: true
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Prove qualification Vulkan toolchain
-        run: |
-          command -v slangc
-          command -v spirv-val
-      - name: Configure strict native-build candidate
-        run: >-
-          cmake --preset macos
-          -DSIRIUS_ALIGNMENT_MODE=qualification
-          -DSIRIUS_REQUIRE_VULKAN_RUNTIME=ON
-      - name: Exact native-build evidence gate
-        run: cmake --build --preset macos --target RunNativeBuildEvidence -j3
-      - name: Native build attestation
-        run: >-
-          python3 scripts/verify-attestation.py --record-build
-          --domain macos-native-build --platform macos
-          --source-revision ${{ github.sha }}
-          --source-root .
-          --artifact bin/macos/generated/sirius/native_build_gate_junit.xml
-          --alignment-receipt bin/macos/generated/sirius/alignment_receipt.json
-          --native-build-gate bin/macos/generated/sirius/native_build_gate.json
-          --native-build-gate-log bin/macos/generated/sirius/native_build_gate_ctest.log
-          --qualification-executable bin/macos/src/sirius/app/sirius
-          --test-dir bin/macos
-          --output attestations/native-build/macos/macos-build.json
-      - name: Publish native macOS build evidence
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: sirius-macos-full-native-attestation
-          path: attestations/native-build/macos
-          if-no-files-found: error
-      - name: Prove the SDK MoltenVK runtime
-        run: |
-          test -f "$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json"
-          echo "VK_DRIVER_FILES=$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json" >> "$GITHUB_ENV"
-          export VK_DRIVER_FILES="$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json"
-          vulkaninfo --summary
-      - name: Provision pinned custom MoltenVK for current-source qualification
-        if: success()
-        shell: bash
-        run: |
-          set -euo pipefail
-          git fetch --no-tags origin 21f87e4806c36cd1ae9e45f912a5817d6878b774
-          python3 -B scripts/macos_moltenvk_provider.py --expected-revision "${{ github.sha }}"
-      - name: Record macOS graphics route
-        if: success()
-        shell: bash
-        run: |
-          set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/sirius-macos-runtime"
-          sw_vers | tee "$RUNNER_TEMP/sirius-macos-runtime/os-version.txt"
-          system_profiler SPDisplaysDataType -json | tee "$RUNNER_TEMP/sirius-macos-runtime/metal-displays.json"
-          printf 'repository=%s\nrevision=%s\nrun_id=%s\nrun_attempt=%s\njob=%s\nrunner=%s\nos=%s\narch=%s\n' "$GITHUB_REPOSITORY" "$GITHUB_SHA" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$GITHUB_JOB" "$RUNNER_NAME" "$RUNNER_OS" "$RUNNER_ARCH" | tee "$RUNNER_TEMP/sirius-macos-runtime/provider-route.txt"
-      - name: Exact native MoltenVK runtime evidence
-        if: success()
-        shell: bash
-        env:
-          CMAKE_BUILD_PARALLEL_LEVEL: 3
-        run: |
-          set -euo pipefail
-          python3 scripts/validate-native-runtime.py --expected-revision "${{ github.sha }}" --output-root "$RUNNER_TEMP/sirius-macos-runtime" 2>&1 | tee "$RUNNER_TEMP/sirius-macos-runtime/producer.log"
-      - name: Preserve verified MoltenVK runtime evidence
-        if: success()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: sirius-macos-moltenvk-attestation
-          path: ${{ runner.temp }}/sirius-macos-runtime
-          if-no-files-found: error
-      - name: Preserve gate diagnostics
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: sirius-gate-diagnostics-${{ github.job }}
-          path: |
-            bin/**/generated/sirius/*gate*.json
-            bin/**/generated/sirius/*gate*.xml
-            bin/**/generated/sirius/*gate*.log
-            bin/**/Testing/Temporary/LastTest.log
-            bin/**/Testing/Temporary/LastTestsFailed.log
-            ${{ runner.temp }}/sirius-macos-runtime/*/native-runtime-tests.xml
-            ${{ runner.temp }}/sirius-macos-runtime/*/native-runtime-transcript.log
-            ${{ runner.temp }}/sirius-macos-runtime/*/native-provider-modules.json
-            ${{ runner.temp }}/sirius-macos-runtime/*/native-provider-bindings.json
-            ${{ runner.temp }}/sirius-macos-runtime/producer.log
-            ${{ runner.temp }}/sirius-macos-runtime/os-version.txt
-            ${{ runner.temp }}/sirius-macos-runtime/metal-displays.json
-            ${{ runner.temp }}/sirius-macos-runtime/provider-route.txt
-            out/macos-moltenvk-integration/observation/native-provider.json
-            out/macos-moltenvk-integration/observation/provider-source-join.json
-            out/macos-moltenvk-integration/observation/toolchain/owner.json
-            out/macos-moltenvk-integration/observation/toolchain/*.log
-            out/macos-moltenvk-integration/observation/provider-build/owner.json
-            out/macos-moltenvk-integration/observation/provider-build/*.log
-            out/macos-moltenvk-integration/observation/current-candidate/*/owner.json
-            out/macos-moltenvk-integration/observation/current-candidate/*/*.log
-          if-no-files-found: ignore
-
-  macos-retained-diagnostic:
-    if: github.event_name == 'workflow_dispatch' && inputs.macos_retained_diagnostic == true
-    runs-on: macos-15
-    timeout-minutes: 50
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      - name: Fetch the exported executable's source identity
-        run: git fetch --no-tags --depth=1 origin 4bcd9875cd9308deabed06a5fa2f17d2321b0cbc
-      - name: Vulkan SDK + MoltenVK diagnostic runtime
-        uses: jakoch/install-vulkan-sdk-action@37effcfa045411f8bfbbda26df2fd1b3bf3436fa
-        with:
-          vulkan_version: 1.4.357.0
-          cache: true
-          github_token: ${{ secrets.GITHUB_TOKEN }}
-      - name: Fetch pinned native export and diagnostic provider sources
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          mkdir -p out/macos-moltenvk-integration
-          gh api repos/sunyaisblank/Sirius/actions/artifacts/11778215779/zip \
-            > out/macos-moltenvk-integration/export.zip
-          git fetch --no-tags origin 21f87e4806c36cd1ae9e45f912a5817d6878b774
-      - name: Build diagnostic MoltenVK and exercise original retained controls
-        run: |
-          export VK_DRIVER_FILES="$VULKAN_SDK/share/vulkan/icd.d/MoltenVK_icd.json"
-          python3 -B scripts/macos_moltenvk_integration.py \
-            --archive out/macos-moltenvk-integration/export.zip \
-            --output out/macos-moltenvk-integration/observation
-      - name: Preserve diagnostic inputs and observations
-        if: always()
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
-        with:
-          name: sirius-macos-retained-diagnostic
-          path: |
-            out/macos-moltenvk-integration/observation
-            bin/macos/retained-diagnostic
-            bin/macos/macos-moltenvk-integration
-          if-no-files-found: error

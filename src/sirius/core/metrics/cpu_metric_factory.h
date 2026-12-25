@@ -43,9 +43,10 @@ struct MetricConstructionParameters {
         return issue;
     }
     if (!std::isfinite(parameters.mass) || parameters.mass < 0.0 || parameters.mass > 100.0 ||
-        !std::isfinite(parameters.dimensionless_spin) || parameters.dimensionless_spin < 0.0 ||
-        parameters.dimensionless_spin > 0.998 || !std::isfinite(parameters.dimensionless_charge) ||
-        parameters.dimensionless_charge < 0.0 || parameters.dimensionless_charge > 0.999 ||
+        !std::isfinite(parameters.dimensionless_spin) ||
+        std::abs(parameters.dimensionless_spin) > 0.998 ||
+        !std::isfinite(parameters.dimensionless_charge) || parameters.dimensionless_charge < 0.0 ||
+        parameters.dimensionless_charge > 0.999 ||
         !std::isfinite(parameters.cosmological_constant) ||
         std::abs(parameters.cosmological_constant) > 0.1) {
         return "metric mass, spin, charge, or lambda is outside the represented domain";

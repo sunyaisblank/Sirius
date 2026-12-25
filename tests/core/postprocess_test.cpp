@@ -238,7 +238,7 @@ TEST_F(BloomFilterTests, PointResponseIsRadialAndPreservesEnergyAtEdges) {
             ASSERT_EQ(pixels[4 * i + 2], 0);
             ASSERT_EQ(pixels[4 * i + 3], 0);
         }
-        EXPECT_NEAR(energy, 2., 1e-6);
+        EXPECT_NEAR(energy, 1., 1e-6);  // Scattered, not added.
         if (centre == side / 2) {
             const auto at = [&](int x, int y) {
                 return pixels[4 * ((centre + y) * side + centre + x)];
@@ -286,7 +286,10 @@ TEST_F(BloomFilterTests, RollingRowsMatchDirectTwoDimensionalConvolution) {
                     }
                 const int p = 4 * (y * width + x);
                 for (int c = 0; c < 3; ++c)
-                    ASSERT_NEAR(pixels[p + c], original[p + c] + .5 * sum / norm, 1e-6);
+                    ASSERT_NEAR(
+                        pixels[p + c],
+                        original[p + c] + .5 * (sum / norm - std::max(0., original[p] - .25)),
+                        1e-6);
                 ASSERT_EQ(pixels[p + 3], original[p + 3]);
             }
     }
@@ -294,7 +297,7 @@ TEST_F(BloomFilterTests, RollingRowsMatchDirectTwoDimensionalConvolution) {
         config.bloom_radius = radius;
         std::vector<float> pixel{2, 2, 2, .75f};
         BloomFilter::Apply(pixel, 1, 1, config);
-        EXPECT_NEAR(pixel[0], 2.875, 1e-5);
+        EXPECT_NEAR(pixel[0], 2, 1e-5);  // One pixel gets all its light back.
         EXPECT_EQ(pixel[3], .75f);
     }
 }
@@ -334,6 +337,48 @@ TEST_F(BloomFilterTests, ParallelBandsKeepExactPixelsAcrossRingWrapAndPartialRow
     EXPECT_EQ(pixels, input);
 }
 
+TEST_F(BloomFilterTests, ExposureAppliesBeforeThresholdAndConservesEnergy) {
+    PostProcessConfig config;
+    config.tonemapper = TonemapType::None;
+    config.gamma = 1;
+    config.exposure = 4;
+    config.enable_bloom = true;
+    config.bloom_threshold = .3f;
+    config.bloom_intensity = .5f;
+    config.bloom_radius = 2;
+    constexpr int side = 21;
+    std::vector<float> pixels(4 * side * side, 0);
+    const int centre = 4 * (side * (side / 2) + side / 2);
+    // Below the threshold as radiance, above it once exposed.
+    pixels[centre] = pixels[centre + 1] = pixels[centre + 2] = .2f;
+    PostProcessor::Process(pixels, side, side, config);
+    EXPECT_GT(pixels[centre + 4], 0);
+    double total = 0;
+    for (int i = 0; i < side * side; ++i) total += pixels[4 * i];
+    EXPECT_NEAR(total, .8, 1e-5);
+}
+
+TEST_F(BloomFilterTests, SpreadScalesWithResolution) {
+    PostProcessConfig config;
+    config.enable_bloom = true;
+    config.bloom_threshold = 0;
+    config.bloom_intensity = 1;
+    config.bloom_radius = 12;
+    constexpr int side = 101;
+    for (const double scale : {720. / 1080, 1.}) {
+        config.bloom_scale = static_cast<float>(scale);
+        std::vector<float> pixels(4 * side * side, 0);
+        pixels[4 * (side * 50 + 50)] = 1;
+        BloomFilter::Apply(pixels, side, side, config);
+        double second = 0;
+        for (int y = 0; y < side; ++y)
+            for (int x = 0; x < side; ++x)
+                second += pixels[4 * (y * side + x)] * (x - 50.) * (x - 50.);
+        // Per-axis variance r(r + 1)/3 = 52 pixels^2 at scale 1.
+        EXPECT_NEAR(second / (scale * scale), 52., .1) << scale;
+    }
+}
+
 // =============================================================================
 // ColourGrading Tests
 // =============================================================================
@@ -344,7 +389,6 @@ TEST_F(ColourGradingTests, IdentityParametersPreserveValues) {
     sirius::core::PostProcessConfig config;
     config.saturation = 1.0f;
     config.contrast = 1.0f;
-    config.lift = 0.0f;
     config.gain = 1.0f;
 
     float r = 0.5f, g = 0.3f, b = 0.7f;
@@ -359,7 +403,6 @@ TEST_F(ColourGradingTests, ZeroSaturationProducesGrey) {
     sirius::core::PostProcessConfig config;
     config.saturation = 0.0f;
     config.contrast = 1.0f;
-    config.lift = 0.0f;
     config.gain = 1.0f;
 
     float r = 0.8f, g = 0.2f, b = 0.5f;
@@ -372,7 +415,6 @@ TEST_F(ColourGradingTests, ZeroSaturationProducesGrey) {
 TEST_F(ColourGradingTests, OutputClamped) {
     sirius::core::PostProcessConfig config;
     config.gain = 10.0f;  // extreme gain
-    config.lift = 0.0f;
     config.saturation = 1.0f;
     config.contrast = 1.0f;
 

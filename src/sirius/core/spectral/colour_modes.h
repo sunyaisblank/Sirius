@@ -18,8 +18,9 @@
 namespace sirius::core::color_modes {
 
 // Bolometric Liouville scaling for disk emission. This is the CPU authority for
-// the one g^4 factor applied after emission; thin and volumetric paths both call
-// it rather than re-deriving the exponent independently.
+// the one g^4 factor of a wavelength-integrated intensity; the Bolometric look
+// and the diagnostic maps call it rather than re-deriving the exponent. TrueColor
+// does not use it: a camera sees only the visible band.
 inline float ObservedBolometricIntensity(float emitted_intensity, float redshift) {
     const float g2 = redshift * redshift;
     return emitted_intensity * g2 * g2;
@@ -27,11 +28,18 @@ inline float ObservedBolometricIntensity(float emitted_intensity, float redshift
 
 // Colour mode selection (mirrors SessionConfig::ColorMode).
 enum class Mode {
-    TrueColor,       // Physical blackbody colours.
+    TrueColor,       // Visible-band blackbody radiance: colour and brightness.
     TemperatureMap,  // False-colour temperature visualisation.
     RedshiftMap,     // g-factor visualisation.
-    Polarisation     // Polarisation degree and EVPA.
+    Polarisation,    // Polarisation degree and EVPA.
+    Bolometric       // Blackbody hue scaled by g^4 T^4, the look before visible_band_v1.
 };
+
+// Modes whose disk output is linear light that may be averaged over a shutter
+// and composited with the sky, unlike the diagnostic maps.
+[[nodiscard]] constexpr bool IsLinearLight(Mode mode) {
+    return mode == Mode::TrueColor || mode == Mode::Bolometric;
+}
 
 // Maps temperature to a perceptually uniform (modified plasma) colour gradient.
 namespace temperature_map {
@@ -215,13 +223,22 @@ inline float GetEvpa(const StokesVector& stokes) { return stokes.Evpa(); }
 
 // Apply a colour mode to disk emission. T_emit is the emitted temperature
 // (normalised), g the redshift factor, intensity the Stefan-Boltzmann term,
-// and stokes optional data for the polarisation mode.
+// and stokes optional data for the polarisation mode. TrueColor takes its
+// brightness from the visible band at g*T_emit and ignores intensity. Its unit is
+// the brightest channel of the unshifted disk at temperature_scale_kelvin.
 inline spectral::Rgb ApplyColorMode(Mode mode, float T_emit, float g, float intensity,
                                     const StokesVector* stokes = nullptr,
                                     float temperature_scale_kelvin = 30000.0f) {
     switch (mode) {
         case Mode::TrueColor: {
-            // Physical blackbody -> linear RGB in the sRGB/D65 primaries.
+            const float T_obs = T_emit * g;
+            return spectral::VisibleBlackbodyRgb(
+                static_cast<double>(T_obs * temperature_scale_kelvin),
+                static_cast<double>(temperature_scale_kelvin));
+        }
+
+        case Mode::Bolometric: {
+            // Blackbody hue (brightest channel one) in the sRGB/D65 primaries.
             float T_obs = T_emit * g;
             float T_kelvin = T_obs * temperature_scale_kelvin;
             spectral::Rgb color = spectral::BlackbodyToRgb(static_cast<double>(T_kelvin));
@@ -252,7 +269,7 @@ inline spectral::Rgb ApplyColorMode(Mode mode, float T_emit, float g, float inte
 }
 
 // Average radiance/diagnostic colour over temporal redshift samples. Averaging
-// g before applying the nonlinear g^4 and blackbody transformations is not a
+// g before applying the nonlinear blackbody transformations is not a
 // temporal radiance integral and systematically biases motion-blurred output.
 inline spectral::Rgb AverageTemporalColorMode(Mode mode, float T_emit,
                                               std::span<const float> redshifts,
@@ -267,8 +284,7 @@ inline spectral::Rgb AverageTemporalColorMode(Mode mode, float T_emit,
     spectral::Rgb total;
     for (const float g : redshifts) {
         const float observed_intensity = ObservedBolometricIntensity(emitted_intensity, g);
-        const float mode_intensity =
-            mode == Mode::TrueColor ? emitted_intensity : observed_intensity;
+        const float mode_intensity = IsLinearLight(mode) ? emitted_intensity : observed_intensity;
         const spectral::Rgb sample =
             ApplyColorMode(mode, T_emit, g, mode_intensity, nullptr, temperature_scale_kelvin);
         total.r += sample.r;

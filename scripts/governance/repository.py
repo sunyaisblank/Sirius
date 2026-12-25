@@ -77,6 +77,9 @@ LAYER_DEPENDENCIES = {
 }
 EXPECTED_VENDOR_DIRECTORIES = {"glad", "glfw", "stb", "tinyexr"}
 RETIRED_PATHS = (
+    ROOT / "scripts" / "validate-hardware.sh",
+    ROOT / "scripts" / "validate-viewer.sh",
+    ROOT / "scripts" / "viewer-x11-pointer.py",
     ROOT / "lib" / "glm",
     ROOT / "lib" / "imgui",
     ROOT / "lib" / "glfw" / "examples",
@@ -230,7 +233,7 @@ def verify() -> list[str]:
             (ROOT / "scripts" / "validate-native-runtime.py").read_text(
                 encoding="utf-8"
             ),
-            (ROOT / "scripts" / "validate-viewer.sh").read_text(encoding="utf-8"),
+            (ROOT / "scripts" / "validate-physical.py").read_text(encoding="utf-8"),
             (ROOT / "tests" / "CMakeLists.txt").read_text(encoding="utf-8"),
             (ROOT / "docs" / "ATTESTATION.md").read_text(encoding="utf-8"),
         ))

@@ -7,7 +7,8 @@ function(sirius_verify_configure_policy)
             BUILD_TESTS
             SIRIUS_MANDATORY_TESTS
             SIRIUS_WERROR
-            SIRIUS_REQUIRE_VULKAN_RUNTIME)
+            SIRIUS_REQUIRE_VULKAN_RUNTIME
+            SIRIUS_PREVIEW_PACKAGE)
         if(${_sirius_policy_option})
             set(${_sirius_policy_option}_POLICY_VALUE true)
         else()
@@ -31,6 +32,7 @@ function(sirius_verify_configure_policy)
             --require-vulkan-runtime "${SIRIUS_REQUIRE_VULKAN_RUNTIME_POLICY_VALUE}"
             --contract-mode "${SIRIUS_CONTRACT_MODE}"
             --configurations "${SIRIUS_POLICY_CONFIGURATIONS}"
+            --preview-package "${SIRIUS_PREVIEW_PACKAGE_POLICY_VALUE}"
         WORKING_DIRECTORY "${CMAKE_SOURCE_DIR}"
         RESULT_VARIABLE SIRIUS_BUILD_POLICY_RESULT
         OUTPUT_VARIABLE SIRIUS_BUILD_POLICY_STDOUT

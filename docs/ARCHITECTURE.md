@@ -486,8 +486,8 @@ time. The epoch offsets only the orbital phase. At an exact key the new
 strength applies, including after a hold. The Gaussian temperature excess
 uses the shortest wrapped angular separation and the radial offset.
 Strength scales that excess before adding the steady temperature. The shader
-applies the temperature change before blackbody colour and bolometric
-transfer. Each subframe contributes linear radiance to the exposure.
+applies the temperature change before the visible-band integral at the
+shifted temperature. Each subframe contributes linear radiance to the exposure.
 Observer time participates in pose equality during shutter integration,
 and drops out of the geometry key. Both render backends use this host
 shader on the event returned by the selected transport.
@@ -507,11 +507,19 @@ the same linear, smooth and hold rules. Evaluate the two bounding ring
 curves at the event time, then interpolate the temperature ratio in r/M.
 Clamp each coordinate to its nearest endpoint outside the keyed range.
 Multiply the combined spot and steady temperature by this ratio before
-computing the spectrum and fourth power. Zero leaves an opaque dark hit.
+computing the spectrum. Zero leaves an opaque dark hit.
 A timed map stores the unmodulated crossing, so changing ring curves,
 radii or spot count reuses its geometry. CPU and Vulkan apply the same
 host function. Scene evidence records `retarded_radial_temperature_ratio_v1`,
 the ordered ring keys and the arrival time for each shutter pose.
+
+TrueColor disk radiance is the CIE-weighted Planck integral at gT, divided by
+the brightest channel at the disk's own temperature scale (at least 1,000 K).
+A blackbody at T seen with frequency ratio g is a blackbody at gT, so no
+separate power of g or T applies. The Slang kernel evaluates the same 32
+midpoints and one reference per ray. Grey opacity does not depend on emission.
+Scene evidence records `visible_band_v1` and the reference temperature. The
+Bolometric mode scales the blackbody hue by g⁴T⁴ and records `bolometric_v1`.
 
 The visible-band blackbody integral shares immutable wavelength factors
 and CIE matching values across temperatures. The same 32 midpoints use
@@ -683,7 +691,9 @@ components and shear. The spherical record format uses `spherical-v2`
 for CPU Schwarzschild sky maps. The `kerr-image-v2` tag binds CPU
 Kerr maps, including zero spin. Other spherical Kerr-Schild maps use
 `spherical-v1`. Every Kerr-Schild map also carries `symmetric-sky-v1`, so maps
-made with the earlier ordered sky axes are rebuilt. The spherical record's
+made with the earlier ordered sky axes are rebuilt. Stationary disk and volume
+maps hold finished radiance. TrueColor ones carry `visible-band-v1`, and
+Bolometric ones keep the untagged header of earlier maps. The spherical record's
 positive scale is h and its payload holds
 two octahedral direction pairs for n and v, each coordinate a binary64
 value in [−1, 1]. The separate `ellis-v2` tag binds the throat radius
@@ -845,22 +855,31 @@ metrics use the legacy trace shader with separately governed residency tiles
 and submission bands. The external Vulkan session constructs no duplicate CPU
 scene before selecting its route.
 
-After the temporal resolve, the display path applies HDR bloom before
-tone mapping. The optional film finish has its own halation and bloom
-stages. All three extract different highlight signals and use the same
-separable Gaussian in `core/gaussian_halo.h`. With radius r in pixels,
-HDR bloom and halation use per-axis variance r(r + 1)/3. Film bloom
-uses r(r + 1), preserving the target spread of three successive passes.
-The sampled kernel is normalized after truncation at five standard
-deviations rounded up to whole pixels. Reflection at pixel edges preserves
-constant fields and total highlight energy up to floating-point rounding.
-The filter leaves alpha alone. EXR output bypasses the display pipeline.
+After the temporal resolve, the display path applies exposure, then HDR bloom,
+then tone mapping. The optional film finish runs halation, colour grade,
+vignette, bloom and grain in that order; grain is last so that no filter blurs it.
+The blurs use the separable Gaussian in `core/gaussian_halo.h`. HDR and film
+bloom conserve energy: the intensity, clamped to one, is the fraction of
+highlight light scattered, so none is added. The HDR threshold applies to exposed
+luminance. With radius r in pixels and resolution scale s, HDR bloom and halation
+use per-axis variance r(r + 1)s^2/3 and film bloom r(r + 1)s^2, capped at
+256*257. The two film radii are pixels at 1080 lines. Halation is art: it adds
+red light.
+The sampled kernel is normalized after truncation at five standard deviations
+rounded up to whole pixels. Reflection at pixel edges preserves constant fields
+and total highlight energy up to floating-point rounding. The filter leaves alpha
+alone. EXR output bypasses the display pipeline.
+
+Film grain is art. A SplitMix64 hash of frame, pixel and channel feeds a
+Box-Muller transform with sigma = intensity*sqrt(max(L, 0)), so it does not
+depend on the worker count and black stays exactly black. The film finish keeps
+black black unless a lift is asked for: the `LiftedShadows` preset raises it
+deliberately.
 
 The session shares its host worker limit with the display pipeline. Small
 images stay on the caller. When the image permits, each additional worker
 can take a share of at least 131072 pixels. Pointwise passes own contiguous
-row ranges. Film grain advances its 32-bit affine recurrence by three draws
-per preceding pixel, so the first seed in a range matches serial processing.
+row ranges.
 
 For kernel reach k and a team of n workers, the Gaussian filter processes
 bands of b rows (one in serial, otherwise 4n). A shared ring holds
@@ -1037,7 +1056,7 @@ framework, or unused prebuilt library is carried in the repository.
 
 Application and rendering tests run beside the strict candidate and inspect the same staged resources and receipt lifecycle, never an environment-selected substitute. Their execution boundary is structural: `sirius_app_tests` owns only parsing, validation, configuration/session projection, and input-state checks; every case that can enter a render session, dispatch CPU/Vulkan work, write a rendered output, or publish a completed frame is compiled only into `sirius_render_tests` and labelled `Rendering`. Shared source governance rejects the six governed rendering identities outside `tests/render`, any app-side viewer/session start, and every new unclassified `RenderCommand` or `ViewCommand` execution. This makes an unfiltered application-suite invocation non-rendering while preserving the complete rendering-inclusive Mandatory estate for external qualification and release.
 
-Pull-request and explicitly dispatched integration are a deliberately non-render compile boundary. Linux, Windows, and macOS each configure the strict qualification topology, compile the product and all six test executables, and run only nine named governance/authority controls. Pull requests cannot upload evidence. An explicit dispatch may issue only the Windows/macOS compilation domains through a separate non-promoting gate that binds the complete registration, compiled artifact topology and six generated test inputs while declaring runtime false. No integration path creates a Mandatory receipt; the complete runtime estate remains mandatory for physical/runtime domains and final release.
+Pull-request and explicitly dispatched integration are a deliberately non-render compile boundary. Linux and Windows each configure the strict qualification topology, compile the product and all six test executables, and run only nine named governance/authority controls. Pull requests cannot upload evidence. An explicit dispatch may issue only the Windows compilation domain through a separate non-promoting gate that binds the complete registration, compiled artifact topology and six generated test inputs while declaring runtime false. No integration path creates a Mandatory receipt; the complete runtime estate remains mandatory for physical/runtime domains and final release.
 
 Six gate families. Unit and property gates cover textbook values, exact identities, registry round-trips, live-path conservation, and determinism. Oracle gates compare the live path with the independent double-precision Boyer-Lindquist stack. Backend gates compare CPU and Vulkan statistics and enforce the Vulkan capability boundary. Operational gates install to a staged volume, relocate it, initialise from a hostile working directory, render, remove a mandatory resource to prove fail-closed behaviour, require a real software-Vulkan dispatch, and repeat the P1 near-extremal classifier as burn-in. Attestation-admission gates keep physical and native evidence revision- and qualification-candidate-bound and make complete admission a configure/build/compile/runtime invariant for releases. Qualification and release build gates remove their prior runtime receipt, then emit a deterministic zero-skip JUnit schema-v2 receipt bound to live CTest registration, every test executable, every strict product, and six generated test inputs (smoke, three parity probes, CUDA and Metal emissions). The gate snapshots and rechecks those inputs at their canonical build paths before and after CTest, rejecting missing files, changed bytes or substituted selectors. Native-build and runtime evidence copy and verify the same input hashes. These build-only inputs remain separate from the installed product set; installed initialization checks their receipt identities and rehashes the deployed products; pre-gate strict-mode install/readiness are negative controls, and install rejects an absent, stale, or product-mismatched final receipt. CTest stdout and stderr are written directly to the gate log while tests run, preserving flushed child output if the gate is interrupted. The log records an actual return code only after CTest exits; partial logs cannot produce a passing receipt. Only after CTest succeeds is the new receipt staged beside the build-tree executable. Qualification cannot package or report top-level readiness, but it locks resource discovery to its executable volume and is the sole mode accepted by external-evidence admission. Release separately regenerates its own gate for the final product; release install/package creation, readiness, and render/view initialisation parse the installed receipt and independently rehash the running executable plus the complete installed product set. Qualification and release resource discovery ignore the development `SIRIUS_RESOURCE_DIR` override, preventing an environment-selected tree from substituting for that volume. Development initialisation remains receipt-optional and override-capable for local diagnosis, but its artifacts cannot be promoted to evidence. The sanitizer profile runs the Mandatory estate under ASan, UBSan, and LSan with one named software-Vulkan process-lifetime suppression. Historical image tapes remain useful forensic material, but no current executable byte-identity gate consumes them; files alone do not establish current-revision image identity.
 

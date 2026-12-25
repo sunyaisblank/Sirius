@@ -1,0 +1,71 @@
+# Preview package gate. A preview needs no release evidence; it must instead be
+# labelled, carry its licences, match a committed revision and claim nothing.
+set(_root "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}")
+
+function(_refuse reason)
+    message(FATAL_ERROR "Sirius preview package refused: ${reason}")
+endfunction()
+
+if(NOT "@SIRIUS_ALIGNMENT_MODE@" STREQUAL "development")
+    _refuse("it requires development alignment, not @SIRIUS_ALIGNMENT_MODE@")
+endif()
+set(_config "@CMAKE_BUILD_TYPE@")
+if(DEFINED CMAKE_INSTALL_CONFIG_NAME AND NOT CMAKE_INSTALL_CONFIG_NAME STREQUAL "")
+    set(_config "${CMAKE_INSTALL_CONFIG_NAME}")
+endif()
+if(NOT _config STREQUAL "Release")
+    _refuse("it requires the Release configuration")
+endif()
+
+# The README points to this revision as the matching source.
+execute_process(COMMAND "@GIT_EXECUTABLE@" rev-parse HEAD
+    WORKING_DIRECTORY "@CMAKE_SOURCE_DIR@"
+    RESULT_VARIABLE _head_result OUTPUT_VARIABLE _head OUTPUT_STRIP_TRAILING_WHITESPACE)
+execute_process(COMMAND "@GIT_EXECUTABLE@" status --porcelain --untracked-files=normal
+    WORKING_DIRECTORY "@CMAKE_SOURCE_DIR@"
+    RESULT_VARIABLE _status_result OUTPUT_VARIABLE _status OUTPUT_STRIP_TRAILING_WHITESPACE)
+if(NOT _head_result EQUAL 0 OR NOT _status_result EQUAL 0)
+    _refuse("the source revision cannot be established")
+endif()
+if(NOT _status STREQUAL "")
+    _refuse("the source tree has uncommitted changes")
+endif()
+if(NOT _head STREQUAL "@SIRIUS_SOURCE_REVISION@")
+    _refuse("HEAD moved since configuration; configure and build again")
+endif()
+
+set(_binary "${_root}/bin/sirius@CMAKE_EXECUTABLE_SUFFIX@")
+foreach(_name LICENSE THIRD_PARTY_NOTICES.md README.txt
+        share/sirius/assets/Starfield.CREDIT.md bin/sirius@CMAKE_EXECUTABLE_SUFFIX@)
+    if(NOT EXISTS "${_root}/${_name}")
+        _refuse("the volume is missing ${_name}")
+    endif()
+endforeach()
+if(EXISTS "${_root}/share/sirius/model/mandatory_gate.json")
+    _refuse("the volume contains a release Mandatory gate receipt")
+endif()
+file(GLOB _runtime "${_root}/bin/msvcp*.dll" "${_root}/bin/vcruntime*.dll"
+    "${_root}/bin/concrt*.dll")
+if(_runtime)
+    _refuse("the volume contains Microsoft runtime DLLs, which the GPL preview may not ship")
+endif()
+
+# Ask the packaged executable, so a stale or differently configured build fails.
+execute_process(COMMAND "${_binary}" --version
+    RESULT_VARIABLE _version_result OUTPUT_VARIABLE _version)
+if(NOT _version_result EQUAL 0 OR NOT _version MATCHES "preview, not fully qualified")
+    _refuse("the executable version output does not say it is a preview")
+endif()
+# Readiness exits non-zero for any unqualified build; only its report matters.
+execute_process(COMMAND "${_binary}" --json info readiness OUTPUT_VARIABLE _readiness)
+string(JSON _ready ERROR_VARIABLE _ready_error GET "${_readiness}" release_ready)
+string(JSON _revision ERROR_VARIABLE _revision_error
+    GET "${_readiness}" ultimate_ideal source_revision)
+if(NOT _ready_error STREQUAL "NOTFOUND" OR _ready)
+    _refuse("the executable must report that it has no release readiness")
+endif()
+if(NOT _revision_error STREQUAL "NOTFOUND" OR
+   NOT _revision STREQUAL "@SIRIUS_SOURCE_REVISION@")
+    _refuse("the executable was not built from the configured revision")
+endif()
+message(STATUS "Sirius preview package: labelled, licensed and unqualified")

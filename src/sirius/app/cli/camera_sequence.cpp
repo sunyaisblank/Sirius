@@ -348,9 +348,11 @@ std::expected<CameraSequence, std::string> CameraSequence::Read(std::istream& in
                 }
                 if (entry.contains("spin")) {
                     const auto& value = entry.at("spin");
-                    if (!TrackValue(value) || value.get<double>() < 0 ||
-                        value.get<double>() > MetricConfig::kMaxSpin)
-                        throw std::invalid_argument("shot spin must be between 0 and 0.998");
+                    // Negative spin is a retrograde disk; frame validation
+                    // limits it to Kerr.
+                    if (!TrackValue(value) ||
+                        std::abs(value.get<double>()) > MetricConfig::kMaxSpin)
+                        throw std::invalid_argument("shot spin must be between -0.998 and 0.998");
                     shot.spin = value.get<double>();
                 }
                 if (entry.contains("diskOuterM")) {

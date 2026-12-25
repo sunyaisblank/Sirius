@@ -56,6 +56,10 @@ APP_NON_RENDER_RENDER_COMMAND_EXECUTIONS = frozenset({
     "RenderCommandParse.MetricOverrideDefaultsMassWithoutDiscardingExplicitInput",
     "RenderCommandParse.RetiredBackendNamesAreNotRemapped",
     "RenderCommandParse.MalformedCameraBetaRejected",
+    "RenderCommandParse.SpinAloneSelectsKerrAndRetrogradeNegatesIt",
+    "RenderCommandParse.QualityPresetsYieldToExplicitOptionsInAnyOrder",
+    "RenderCommandParse.CinematicKeepsExplicitValuesInAnyOrder",
+    "RenderCommandParse.IntegerOptionsRejectFractionsAndBooleans",
 })
 APP_NON_RENDER_VIEW_COMMAND_EXECUTIONS = frozenset({
     "ViewCommandOperational.StrictParsingAndSessionProjection",
@@ -189,8 +193,11 @@ def _enforce_execution_boundary(record, display_path):
         return
 
     body = record.body_code
-    if (re.search(r"\bInteractiveViewer\b", body) and
-            re.search(r"\.\s*Start\s*\(", body)):
+    # A viewer may start only after its pass renderer has been replaced, so the
+    # test drives the refinement schedule and never traces a ray.
+    start = re.search(r"\.\s*Start\s*\(", body)
+    if (re.search(r"\bInteractiveViewer\b", body) and start and
+            not re.search(r"\.\s*SetPassRenderer\s*\(", body[:start.start()])):
         raise ValueError(
             f"{display_path} lets application test {record.name} start a rendering viewer"
         )

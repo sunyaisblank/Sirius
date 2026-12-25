@@ -151,7 +151,7 @@ endif()
 
 # The two native runtime domains have one cross-platform producer with a
 # fail-closed host/device policy. Its local self-test is metadata-only: actual
-# Windows Vulkan and MoltenVK completion remains external evidence.
+# Windows Vulkan completion remains external evidence.
 add_test(
     NAME OperationalAttestation.PreflightAndNativeRuntimeRejectFalseHostDevice
     COMMAND "${Python3_EXECUTABLE}"
@@ -222,6 +222,7 @@ set_tests_properties(
     OperationalScripts.RenderFailuresAndMissingOutputsPropagate
     PROPERTIES
         LABELS "Mandatory;Operational"
+        ENVIRONMENT "SIRIUS_CMAKE=${CMAKE_COMMAND}"
         TIMEOUT 30)
 if(WIN32)
     set_tests_properties(

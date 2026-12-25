@@ -4,6 +4,7 @@
 #include "sirius/core/display_workers.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <vector>
@@ -45,9 +46,14 @@ inline void Accumulate(float* out, const float* left, const float* right, float 
 
 // Add a separable Gaussian to RGB in place. The caller supplies its own
 // highlight extraction law and the desired per-axis variance in pixels².
+// With redistribute, each pixel first gives up what it scatters, so total
+// light is conserved (glare moves energy, it does not create it). That needs
+// strength <= 1 and an extraction no larger than the pixel.
 template <typename Extract>
 void AddGaussianHalo(float* rgba, int width, int height, double variance, float strength,
-                     Extract extract, int worker_limit = 1, bool wrap_horizontal = false) {
+                     Extract extract, int worker_limit = 1, bool wrap_horizontal = false,
+                     bool redistribute = false) {
+    SIRIUS_PRE(!redistribute || (strength >= 0 && strength <= 1));
     SIRIUS_PRE(rgba && width > 0 && height > 0);
     SIRIUS_PRE(variance >= 0 && variance <= 256 * 257);
     if (strength == 0) return;
@@ -104,8 +110,12 @@ void AddGaussianHalo(float* rgba, int width, int height, double variance, float 
                                             row(halo_detail::Reflect(y + d, height)), weights[d],
                                             stride);
                 auto* output = pixels(y);
-                for (int x = 0; x < width; ++x)
-                    for (int c = 0; c < 3; ++c) output[4 * x + c] += strength * sum[3 * x + c];
+                for (int x = 0; x < width; ++x) {
+                    std::array<float, 3> own{};
+                    if (redistribute) own = extract(output + 4 * x);
+                    for (int c = 0; c < 3; ++c)
+                        output[4 * x + c] += strength * (sum[3 * x + c] - own[c]);
+                }
             }
             // Keep the oldest horizontal row alive through its last vertical tap.
             synchronize();

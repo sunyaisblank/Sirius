@@ -153,6 +153,7 @@ set(SIRIUS_APP_SOURCES
     cli/cli_output.cpp
     config/config_loader.cpp
     config/session_config_adapter.cpp
+    scene/scene_file.cpp
     platform_paths.cpp
 )
 
@@ -180,6 +181,9 @@ target_link_libraries(sirius_app_lib PUBLIC
 )
 
 target_compile_definitions(sirius_app_lib PUBLIC SIRIUS_VERSION="${PROJECT_VERSION}")
+if(SIRIUS_PREVIEW_PACKAGE)
+    target_compile_definitions(sirius_app_lib PUBLIC SIRIUS_PREVIEW_PACKAGE=1)
+endif()
 if(SIRIUS_VIEWER_AVAILABLE)
     target_link_libraries(sirius_app_lib PUBLIC glfw OpenGL::GL)
     target_include_directories(sirius_app_lib PUBLIC "${CMAKE_SOURCE_DIR}/lib/glad/include")

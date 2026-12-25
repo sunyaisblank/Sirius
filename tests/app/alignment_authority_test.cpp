@@ -21,17 +21,11 @@ namespace {
 TEST(AlignmentAuthority, CompiledReceiptMatchesTheStagedRuntimeAuthority) {
     const auto authority = LoadInstalledAlignmentAuthority();
     if (!authority) FAIL() << authority.error();
-    EXPECT_EQ(authority->required_domains, 8U);
+    EXPECT_EQ(authority->required_domains, 5U);
     EXPECT_LE(authority->admitted_domains, authority->required_domains);
     const std::vector<std::string> expected_domains = {
-        "macos-moltenvk",
-        "macos-native-build",
-        "physical-imax-5616x4096",
-        "physical-radeon-780m",
-        "viewer-native-window-input",
-        "windows-native-build",
-        "windows-native-vulkan",
-        "wsl2-dozen",
+        "physical-imax-5616x4096", "physical-radeon-780m",  "viewer-native-window-input",
+        "windows-native-build",    "windows-native-vulkan",
     };
     EXPECT_EQ(authority->required_domain_ids, expected_domains);
     EXPECT_EQ(authority->admitted_domain_ids.size(), authority->admitted_domains);

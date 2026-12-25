@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Produce native Windows-Vulkan or macOS-MoltenVK runtime evidence.
+"""Produce native Windows-Vulkan runtime evidence.
 
 This is an external-domain runbook, not a local substitute.  It runs only on
 the native host being attested, binds every artifact to a clean Git revision,
@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from attestation_preflight import inspect_candidate_authority, run_preflight
+from operator_process import lower_priority
 from attestation_preflight import self_test as preflight_self_test
 from qualification_products import stage_qualification_products
 from reuse_qualification_evidence import self_test as qualification_reuse_self_test
@@ -58,11 +59,7 @@ def require(condition: bool, message: str) -> None:
 def profile_for_host(host: str) -> RuntimeProfile:
     if host == "win32":
         return RuntimeProfile("windows-native-vulkan", "windows", "windows-msvc")
-    if host == "darwin":
-        return RuntimeProfile("macos-moltenvk", "macos", "macos")
-    raise ValueError(
-        "native runtime attestation must run on Windows or macOS, not " + host
-    )
+    raise ValueError("native runtime attestation must run on Windows, not " + host)
 
 
 def load_verifier():
@@ -157,7 +154,7 @@ def select_physical_device(
     require(str(inventory.get("platform", "")).casefold() == profile.platform,
             "binary platform does not match the native attestation profile")
     require(inventory.get("wsl2") is False,
-            "native Windows/macOS evidence may not be produced through WSL2")
+            "native Windows evidence may not be produced through WSL2")
     vulkan = inventory.get("backends", {}).get("vulkan", {})
     require(vulkan.get("compiled") is True and vulkan.get("available") is True,
             "the native Vulkan backend is not compiled and available")
@@ -180,12 +177,8 @@ def select_physical_device(
         str(selected.get(field, ""))
         for field in ("driver_name", "driver_info")
     ).casefold()
-    if profile.domain == "windows-native-vulkan":
-        require("dozen" not in driver_identity and "dzn" not in driver_identity,
-                "native Windows Vulkan evidence may not use Dozen/dzn")
-    else:
-        require("moltenvk" in driver_identity,
-                "macOS native runtime evidence requires MoltenVK identity")
+    require("dozen" not in driver_identity and "dzn" not in driver_identity,
+            "native Windows Vulkan evidence may not use Dozen/dzn")
     require(type(selected.get("index")) is int and selected["index"] >= 0,
             "selected Vulkan device has no valid index")
     return selected
@@ -193,9 +186,7 @@ def select_physical_device(
 
 def executable_for(profile: RuntimeProfile) -> Path:
     base = ROOT / "bin" / profile.preset / "src" / "sirius" / "app"
-    if profile.platform == "windows":
-        return base / "Release" / "sirius.exe"
-    return base / "sirius"
+    return base / "Release" / "sirius.exe"
 
 
 def artifact_record(path: Path) -> dict:
@@ -213,12 +204,6 @@ def write_runtime_attestation(args: argparse.Namespace) -> Path:
         require(shutil.which(command) is not None,
                 f"required native-attestation command is unavailable: {command}")
     revision = clean_source_revision(args.expected_revision)
-    provider = None
-    if profile.platform == "macos":
-        import macos_moltenvk_provider as native_provider
-
-        provider = native_provider.load(revision)
-        native_provider.activate(provider)
 
     run_id = datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f")
     output = args.output_root.resolve() / run_id
@@ -242,9 +227,8 @@ def write_runtime_attestation(args: argparse.Namespace) -> Path:
         profile.preset,
         "-DSIRIUS_ALIGNMENT_MODE=qualification",
         "-DSIRIUS_REQUIRE_VULKAN_RUNTIME=ON",
+        "-DCMAKE_CONFIGURATION_TYPES=Release",
     ]
-    if profile.platform == "windows":
-        configure_command.append("-DCMAKE_CONFIGURATION_TYPES=Release")
     run(configure_command, live=True)
     # Compile the complete strict topology without invoking the ALL Mandatory
     # target. Existing generators, governance and GTest discovery still run.
@@ -261,13 +245,6 @@ def write_runtime_attestation(args: argparse.Namespace) -> Path:
     print(json.dumps({"preflight": preflight}), flush=True)
     environment = os.environ.copy()
     environment["SIRIUS_VULKAN_DEVICE"] = str(preflight["device"]["index"])
-    provider_binding = None
-    if provider is not None:
-        provider_binding = native_provider.bind_candidate(
-            provider, revision, binary,
-            ROOT / "bin/macos/tests/backend/sirius_backend_tests",
-            preflight, environment, output,
-        )
     qualification_products = stage_qualification_products(binary.parent / "resources", output)
     # Preserve the original complete Mandatory build after exact-candidate
     # preflight. Its receipt requires every registered case to be Mandatory.
@@ -276,8 +253,6 @@ def write_runtime_attestation(args: argparse.Namespace) -> Path:
     require({"path": str(binary.resolve()), **inspect_candidate_authority(binary, revision)}
             == preflight["candidate"],
             "qualification candidate authority changed after exact-candidate preflight")
-    if provider is not None:
-        native_provider.verify_binding(provider, provider_binding, revision)
     shutil.copy2(binary, qualification_executable_path)
     configured_receipt = (
         ROOT / "bin" / profile.preset / "generated" / "sirius" / "alignment_receipt.json"
@@ -343,8 +318,7 @@ def write_runtime_attestation(args: argparse.Namespace) -> Path:
         str(ROOT / "bin" / profile.preset),
         "--show-only=json-v1",
     ]
-    if profile.platform == "windows":
-        inventory_command[3:3] = ["-C", "Release"]
+    inventory_command[3:3] = ["-C", "Release"]
     ctest_inventory_path.write_text(
         run(inventory_command, environment=environment, print_output=False),
         encoding="utf-8",
@@ -352,9 +326,6 @@ def write_runtime_attestation(args: argparse.Namespace) -> Path:
     report = verifier.stage_qualification_ctest(mandatory_gate_path, ROOT / "bin" / profile.preset,
                                                 ctest_inventory_path, report_path, revision)
 
-    render_environment = dict(environment)
-    if provider is not None:
-        render_environment["DYLD_PRINT_LIBRARIES"] = "1"
     transcript_header = (
         f"== source revision: {revision}\n"
         f"== [1/6] configure + build ({profile.preset})\n"
@@ -363,7 +334,7 @@ def write_runtime_attestation(args: argparse.Namespace) -> Path:
         f"100% tests passed, 0 tests failed out of {report['cases']}\n"
         "== native Vulkan probe output\n"
     )
-    render_output = run_frame(
+    run_frame(
         [
             str(binary),
             "render",
@@ -387,24 +358,18 @@ def write_runtime_attestation(args: argparse.Namespace) -> Path:
             "-o",
             str(frame_path),
         ],
-        environment=render_environment,
+        environment=environment,
         transcript=transcript_path,
         header=transcript_header,
     )
     require(frame_path.is_file() and frame_path.stat().st_size > 0,
             "native Vulkan probe emitted no PNG")
 
-    if provider is not None:
-        native_provider.bind_frame(provider, provider_binding, revision, render_output, output)
-
     # Output is ignored by the default runbook location; a custom in-tree path
     # is accepted only when it likewise leaves the tested source identity clean.
     require(clean_source_revision(args.expected_revision) == revision,
             "source revision changed during native runtime validation")
 
-    provider_artifacts = []
-    if provider is not None:
-        provider_artifacts = [native_provider.bundle_proofs(provider, provider_binding, revision, output)]
     artifacts = {
         path.name: artifact_record(path)
         for path in (
@@ -421,7 +386,6 @@ def write_runtime_attestation(args: argparse.Namespace) -> Path:
             qualification_gate_log_path,
             *qualification_products,
             *qualification_test_inputs,
-            *provider_artifacts,
         )
     }
     document = {
@@ -449,8 +413,6 @@ def write_runtime_attestation(args: argparse.Namespace) -> Path:
         "artifacts": artifacts,
     }
     attestation_path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
-    if provider is not None:
-        native_provider.verify_binding(provider, provider_binding, revision)
     verifier.verify_document(document, attestation_path)
     require(clean_source_revision(args.expected_revision) == revision,
             "source identity changed while issuing native runtime evidence")
@@ -462,17 +424,9 @@ def self_test() -> None:
     from io import StringIO
     from tempfile import TemporaryDirectory
 
-    from governance.build_policy import verify_native_provider_policy, verify_native_runtime_preflight_policy
+    from governance.build_policy import verify_native_runtime_preflight_policy
 
     verify_native_runtime_preflight_policy(Path(__file__).read_text(encoding="utf-8"))
-    verify_native_provider_policy(
-        Path(__file__).read_text(encoding="utf-8"),
-        ROOT.joinpath("scripts/macos_moltenvk_provider.py").read_text(encoding="utf-8"),
-        ROOT.joinpath("scripts/diagnose-macos-retained.py").read_text(encoding="utf-8"),
-    )
-    from macos_moltenvk_provider import self_test as native_provider_self_test
-
-    native_provider_self_test()
     runtime_identity_self_test()
     preflight_self_test()
     qualification_reuse_self_test()
@@ -513,7 +467,6 @@ raise SystemExit(99)
                     "native output must be written to both the console and the transcript")
 
     windows = profile_for_host("win32")
-    macos = profile_for_host("darwin")
     base_device = {
         "index": 0,
         "name": "Physical GPU",
@@ -537,9 +490,6 @@ raise SystemExit(99)
 
     require(select_physical_device(inventory("Windows", base_device), windows, None)
             == base_device, "native Windows positive control failed")
-    moltenvk_device = {**base_device, "driver_name": "MoltenVK"}
-    require(select_physical_device(inventory("macOS", moltenvk_device), macos, None)
-            == moltenvk_device, "MoltenVK positive control failed")
     controls = [
         ("unsupported host", lambda: profile_for_host("linux")),
         (
@@ -550,10 +500,7 @@ raise SystemExit(99)
                 None,
             ),
         ),
-        (
-            "macOS without MoltenVK",
-            lambda: select_physical_device(inventory("macOS", base_device), macos, None),
-        ),
+        ("retired macOS host", lambda: profile_for_host("darwin")),
         (
             "software Vulkan",
             lambda: select_physical_device(
@@ -607,6 +554,7 @@ def main() -> None:
                 "wrong-host, false-device, stale-reuse, and promotion controls"
             )
             return
+        lower_priority()
         attestation = write_runtime_attestation(args)
         print(f"native runtime attestation recorded and verified: {attestation}")
     except (OSError, ValueError, json.JSONDecodeError) as error:

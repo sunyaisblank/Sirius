@@ -322,6 +322,8 @@ TEST(VulkanRenderSession, CapabilityBoundaryAcceptsRepresentedSceneSemantics) {
     config.enable_turbulence = true;
     config.volumetric_samples = 64;
     EXPECT_TRUE(sirius::render::ValidateVulkanRenderConfig(config).has_value());
+    config.color_mode = sirius::core::color_modes::Mode::Bolometric;
+    EXPECT_TRUE(sirius::render::ValidateVulkanRenderConfig(config).has_value());
 }
 
 TEST(VulkanRenderSession, CapabilityBoundaryRejectsUnrepresentedSceneSemantics) {
@@ -639,8 +641,7 @@ TEST(VulkanRenderSession, ConstrainedBudgetDeclinesRatherThanChangingBackground)
     ScopedEnvironmentVariable budget("SIRIUS_MEMORY_BUDGET_MB",
                                      "1");  // Less than the mandatory starfield residency.
     const sirius::test::ScopedTemporaryDirectory scratch("sirius-vulkan");
-    const std::string out = scratch.path().string() +
-                            "/sirius_vk_smoke_64.exr";
+    const std::string out = scratch.path().string() + "/sirius_vk_smoke_64.exr";
     const auto rgba = RenderSessionVulkan(64, 64, out);
     EXPECT_TRUE(rgba.empty())
         << "the Vulkan path must not substitute an analytic background under pressure";
@@ -664,8 +665,7 @@ TEST(VulkanRenderSession, Fp64RungRendersOrDeclinesLoudly) {
 
     ScopedEnvironmentVariable precision("SIRIUS_PRECISION", "fp64");
     const sirius::test::ScopedTemporaryDirectory scratch("sirius-vulkan");
-    const std::string out = scratch.path().string() +
-                            "/sirius_vk_fp64_64.exr";
+    const std::string out = scratch.path().string() + "/sirius_vk_fp64_64.exr";
     const auto rgba = RenderSessionVulkan(64, 64, out);
 
     if (fp64_supported) {
@@ -697,8 +697,7 @@ TEST(VulkanRenderSession, CompensatedRungRendersOnAnyDevice) {
     }
     ScopedEnvironmentVariable precision("SIRIUS_PRECISION", "fp32-comp");
     const sirius::test::ScopedTemporaryDirectory scratch("sirius-vulkan");
-    const std::string out = scratch.path().string() +
-                            "/sirius_vk_comp_64.exr";
+    const std::string out = scratch.path().string() + "/sirius_vk_comp_64.exr";
     const auto rgba = RenderSessionVulkan(64, 64, out);
     ASSERT_FALSE(rgba.empty()) << "compensated rung did not complete";
     ExpectFiniteNonConstantWithShadow(rgba, 64, 64, "vk-session-comp");
@@ -709,8 +708,7 @@ TEST(VulkanRenderSession, Kerr160x120CompletesAcrossMultipleGovernedTiles) {
         GTEST_SKIP() << "no Vulkan device present";
     }
     const sirius::test::ScopedTemporaryDirectory scratch("sirius-vulkan");
-    const std::string out = scratch.path().string() +
-                            "/sirius_vk_smoke_160.exr";
+    const std::string out = scratch.path().string() + "/sirius_vk_smoke_160.exr";
     const auto rgba = RenderSessionVulkan(160, 120, out);
     ASSERT_FALSE(rgba.empty()) << "session Vulkan render did not complete";
     ExpectFiniteNonConstantWithShadow(rgba, 160, 120, "vk-session-160");

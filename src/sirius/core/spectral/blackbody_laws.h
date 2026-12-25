@@ -133,6 +133,11 @@ struct PlanckTemperature {
                                              detail::PlanckTemperature(temperature_kelvin));
 }
 
+// k_B T. One electronvolt is exactly 1.602176634e-19 J.
+[[nodiscard]] constexpr double ThermalEnergyKiloElectronVolts(double temperature_kelvin) {
+    return temperature_kelvin * constants::physical::kBoltzmann / 1.602176634e-16;
+}
+
 [[nodiscard]] inline std::optional<double> TryWienPeakWavelength(double temperature_kelvin) {
     if (!std::isfinite(temperature_kelvin) || !(temperature_kelvin > 0.0)) {
         return std::nullopt;

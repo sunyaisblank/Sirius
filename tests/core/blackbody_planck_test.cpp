@@ -3,8 +3,11 @@
 #include "sirius/core/constants.h"
 #include "sirius/core/relativistic_transfer.h"
 #include "sirius/core/spectral/blackbody.h"
+#include "sirius/core/spectral/colour_modes.h"
 
 #include <gtest/gtest.h>
+
+#include "../support/point_source_band_reference.h"
 
 #include <algorithm>
 #include <array>
@@ -22,6 +25,8 @@ using sirius::core::spectral::TotalRedshift;
 using sirius::core::spectral::TryPlanckSpectralRadiancePerMetre;
 using sirius::core::spectral::TryStefanBoltzmannExitance;
 using sirius::core::spectral::TryWienPeakWavelength;
+using sirius::core::spectral::VisibleBlackbodyRgb;
+namespace band_reference = sirius::test::point_source_band_reference;
 
 constexpr double kReferencePlanck = 6.62607015e-34;
 constexpr double kReferenceLightSpeed = 299792458.0;
@@ -74,6 +79,26 @@ double NumericalPeakWavelength(double temperature) {
         }
     }
     return 0.5 * (lower + upper);
+}
+
+// The emitted spectrum is shifted wavelength by wavelength, g^5 B(g lambda, T),
+// so the reference never assumes that the observed source is a blackbody at gT.
+band_reference::Channels ShiftedDisk(double temperature, double g, double reference, int bins,
+                                     bool simpson) {
+    const auto unit =
+        band_reference::Rgb(band_reference::Integrate(reference, 1, bins, simpson, false));
+    auto rgb = band_reference::Rgb(band_reference::Integrate(temperature, g, bins, simpson, true));
+    const long double peak = std::max({unit[0], unit[1], unit[2]});
+    for (auto& channel : rgb) channel /= peak;
+    return rgb;
+}
+
+double WorstChannel(const Rgb& actual, const band_reference::Channels& expected) {
+    const long double peak = std::max({expected[0], expected[1], expected[2]});
+    return static_cast<double>(
+        std::max({std::abs(actual.r - expected[0]), std::abs(actual.g - expected[1]),
+                  std::abs(actual.b - expected[2])}) /
+        peak);
 }
 
 }  // namespace
@@ -269,6 +294,80 @@ TEST(SpectralValidationTests, OpticallyThinGreyLayerPreservesFirstOrderEmission)
     EXPECT_NEAR(state.observed_emission[0] / delta_tau, 1.0, 1.0e-14);
     EXPECT_NEAR(state.observed_emission[1] / delta_tau, 0.5, 1.0e-14);
     EXPECT_NEAR(state.observed_emission[2] / delta_tau, 0.25, 1.0e-14);
+}
+
+TEST(SpectralValidationTests, VisibleDiskRadianceMatchesShiftedPlanckCieIntegration) {
+    for (const double reference : {3000.0, 4600.0, 50000.0, 1.0e7}) {
+        for (const double temperature :
+             {3000.0, 4500.0, 6500.0, 1.0e4, 2.0e4, 5.0e4, 1.0e5, 1.0e6, 1.0e7}) {
+            for (const double g : {0.3, 0.5, 0.7, 1.0, 1.2, 1.5}) {
+                SCOPED_TRACE(::testing::Message()
+                             << "reference=" << reference << " T=" << temperature << " g=" << g);
+                const Rgb actual = VisibleBlackbodyRgb(g * temperature, reference);
+                // Same declared midpoints: only binary32 reduction may differ.
+                EXPECT_LT(WorstChannel(actual, ShiftedDisk(temperature, g, reference, 32, false)),
+                          1.0e-5);
+                // Converged integral: bounds the 32-midpoint quadrature, whose
+                // worst error over this grid is 1.75e-3 of the brightest channel.
+                EXPECT_LT(WorstChannel(actual, ShiftedDisk(temperature, g, reference, 1024, true)),
+                          2.0e-3);
+            }
+        }
+    }
+}
+
+TEST(SpectralValidationTests, VisibleDiskRadianceReachesRayleighJeansAndWienLimits) {
+    // Rayleigh-Jeans: brightness is linear in g and the colour stops changing.
+    // The first correction is (x/2)(1/g-1), at most 4.5e-4 here at 380 nm.
+    constexpr double kHot = 1.0e8;
+    const Rgb hot = VisibleBlackbodyRgb(kHot, kHot);
+    for (const double g : {0.3, 0.5, 0.7, 1.2, 1.5}) {
+        SCOPED_TRACE(g);
+        const Rgb shifted = VisibleBlackbodyRgb(g * kHot, kHot);
+        EXPECT_NEAR(shifted.r / hot.r / g, 1.0, 4.5e-4);
+        EXPECT_NEAR(shifted.g / hot.g / g, 1.0, 4.5e-4);
+        EXPECT_NEAR(shifted.b / hot.b / g, 1.0, 4.5e-4);
+    }
+    // Wien: a cool disk is seen in the red, where intensity follows
+    // exp(-c2/(lambda T)) for one wavelength inside the red primary's band.
+    constexpr double kSecondRadiation =
+        kReferencePlanck * kReferenceLightSpeed / kReferenceBoltzmann;
+    for (const double temperature : {1000.0, 1500.0, 2000.0}) {
+        for (const double g : {0.6, 0.8, 1.2}) {
+            SCOPED_TRACE(::testing::Message() << "T=" << temperature << " g=" << g);
+            const double ratio = VisibleBlackbodyRgb(g * temperature, temperature).r;
+            const double wavelength =
+                -kSecondRadiation * (1.0 / (g * temperature) - 1.0 / temperature) / std::log(ratio);
+            EXPECT_GT(wavelength, 600.0e-9);
+            EXPECT_LT(wavelength, 700.0e-9);
+        }
+    }
+}
+
+TEST(SpectralValidationTests, VisibleDiskReferenceHasUnitPeakAndNeverBrightensAnInvisibleDisk) {
+    const auto peak = [](const Rgb& rgb) { return std::max({rgb.r, rgb.g, rgb.b}); };
+    for (const double reference : {1000.0, 3200.0, 50000.0, 1.0e8})
+        EXPECT_FLOAT_EQ(peak(VisibleBlackbodyRgb(reference, reference)), 1.0f) << reference;
+    // Below 1000 K the reference stays at 1000 K. The independent band ratio
+    // between 500 K and 1000 K is 1.82e-10.
+    EXPECT_NEAR(peak(VisibleBlackbodyRgb(500.0, 500.0)) / 1.8214e-10, 1.0, 1.0e-3);
+    EXPECT_EQ(peak(VisibleBlackbodyRgb(100.0, 100.0)), 0.0f);
+    EXPECT_EQ(peak(VisibleBlackbodyRgb(0.0, 50000.0)), 0.0f);
+    EXPECT_TRUE(
+        std::isnan(VisibleBlackbodyRgb(std::numeric_limits<double>::quiet_NaN(), 5000.0).r));
+}
+
+TEST(SpectralValidationTests, TrueColorDiskBrightnessComesFromTheVisibleBandAlone) {
+    using sirius::core::color_modes::ApplyColorMode;
+    using sirius::core::color_modes::Mode;
+    // A hot receding ring: g^4 T^4 leaves it 19 times too dark for the eye.
+    const auto expected = ShiftedDisk(25000.0, 0.5, 50000.0, 32, false);
+    const Rgb actual = ApplyColorMode(Mode::TrueColor, 0.5f, 0.5f, 0.0625f, nullptr, 50000.0f);
+    EXPECT_LT(WorstChannel(actual, expected), 1.0e-5);
+    const Rgb unscaled = ApplyColorMode(Mode::TrueColor, 0.5f, 0.5f, 7.0f, nullptr, 50000.0f);
+    EXPECT_EQ(actual.r, unscaled.r);
+    EXPECT_EQ(actual.g, unscaled.g);
+    EXPECT_EQ(actual.b, unscaled.b);
 }
 
 TEST(SpectralValidationTests, BlackbodyColourProgressionConsumesIntegratedSpectrum) {

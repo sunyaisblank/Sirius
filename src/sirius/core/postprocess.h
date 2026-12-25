@@ -68,16 +68,16 @@ struct PostProcessConfig {
     float exposure = 1.0f;  // Exposure multiplier
     float gamma = 2.2f;     // Display gamma
 
-    // Bloom
+    // Bloom (approximate glare). Applies to exposed radiance and conserves it.
     bool enable_bloom = false;
-    float bloom_intensity = 0.3f;
-    float bloom_threshold = 0.8f;
-    int bloom_radius = 8;
+    float bloom_intensity = 0.3f;  // Fraction of highlight light scattered; above 1 acts as 1.
+    float bloom_threshold = 0.8f;  // Exposed luminance above which light scatters.
+    int bloom_radius = 8;          // Pixels at bloom_scale 1.
+    float bloom_scale = 1.0f;      // Resolution factor for the radius.
 
     // Colour grading
     float saturation = 1.0f;
     float contrast = 1.0f;
-    float lift = 0.0f;  // Shadow lift
     float gain = 1.0f;  // Highlight gain
     bool wrap_horizontal = false;
 };
@@ -93,15 +93,17 @@ struct PostProcessConfig {
         config.bloom_intensity < 0.0f || config.bloom_intensity > 5.0f ||
         !std::isfinite(config.bloom_threshold) || config.bloom_threshold < 0.0f ||
         config.bloom_threshold > 100.0f || config.bloom_radius < 0 || config.bloom_radius > 256 ||
-        !std::isfinite(config.saturation) || config.saturation < 0.0f || config.saturation > 4.0f ||
-        !std::isfinite(config.contrast) || config.contrast < 0.0f || config.contrast > 4.0f ||
-        !std::isfinite(config.lift) || config.lift < -100.0f || config.lift > 100.0f ||
-        !std::isfinite(config.gain) || config.gain < 0.0f || config.gain > 100.0f) {
+        !std::isfinite(config.bloom_scale) || config.bloom_scale <= 0.0f ||
+        config.bloom_scale > 8.0f || !std::isfinite(config.saturation) ||
+        config.saturation < 0.0f || config.saturation > 4.0f || !std::isfinite(config.contrast) ||
+        config.contrast < 0.0f || config.contrast > 4.0f || !std::isfinite(config.gain) ||
+        config.gain < 0.0f || config.gain > 100.0f) {
         return false;
     }
     return config.enable_bloom || (config.bloom_intensity == PostProcessConfig{}.bloom_intensity &&
                                    config.bloom_threshold == PostProcessConfig{}.bloom_threshold &&
-                                   config.bloom_radius == PostProcessConfig{}.bloom_radius);
+                                   config.bloom_radius == PostProcessConfig{}.bloom_radius &&
+                                   config.bloom_scale == PostProcessConfig{}.bloom_scale);
 }
 
 // Scalar tonemapping curves and per-pixel dispatch.
@@ -148,6 +150,15 @@ inline float Filmic(float x) {
     return curve(x) / curve(white_point);
 }
 
+// Exposure multiplier, saturating instead of overflowing.
+inline float Expose(float channel, float exposure) {
+    if (channel <= 0.0f) return 0.0f;
+    if (channel >= std::numeric_limits<float>::max() / exposure) {
+        return std::numeric_limits<float>::max();
+    }
+    return channel * exposure;
+}
+
 // Apply exposure then the selected tonemapping curve to an RGB triple.
 inline void Apply(float& r, float& g, float& b, TonemapType type, float exposure) {
     SIRIUS_PRE(std::isfinite(r) && std::isfinite(g) && std::isfinite(b));
@@ -155,16 +166,9 @@ inline void Apply(float& r, float& g, float& b, TonemapType type, float exposure
     SIRIUS_PRE(type == TonemapType::None || type == TonemapType::Reinhard ||
                type == TonemapType::AcesFit || type == TonemapType::Filmic ||
                type == TonemapType::Exposure);
-    const auto expose_nonnegative = [exposure](float channel) {
-        if (channel <= 0.0f) return 0.0f;
-        if (channel >= std::numeric_limits<float>::max() / exposure) {
-            return std::numeric_limits<float>::max();
-        }
-        return channel * exposure;
-    };
-    r = expose_nonnegative(r);
-    g = expose_nonnegative(g);
-    b = expose_nonnegative(b);
+    r = Expose(r, exposure);
+    g = Expose(g, exposure);
+    b = Expose(b, exposure);
 
     switch (type) {
         case TonemapType::AcesFit:
@@ -199,10 +203,10 @@ inline void Apply(float& r, float& g, float& b, TonemapType type, float exposure
 
 }  // namespace tonemap
 
-// Gaussian bloom over an RGBA float buffer.
+// Energy-conserving Gaussian bloom over an RGBA float buffer.
 class BloomFilter {
   public:
-    // Add a bloom halo to an RGBA float buffer (4 floats per pixel) in place.
+    // Scatter highlight light in an RGBA float buffer (4 floats per pixel) in place.
     static void Apply(std::vector<float>& buffer, int width, int height,
                       const PostProcessConfig& config, int worker_limit = 1) {
         SIRIUS_PRE(IsRepresentedPostProcessConfig(config));
@@ -215,30 +219,27 @@ class BloomFilter {
 
         // Preserve the per-axis variance of the former radius-r box.
         const double r = config.bloom_radius;
+        const double scale = config.bloom_scale;
         AddGaussianHalo(
-            buffer.data(), width, height, r * (r + 1) / 3, config.bloom_intensity,
+            buffer.data(), width, height, std::min(r * (r + 1) / 3 * scale * scale, 256.0 * 257),
+            std::min(config.bloom_intensity, 1.0f),
             [&](const float* p) -> std::array<float, 3> {
                 const float luminance = .2126f * p[0] + .7152f * p[1] + .0722f * p[2];
                 if (luminance <= config.bloom_threshold) return {};
                 const float factor = (luminance - config.bloom_threshold) / luminance;
                 return {p[0] * factor, p[1] * factor, p[2] * factor};
             },
-            worker_limit, config.wrap_horizontal);
+            worker_limit, config.wrap_horizontal, true);
     }
 };
 
-// Lift/gain/contrast/saturation colour grading on an RGB triple.
+// Gain/contrast/saturation colour grading on an RGB triple.
 class ColourGrading {
   public:
     // Grade an RGB triple (linear, 0-1) in place, clamped to [0, 1].
     static void Apply(float& r, float& g, float& b, const PostProcessConfig& config) {
         SIRIUS_PRE(IsRepresentedPostProcessConfig(config));
         SIRIUS_PRE(std::isfinite(r) && std::isfinite(g) && std::isfinite(b));
-        // Lift (shadows)
-        r += config.lift;
-        g += config.lift;
-        b += config.lift;
-
         // Gain (highlights)
         r *= config.gain;
         g *= config.gain;
@@ -262,7 +263,7 @@ class ColourGrading {
     }
 };
 
-// Full post-processing pipeline: bloom, then per-pixel tonemap, grade, gamma.
+// Full post-processing pipeline: exposure, bloom, then per-pixel tonemap, grade, gamma.
 class PostProcessor {
   public:
     // Run the pipeline over an RGBA HDR-linear buffer in place.
@@ -272,10 +273,19 @@ class PostProcessor {
         SIRIUS_PRE(width > 0 && height > 0);
         SIRIUS_PRE(buffer.size() ==
                    static_cast<std::size_t>(width) * static_cast<std::size_t>(height) * 4u);
-        // 1. Bloom (operates on HDR values)
+        // 1. Exposure first, so the bloom threshold sees what the sensor would.
+        display_detail::ForRows(width, height, worker_limit, [&](int first, int end) {
+            for (int pixel = first * width; pixel < end * width; ++pixel)
+                for (int c = 0; c < 3; ++c) {
+                    float& value = buffer[4 * pixel + c];
+                    value = tonemap::Expose(value, config.exposure);
+                }
+        });
+
+        // 2. Bloom (operates on exposed HDR values)
         BloomFilter::Apply(buffer, width, height, config, worker_limit);
 
-        // 2. Tonemapping and colour grading per pixel
+        // 3. Tonemapping and colour grading per pixel
         display_detail::ForRows(width, height, worker_limit, [&](int first, int end) {
             for (int y = first; y < end; ++y) {
                 for (int x = 0; x < width; ++x) {
@@ -286,7 +296,7 @@ class PostProcessor {
                     float b = buffer[idx + 2];
 
                     // Tonemapping
-                    tonemap::Apply(r, g, b, config.tonemapper, config.exposure);
+                    tonemap::Apply(r, g, b, config.tonemapper, 1.0f);
 
                     // Colour grading
                     ColourGrading::Apply(r, g, b, config);

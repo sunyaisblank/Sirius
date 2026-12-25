@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
-"""Reuse one verified WSL2 hardware qualification estate for viewer evidence.
+"""Reuse one verified native Windows runtime estate for physical evidence.
 
 The helper never creates an attestation and never runs tests, rendering, or a
-viewer.  It verifies an already complete hardware record, proves that its exact
-candidate/device/platform equal the live WSL2 viewer environment, and hardlinks
-only the sealed qualification authority consumed by validate-viewer.sh.
+viewer.  It verifies an already complete native runtime record, proves that its
+exact candidate/device/platform equal the live host, and hardlinks only the
+sealed artifacts consumed by validate-physical.py.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from pathlib import Path
 
 from attestation_preflight import (
     PROFILES,
+    interactive_desktop,
     run_candidate_json,
     select_profile_device,
 )
@@ -36,15 +37,20 @@ PRODUCT_ARTIFACTS = {
     "qualification-product-viewer_rdsd003a_fragment": "shaders/RDSD003A.frag",
     "qualification-product-viewer_rdsd003a_vertex": "shaders/RDSD003A.vert",
 }
-FIXED_ARTIFACTS = {
-    "hardware-tests.xml": "viewer-tests.xml",
-    "alignment_receipt.json": "alignment_receipt.json",
-    "ctest-inventory.json": "ctest-inventory.json",
-    "mandatory_gate.json": "mandatory_gate.json",
-    "qualification-sirius.bin": "qualification-sirius.bin",
-    "qualification-gate-junit": "qualification-gate-junit",
-    "qualification-gate-log": "qualification-gate-log",
-}
+# What validate-native-runtime.py records and a physical record carries forward.
+FIXED_ARTIFACTS = (
+    "native-runtime-tests.xml",
+    "native-runtime-transcript.log",
+    "native-runtime-frame.png",
+    "device-inventory.json",
+    "runtime-identity.json",
+    "alignment_receipt.json",
+    "ctest-inventory.json",
+    "mandatory_gate.json",
+    "qualification-sirius.bin",
+    "qualification-gate-junit",
+    "qualification-gate-log",
+)
 
 
 def require(condition: bool, message: str) -> None:
@@ -70,42 +76,41 @@ def load_verifier():
 
 
 # Reuse carries the same generated inputs as the qualification exporter.
-FIXED_ARTIFACTS.update({
-    name: name for name in load_verifier().QUALIFICATION_TEST_INPUT_EVIDENCE.values()
-})
+FIXED_ARTIFACTS += tuple(load_verifier().QUALIFICATION_TEST_INPUT_EVIDENCE.values())
 
 
 def classify_reusable_record(document: dict) -> dict[str, dict]:
     domains = document.get("domains")
     require(isinstance(domains, list)
-            and "physical-radeon-780m" in domains
-            and "viewer-native-window-input" not in domains,
-            "viewer reuse requires an upstream physical-Radeon record")
+            and "windows-native-vulkan" in domains
+            and "viewer-native-window-input" not in domains
+            and "physical-imax-5616x4096" not in domains,
+            "physical evidence requires an upstream native Windows runtime record")
     platform = document.get("platform", {})
-    require(str(platform.get("os", "")).casefold() == "linux"
-            and platform.get("wsl2") is True,
-            "viewer reuse requires a WSL2 hardware record")
-    require(document.get("claims", {}).get("preset") == "linux-ci"
+    require(str(platform.get("os", "")).casefold() == "windows"
+            and platform.get("wsl2") is False,
+            "physical evidence requires a native Windows host record")
+    require(document.get("claims", {}).get("preset") == "windows-msvc"
             and document.get("claims", {}).get("runtime_ready") is True,
-            "viewer reuse requires a ready linux-ci hardware record")
+            "physical evidence requires a ready windows-msvc record")
     device = document.get("device", {})
     require(device.get("kind") in {"integrated", "discrete"}
             and "radeon 780m" in str(device.get("name", "")).casefold(),
-            "viewer reuse requires the exact physical Radeon 780M")
+            "physical evidence requires the exact physical Radeon 780M")
     identity = " ".join(
         str(device.get(field, "")) for field in ("driver_name", "driver_info")
     ).casefold()
-    require("dozen" in identity or "dzn" in identity,
-            "consolidated WSL2 reuse requires Dozen/dzn identity")
+    require("dozen" not in identity and "dzn" not in identity,
+            "physical evidence may not use Dozen/dzn")
 
     artifacts = document.get("artifacts")
     require(isinstance(artifacts, dict), "upstream record has no artifact map")
     required = set(FIXED_ARTIFACTS) | set(PRODUCT_ARTIFACTS)
     missing = sorted(required - set(artifacts))
     require(not missing,
-            "upstream hardware record lacks reusable authority artifacts: "
+            "upstream runtime record lacks reusable authority artifacts: "
             + ", ".join(missing))
-    return {name: artifacts[name] for name in required}
+    return dict(artifacts)
 
 
 def artifact_relative_path(record: dict) -> Path:
@@ -126,29 +131,6 @@ def resolved_artifact(record_path: Path, record: dict) -> Path:
     return path
 
 
-def find_device_inventory(document: dict, record_path: Path) -> Path:
-    matches = []
-    for record in document["artifacts"].values():
-        if artifact_relative_path(record).suffix.casefold() != ".json":
-            continue
-        path = resolved_artifact(record_path, record)
-        try:
-            value = json.loads(path.read_text(encoding="utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            continue
-        if isinstance(value, dict) and "backends" in value:
-            matches.append((path, value))
-    require(len(matches) == 1,
-            "upstream hardware record must contain one device inventory")
-    path, inventory = matches[0]
-    vulkan = inventory.get("backends", {}).get("vulkan", {})
-    require(vulkan.get("selected_device_index") == document["device"].get("index")
-            and sum(device == document["device"]
-                    for device in vulkan.get("devices", [])) == 1,
-            "upstream inventory does not bind its attested device")
-    return path
-
-
 def verify_live_identity(
     document: dict,
     expected_revision: str,
@@ -164,34 +146,6 @@ def verify_live_identity(
             == str(inventory.get("platform", "")).casefold()
             and upstream_platform.get("wsl2") is inventory.get("wsl2"),
             "live viewer platform differs from the upstream hardware platform")
-
-
-def find_execution_transcript(document: dict, record_path: Path) -> Path:
-    revision = document["source_revision"]
-    expected_lines = {
-        f"== source revision: {revision}",
-        "== [1/6] configure + build (linux-ci)",
-        "== readiness: evidence_generation=true vulkan=true "
-        f"selected_device_index={document['device']['index']}",
-    }
-    matches = []
-    for record in document["artifacts"].values():
-        if artifact_relative_path(record).suffix.casefold() not in {".log", ".txt"}:
-            continue
-        path = resolved_artifact(record_path, record)
-        missing = expected_lines.copy()
-        has_test_summary = False
-        with path.open(encoding="utf-8", errors="replace") as log:
-            for line in log:
-                missing.discard(line.rstrip("\n"))
-                if line.startswith("100% tests passed, 0 tests failed out of "):
-                    has_test_summary = True
-                if not missing and has_test_summary:
-                    matches.append(path)
-                    break
-    require(len(matches) == 1,
-            "upstream hardware record must contain one complete execution transcript")
-    return matches[0]
 
 
 def verify_current_volume(
@@ -223,6 +177,27 @@ def verify_current_volume(
                 f"live viewer resource differs from upstream authority: {relative}")
 
 
+def select_live_device(candidate: Path, device_index: int,
+                       device_pattern: str | None) -> tuple[dict, dict]:
+    """Ask the candidate, without rendering, for the device it would use now."""
+    environment = os.environ.copy()
+    environment["SIRIUS_VULKAN_DEVICE"] = str(device_index)
+    inventory = run_candidate_json(candidate, ("--json", "info", "system"), environment)
+    selected = select_profile_device(
+        inventory,
+        PROFILES["windows-radeon-viewer"],
+        host_platform=sys.platform,
+        device_pattern=device_pattern,
+        tools={command: shutil.which(command) is not None
+               for command in ("cmake", "ctest", "git")},
+        desktop=interactive_desktop(),
+    )
+    require(inventory.get("backends", {}).get("vulkan", {}).get(
+        "selected_device_index") == selected["index"],
+        "live candidate did not preserve the selected device")
+    return inventory, selected
+
+
 def prepare_reuse(
     record_path: Path,
     candidate: Path,
@@ -238,54 +213,19 @@ def prepare_reuse(
     verifier.verify_document(document, record_path)
     reusable = classify_reusable_record(document)
     verify_current_volume(candidate, document, reusable, record_path)
-
-    environment = os.environ.copy()
-    inventory = run_candidate_json(
-        candidate, ("--json", "info", "system"), environment
-    )
-    tools = {
-        command: shutil.which(command) is not None
-        for command in ("cmake", "ctest", "git", "timeout", "xdotool")
-    }
-    selected = select_profile_device(
-        inventory,
-        PROFILES["wsl2-radeon-viewer"],
-        host_platform=sys.platform,
-        device_pattern=device_pattern,
-        tools=tools,
-        display=environment.get("DISPLAY", ""),
-        dxg_present=Path("/dev/dxg").exists(),
-    )
-    environment["SIRIUS_VULKAN_DEVICE"] = str(selected["index"])
-    inventory = run_candidate_json(
-        candidate, ("--json", "info", "system"), environment
-    )
-    selected = select_profile_device(
-        inventory,
-        PROFILES["wsl2-radeon-viewer"],
-        host_platform=sys.platform,
-        device_pattern=device_pattern,
-        tools=tools,
-        display=environment.get("DISPLAY", ""),
-        dxg_present=Path("/dev/dxg").exists(),
-    )
-    require(inventory.get("backends", {}).get("vulkan", {}).get(
-        "selected_device_index") == selected["index"],
-        "live viewer candidate did not preserve the selected device")
+    inventory, selected = select_live_device(
+        candidate, document["device"]["index"], device_pattern)
     verify_live_identity(document, expected_revision, inventory, selected)
 
-    sources = {
-        destination: resolved_artifact(record_path, reusable[name])
-        for name, destination in FIXED_ARTIFACTS.items()
-    }
-    for name in PRODUCT_ARTIFACTS:
-        sources[name] = resolved_artifact(record_path, reusable[name])
-    sources["reused-device-inventory.json"] = find_device_inventory(document, record_path)
-    sources["reused-qualification-transcript.log"] = find_execution_transcript(document, record_path)
+    sources = {}
+    for name, record in reusable.items():
+        require(artifact_relative_path(record) == Path(name) and Path(name).name == name,
+                f"upstream artifact is not stored under its own name: {name}")
+        sources[name] = resolved_artifact(record_path, record)
 
     # The upstream verifier has sealed these inputs. Both bundles consume
-    # them read-only, and the viewer's own transcript is written separately.
-    output_dir.mkdir(parents=True, exist_ok=True)
+    # them read-only, and new physical observations are written separately.
+    output_dir.mkdir(parents=True, exist_ok=False)
     linked = []
     try:
         for name, source in sources.items():
@@ -295,6 +235,7 @@ def prepare_reuse(
     except OSError:
         for destination in linked:
             destination.unlink()
+        output_dir.rmdir()
         raise
     return {
         "schema_version": 1,
@@ -311,10 +252,10 @@ def prepare_reuse(
 def self_test() -> None:
     device = {
         "index": 0,
-        "name": "Microsoft Direct3D12 (AMD Radeon 780M Graphics)",
+        "name": "AMD Radeon 780M Graphics",
         "kind": "integrated",
-        "driver_name": "Dozen",
-        "driver_info": "Mesa dzn",
+        "driver_name": "AMD proprietary driver",
+        "driver_info": "native",
     }
     artifacts = {
         name: {"path": name, "bytes": 1, "sha256": "0" * 64}
@@ -322,21 +263,26 @@ def self_test() -> None:
     }
     valid = {
         "source_revision": "a" * 40,
-        "domains": ["physical-radeon-780m", "physical-imax-5616x4096", "wsl2-dozen"],
-        "platform": {"os": "linux", "wsl2": True},
+        "domains": ["windows-native-vulkan"],
+        "platform": {"os": "windows", "wsl2": False},
         "device": device,
-        "claims": {"preset": "linux-ci", "runtime_ready": True},
+        "claims": {"preset": "windows-msvc", "runtime_ready": True},
         "artifacts": artifacts,
     }
     require(len(classify_reusable_record(valid)) == len(artifacts),
             "qualification reuse positive control failed")
-    live_inventory = {"platform": "Linux", "wsl2": True}
+    live_inventory = {"platform": "Windows", "wsl2": False}
     verify_live_identity(valid, "a" * 40, live_inventory, device)
     controls = (
         ("viewer circularity", {**valid, "domains": ["viewer-native-window-input"]}),
-        ("native host", {**valid, "platform": {"os": "linux", "wsl2": False}}),
-        ("wrong driver", {**valid, "device": {**device, "driver_name": "RADV",
-                                               "driver_info": "native"}}),
+        ("physical circularity", {**valid, "domains": [
+            "windows-native-vulkan", "physical-imax-5616x4096"]}),
+        ("WSL2 host", {**valid, "platform": {"os": "windows", "wsl2": True}}),
+        ("Linux host", {**valid, "platform": {"os": "linux", "wsl2": False}}),
+        ("Linux preset", {**valid, "claims": {"preset": "linux-ci", "runtime_ready": True}}),
+        ("wrong driver", {**valid, "device": {**device, "driver_name": "Dozen",
+                                              "driver_info": "Mesa dzn"}}),
+        ("wrong device", {**valid, "device": {**device, "name": "Other GPU"}}),
         ("missing gate", {**valid, "artifacts": {
             name: value for name, value in artifacts.items()
             if name != "mandatory_gate.json"
@@ -376,27 +322,12 @@ def self_test() -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--record", type=Path)
-    parser.add_argument("--candidate", type=Path)
-    parser.add_argument("--output-dir", type=Path)
-    parser.add_argument("--expected-revision")
-    parser.add_argument("--device-pattern")
-    parser.add_argument("--self-test", action="store_true")
-    args = parser.parse_args()
+    parser.add_argument("--self-test", action="store_true", required=True)
+    parser.parse_args()
     try:
-        if args.self_test:
-            self_test()
-            print("qualification reuse rejected stale, circular, and cross-device controls")
-            return
-        require(args.record is not None and args.candidate is not None
-                and args.output_dir is not None and args.expected_revision is not None,
-                "--record, --candidate, --output-dir, and --expected-revision are required")
-        result = prepare_reuse(
-            args.record, args.candidate, args.output_dir,
-            args.expected_revision, args.device_pattern,
-        )
-        print(json.dumps(result, sort_keys=True))
-    except (OSError, ValueError, json.JSONDecodeError) as error:
+        self_test()
+        print("qualification reuse rejected stale, circular, and cross-device controls")
+    except (OSError, ValueError) as error:
         parser.exit(1, f"qualification evidence reuse: {error}\n")
 
 

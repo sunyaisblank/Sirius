@@ -53,8 +53,8 @@ RenderSession::PixelResult RenderSession::ShadeDiskHit(const TraceResult& result
         return px;
     }
 
-    // Thin disk: accumulate emission from all disk crossings. Relativistic
-    // beaming is applied exactly once: emitted T^4 becomes observed g^4 T^4.
+    // Thin disk: accumulate emission from all disk crossings. The colour mode
+    // applies relativistic beaming exactly once.
     float total_r = 0.0f, total_g = 0.0f, total_b = 0.0f;
     core::StokesVector total_stokes;
     const bool polarisation_mode = config_.color_mode == core::color_modes::Mode::Polarisation;
@@ -142,16 +142,28 @@ std::optional<RenderSession::PixelResult> RenderSession::ShadeDiskEvent(
             emitted *= config_.disk_emission->TemperatureFactor(time, event.radius / mass);
         }
     }
+    if (disk_structure_) {
+        // The stored binary32 radius may round just outside the disk's edges.
+        emitted *= disk_structure_->TemperatureRatio(
+            {std::clamp(event.radius / mass, disk_inner_m_,
+                        static_cast<double>(config_.disk_outer_m)),
+             event.azimuth + pose.azimuth, pose.time + event.time / mass});
+    }
     if (!std::isfinite(emitted) || emitted < 0 || emitted > std::numeric_limits<float>::max())
         return std::nullopt;
-    const float temperature = static_cast<float>(emitted);
+    const auto atmosphere =
+        config_.disk_atmosphere.Evaluate(emitted * pose.temperature_scale, event.emission_cosine);
+    if (!atmosphere) return std::nullopt;
+    // A colour-corrected body looks hotter and is diluted to the same flux.
+    const float temperature = static_cast<float>(emitted) * atmosphere->temperature_ratio;
     // The colour law consumes binary32 temperature and redshift. Preserve
     // both bit patterns, including signed zero, and never merge exposure weights.
     const auto same = [](float a, float b) {
         return std::bit_cast<std::uint32_t>(a) == std::bit_cast<std::uint32_t>(b);
     };
     if (previous && same(previous->temperature, temperature) &&
-        same(previous->redshift, event.redshift) && same(previous->scale, pose.temperature_scale))
+        same(previous->redshift, event.redshift) && same(previous->scale, pose.temperature_scale) &&
+        same(previous->cosine, event.emission_cosine))
         return previous->rgb;
     const float intensity = std::pow(temperature, 4.0f);
     if (!std::isfinite(intensity) ||
@@ -159,12 +171,14 @@ std::optional<RenderSession::PixelResult> RenderSession::ShadeDiskEvent(
         return std::nullopt;
     const auto rgb =
         core::color_modes::ApplyColorMode(config_.color_mode, temperature, event.redshift,
-                                          intensity, nullptr, pose.temperature_scale);
+                                          intensity, nullptr, pose.temperature_scale) *
+        atmosphere->radiance_scale;
     const PixelResult result{rgb.r, rgb.g, rgb.b};
     if (previous) {
         previous->temperature = temperature;
         previous->redshift = event.redshift;
         previous->scale = pose.temperature_scale;
+        previous->cosine = event.emission_cosine;
         previous->rgb = result;
     }
     return result;
@@ -576,14 +590,14 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                     retry += std::format(", shared_stage={}", error.shared_failure->stage);
                 sample_error.emplace(
                     base::ErrorDomain::kPhysics, "shade block",
-                    std::format(
-                        "block ({}, {}), sample {}: point detector failure reason={}{}{}, "
-                        "probes={}, cells={}, candidate_visits={}{}{}{}{}{}",
-                        x, y, current_sample, DetectorFailureName(error.reason),
-                        resource.empty() ? "" : " resource=", resource, work.probes, work.cells,
-                        work.candidate_visits,
-                        shared_reason.empty() ? "" : ", shared_reason=", shared_reason,
-                        shared_resource.empty() ? "" : ", shared_resource=", shared_resource, retry));
+                    std::format("block ({}, {}), sample {}: point detector failure reason={}{}{}, "
+                                "probes={}, cells={}, candidate_visits={}{}{}{}{}{}",
+                                x, y, current_sample, DetectorFailureName(error.reason),
+                                resource.empty() ? "" : " resource=", resource, work.probes,
+                                work.cells, work.candidate_visits,
+                                shared_reason.empty() ? "" : ", shared_reason=", shared_reason,
+                                shared_resource.empty() ? "" : ", shared_resource=",
+                                shared_resource, retry));
                 return;
             }
         }
@@ -833,8 +847,9 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                                 return fail_sample("invalid thermal disk event");
                             const auto& x = trace_result.final_position;
                             const auto& hit = trace_result.disk_crossings[0];
-                            const OrbitCache::DiskEvent event{x(0), std::atan2(x(2), x(1)), hit.r,
-                                                              hit.temperature, hit.redshift};
+                            const OrbitCache::DiskEvent event{x(0),         std::atan2(x(2), x(1)),
+                                                              hit.r,        hit.temperature,
+                                                              hit.redshift, hit.emission_cosine};
                             const auto value = ShadeDiskEvent(
                                 event, slot ? FirstOrbitPose(py_coord)
                                             : OrbitPose{.azimuth = 0,

@@ -7,6 +7,15 @@
 
 namespace sirius::app {
 
+// --spin selects between the two vacuum names only; any other configured
+// spacetime keeps its name, and validation judges the spin.
+inline void ApplyViewSpin(MetricConfig& metric, double spin) {
+    metric.spin = spin;
+    const auto id = core::ParseMetricName(metric.name);
+    if (id == core::MetricId::Schwarzschild || id == core::MetricId::Kerr)
+        metric.name = spin == 0.0 ? "Schwarzschild" : "Kerr";
+}
+
 // Launches the real-time viewer window.
 class ViewCommand : public Command {
   public:

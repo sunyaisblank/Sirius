@@ -62,27 +62,25 @@ class Profile:
     forbidden_driver_tokens: tuple[str, ...]
     planned_domains: tuple[str, ...]
     require_viewer: bool = False
-    require_dxg: bool = False
     require_imax_memory: bool = False
 
 
 PROFILES = {
-    "wsl2-radeon-viewer": Profile(
-        key="wsl2-radeon-viewer",
-        host_platform="linux",
-        reported_platform="linux",
-        wsl2=True,
+    "windows-radeon-viewer": Profile(
+        key="windows-radeon-viewer",
+        host_platform="win32",
+        reported_platform="windows",
+        wsl2=False,
         device_pattern="Radeon 780M",
-        required_driver_tokens=("dozen", "dzn"),
-        forbidden_driver_tokens=(),
+        required_driver_tokens=(),
+        forbidden_driver_tokens=("dozen", "dzn"),
         planned_domains=(
             "physical-imax-5616x4096",
             "physical-radeon-780m",
             "viewer-native-window-input",
-            "wsl2-dozen",
+            "windows-native-vulkan",
         ),
         require_viewer=True,
-        require_dxg=True,
         require_imax_memory=True,
     ),
     "windows-native-vulkan": Profile(
@@ -94,16 +92,6 @@ PROFILES = {
         required_driver_tokens=(),
         forbidden_driver_tokens=("dozen", "dzn"),
         planned_domains=("windows-native-vulkan",),
-    ),
-    "macos-moltenvk": Profile(
-        key="macos-moltenvk",
-        host_platform="darwin",
-        reported_platform="macos",
-        wsl2=False,
-        device_pattern="",
-        required_driver_tokens=("moltenvk",),
-        forbidden_driver_tokens=(),
-        planned_domains=("macos-moltenvk",),
     ),
 }
 
@@ -158,8 +146,7 @@ def select_profile_device(
     host_platform: str,
     device_pattern: str | None,
     tools: dict[str, bool],
-    display: str,
-    dxg_present: bool,
+    desktop: bool,
 ) -> dict:
     require(normalized_host_platform(host_platform) == profile.host_platform,
             f"profile {profile.key} cannot run on host {host_platform}")
@@ -196,16 +183,19 @@ def select_profile_device(
     if profile.require_imax_memory:
         require(selected["render_memory_bytes"] >= MINIMUM_IMAX_DEVICE_BYTES,
                 "selected device cannot expose the governed 2048 MiB IMAX budget")
-    if profile.require_dxg:
-        require(dxg_present, "WSL2 Radeon preflight requires /dev/dxg")
     if profile.require_viewer:
         require(inventory.get("interactive_viewer", {}).get("compiled") is True,
-                "consolidated WSL2 preflight requires a compiled native viewer")
-        require(bool(display), "consolidated WSL2 viewer preflight requires DISPLAY")
-        for command in ("timeout", "xdotool"):
-            require(tools.get(command) is True,
-                    f"consolidated WSL2 viewer preflight requires {command}")
+                "viewer preflight requires a compiled native viewer")
+        require(desktop, "viewer preflight requires an unlocked interactive desktop")
     return selected
+
+
+def interactive_desktop() -> bool:
+    if sys.platform != "win32":
+        return False
+    from viewer_win32 import input_desktop_available
+
+    return input_desktop_available()
 
 
 def run_candidate_json(
@@ -377,8 +367,6 @@ def run_preflight(args: argparse.Namespace) -> dict:
     candidate = args.candidate.resolve()
     candidate_authority = inspect_candidate_authority(candidate, revision)
     required_tools = {"cmake", "ctest", "git"}
-    if profile.require_viewer:
-        required_tools.update({"timeout", "xdotool"})
     tools = {command: shutil.which(command) is not None for command in sorted(required_tools)}
     missing = [command for command, available in tools.items() if not available]
     require(not missing, f"preflight commands are unavailable: {', '.join(missing)}")
@@ -396,8 +384,7 @@ def run_preflight(args: argparse.Namespace) -> dict:
         host_platform=sys.platform,
         device_pattern=args.device_pattern,
         tools=tools,
-        display=environment.get("DISPLAY", ""),
-        dxg_present=Path("/dev/dxg").exists(),
+        desktop=interactive_desktop(),
     )
     environment["SIRIUS_VULKAN_DEVICE"] = str(selected["index"])
     inventory = run_candidate_json(
@@ -409,8 +396,7 @@ def run_preflight(args: argparse.Namespace) -> dict:
         host_platform=sys.platform,
         device_pattern=args.device_pattern,
         tools=tools,
-        display=environment.get("DISPLAY", ""),
-        dxg_present=Path("/dev/dxg").exists(),
+        desktop=interactive_desktop(),
     )
     require(inventory["backends"]["vulkan"].get("selected_device_index")
             == selected["index"],
@@ -437,14 +423,14 @@ def run_preflight(args: argparse.Namespace) -> dict:
 def self_test() -> None:
     base_device = {
         "index": 0,
-        "name": "Microsoft Direct3D12 (AMD Radeon 780M Graphics)",
+        "name": "AMD Radeon 780M Graphics",
         "kind": "integrated",
-        "driver_name": "Dozen",
-        "driver_info": "Mesa dzn",
+        "driver_name": "AMD proprietary driver",
+        "driver_info": "native",
         "vendor_id": 0x1002,
         "device_id": 0x1900,
         "api_version": 1,
-        "driver_id": 23,
+        "driver_id": 1,
         "device_local_bytes": 4 * GIB,
         "render_memory_bytes": 4 * GIB,
         "supports_fp64": True,
@@ -465,69 +451,52 @@ def self_test() -> None:
             },
         }
 
-    viewer_tools = {"cmake": True, "ctest": True, "git": True,
-                    "timeout": True, "xdotool": True}
-    wsl_profile = PROFILES["wsl2-radeon-viewer"]
+    viewer_tools = {"cmake": True, "ctest": True, "git": True}
+    viewer_profile = PROFILES["windows-radeon-viewer"]
     require(
         select_profile_device(
-            inventory("Linux", True, base_device), wsl_profile,
-            host_platform="linux", device_pattern=None, tools=viewer_tools,
-            display=":0", dxg_present=True,
+            inventory("Windows", False, base_device), viewer_profile,
+            host_platform="win32", device_pattern=None, tools=viewer_tools, desktop=True,
         ) == base_device,
-        "WSL2 Radeon/viewer positive control failed",
+        "Windows Radeon/viewer positive control failed",
     )
-    windows_device = {**base_device, "name": "Physical Windows GPU",
-                      "driver_name": "AMD Vulkan", "driver_info": "native"}
-    macos_device = {**base_device, "name": "Apple GPU",
-                    "driver_name": "MoltenVK", "driver_info": "native"}
+    windows_device = {**base_device, "name": "Physical Windows GPU"}
     require(
         select_profile_device(
             inventory("Windows", False, windows_device),
             PROFILES["windows-native-vulkan"], host_platform="win32",
-            device_pattern=None, tools={}, display="", dxg_present=False,
+            device_pattern=None, tools={}, desktop=False,
         ) == windows_device,
         "native Windows positive control failed",
     )
-    require(
-        select_profile_device(
-            inventory("macOS", False, macos_device), PROFILES["macos-moltenvk"],
-            host_platform="darwin", device_pattern=None, tools={}, display="",
-            dxg_present=False,
-        ) == macos_device,
-        "MoltenVK positive control failed",
-    )
-
+    dozen = {**base_device, "driver_name": "Dozen", "driver_info": "Mesa dzn"}
     controls = (
-        ("software device", inventory("Linux", True, {**base_device, "kind": "software"}),
-         wsl_profile, "linux", viewer_tools, ":0", True),
-        ("wrong WSL driver", inventory(
-            "Linux", True,
-            {**base_device, "driver_name": "RADV", "driver_info": "Mesa native"},
-        ),
-         wsl_profile, "linux", viewer_tools, ":0", True),
-        ("missing dxg", inventory("Linux", True, base_device),
-         wsl_profile, "linux", viewer_tools, ":0", False),
-        ("missing display", inventory("Linux", True, base_device),
-         wsl_profile, "linux", viewer_tools, "", True),
-        ("missing input tool", inventory("Linux", True, base_device),
-         wsl_profile, "linux", {**viewer_tools, "xdotool": False}, ":0", True),
-        ("missing viewer", inventory("Linux", True, base_device, viewer=False),
-         wsl_profile, "linux", viewer_tools, ":0", True),
+        ("software device", inventory("Windows", False, {**base_device, "kind": "software"}),
+         viewer_profile, "win32", True),
+        ("Dozen on the Radeon route", inventory("Windows", False, dozen),
+         viewer_profile, "win32", True),
+        ("WSL2 identity", inventory("Windows", True, base_device),
+         viewer_profile, "win32", True),
+        ("Linux host", inventory("Linux", False, base_device), viewer_profile, "linux", True),
+        ("wrong device", inventory("Windows", False, windows_device),
+         viewer_profile, "win32", True),
+        ("missing desktop", inventory("Windows", False, base_device),
+         viewer_profile, "win32", False),
+        ("missing viewer", inventory("Windows", False, base_device, viewer=False),
+         viewer_profile, "win32", True),
         ("insufficient IMAX memory", inventory(
-            "Linux", True, {**base_device, "render_memory_bytes": GIB}
-        ), wsl_profile, "linux", viewer_tools, ":0", True),
-        ("native Windows Dozen", inventory("Windows", False, base_device),
-         PROFILES["windows-native-vulkan"], "win32", {}, "", False),
-        ("macOS without MoltenVK", inventory("macOS", False, windows_device),
-         PROFILES["macos-moltenvk"], "darwin", {}, "", False),
+            "Windows", False, {**base_device, "render_memory_bytes": GIB}
+        ), viewer_profile, "win32", True),
+        ("native Windows Dozen", inventory("Windows", False, dozen),
+         PROFILES["windows-native-vulkan"], "win32", False),
         ("wrong executing host", inventory("Windows", False, windows_device),
-         PROFILES["windows-native-vulkan"], "linux", {}, "", False),
+         PROFILES["windows-native-vulkan"], "linux", False),
     )
-    for label, document, profile, host, tools, display, dxg in controls:
+    for label, document, profile, host, desktop in controls:
         try:
             select_profile_device(
                 document, profile, host_platform=host, device_pattern=None,
-                tools=tools, display=display, dxg_present=dxg,
+                tools=viewer_tools, desktop=desktop,
             )
         except ValueError:
             continue
@@ -540,7 +509,7 @@ def self_test() -> None:
     try:
         select_profile_device(
             ambiguous, PROFILES["windows-native-vulkan"], host_platform="win32",
-            device_pattern=None, tools={}, display="", dxg_present=False,
+            device_pattern=None, tools={}, desktop=False,
         )
     except ValueError:
         pass
@@ -555,13 +524,13 @@ def self_test() -> None:
         raise ValueError("attestation preflight accepted a render command")
 
     report = make_report(
-        profile=wsl_profile,
+        profile=viewer_profile,
         revision="a" * 40,
         candidate=Path("candidate"),
         candidate_authority={"bytes": 1, "sha256": "b" * 64,
                              "alignment_receipt_sha256": "c" * 64,
                              "operating_model_sha256": "d" * 64},
-        inventory=inventory("Linux", True, base_device),
+        inventory=inventory("Windows", False, base_device),
         selected=base_device,
         readiness={"evidence_generation_ready": False,
                    "mandatory_gate_valid": False, "vulkan_ready": False},

@@ -3,8 +3,23 @@
 from bisect import bisect_right
 from fractions import Fraction
 import json
+import os
 from pathlib import Path
 from typing import NamedTuple
+
+
+def move_new(source, target):
+    """Publish a complete file without ever replacing one; source may be consumed."""
+    try:
+        os.link(source, target)
+    except FileExistsError:
+        raise
+    except OSError:
+        # exFAT and FAT32 have no hard links. A Windows rename also refuses an
+        # existing target; a POSIX one would replace it, so fail there instead.
+        if os.name != "nt":
+            raise
+        os.rename(source, target)
 
 
 class Transition(NamedTuple):

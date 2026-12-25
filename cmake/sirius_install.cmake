@@ -10,6 +10,16 @@ if(TARGET sirius)
     install(TARGETS sirius RUNTIME DESTINATION bin)
     install(FILES assets/Starfield.png assets/Starfield.CREDIT.md
         DESTINATION share/sirius/assets)
+    install(FILES LICENSE THIRD_PARTY_NOTICES.md DESTINATION .)
+    # Resume and video. render-sequence.py finds bin/sirius from this location.
+    install(FILES
+        scripts/assemble-sequence.py
+        scripts/operator_process.py
+        scripts/render-sequence.py
+        scripts/sequence_edit.py
+        scripts/sequence_transition.py
+        scripts/spherical_video.py
+        DESTINATION share/sirius/scripts)
     install(FILES tests/operating_model.json DESTINATION share/sirius/model)
     install(FILES "${SIRIUS_ALIGNMENT_RECEIPT}"
         DESTINATION share/sirius/model)
@@ -46,11 +56,22 @@ if(TARGET sirius)
     install(SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/verify_sirius_install.cmake")
 endif()
 
-# A relocated Windows volume must not depend on a Visual C++ redistributable
-# already being present. The Vulkan loader still comes from the display driver.
-if(MSVC)
-    include(InstallRequiredSystemLibraries)
+if(SIRIUS_PREVIEW_PACKAGE)
+    if(NOT WIN32 OR NOT TARGET sirius)
+        message(FATAL_ERROR "SIRIUS_PREVIEW_PACKAGE builds the Windows preview ZIP only")
+    endif()
+    configure_file(cmake/preview_readme.txt.in
+        "${CMAKE_CURRENT_BINARY_DIR}/preview/README.txt" @ONLY NEWLINE_STYLE CRLF)
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/preview/README.txt" DESTINATION .)
+elseif(WIN32 AND TARGET sirius)
+    configure_file(cmake/package_readme.txt.in
+        "${CMAKE_CURRENT_BINARY_DIR}/package/README.txt" @ONLY NEWLINE_STYLE CRLF)
+    install(FILES "${CMAKE_CURRENT_BINARY_DIR}/package/README.txt" DESTINATION .)
 endif()
+
+# No package ships the Microsoft runtime DLLs: they stop counting as GPL System
+# Libraries when distributed with the program. The package README links to
+# Microsoft's redistributable instead.
 
 if(WIN32)
     set(CPACK_GENERATOR ZIP)
@@ -59,7 +80,17 @@ set(CPACK_PACKAGE_NAME "sirius")
 set(CPACK_PACKAGE_VENDOR "Sirius")
 set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "General-relativistic ray tracing engine")
 set(CPACK_PACKAGE_VERSION ${PROJECT_VERSION})
-if(SIRIUS_ALIGNMENT_MODE STREQUAL "release")
+if(SIRIUS_PREVIEW_PACKAGE)
+    # Added after every other install rule so it inspects the complete volume.
+    configure_file(cmake/verify_sirius_preview.cmake.in
+        "${CMAKE_CURRENT_BINARY_DIR}/verify_sirius_preview.cmake" @ONLY)
+    install(SCRIPT "${CMAKE_CURRENT_BINARY_DIR}/verify_sirius_preview.cmake")
+    string(SUBSTRING "${SIRIUS_SOURCE_REVISION}" 0 12 _sirius_preview_revision)
+    set(CPACK_PACKAGE_FILE_NAME
+        "sirius-${PROJECT_VERSION}-preview-not-fully-qualified-windows-x64-${_sirius_preview_revision}")
+    set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Sirius preview, not fully qualified")
+    include(CPack)
+elseif(SIRIUS_ALIGNMENT_MODE STREQUAL "release")
     include(CPack)
 else()
     message(STATUS

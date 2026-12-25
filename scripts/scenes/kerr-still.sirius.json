@@ -1,0 +1,14 @@
+// A single view of a spinning black hole and its disk.
+{
+  "format": "sirius-scene",
+  "version": 1,
+  "spacetime": {"metric": "Kerr", "spin": 0.9},
+  "disk": {"outer_radius_M": 20, "peak_temperature_K": 6500},
+  "sky": {"gain": 0.3},
+  "camera": {
+    "position": {"radius_M": 34, "inclination_deg": 82},
+    "roll_deg": -8,
+    "lens": {"fov_deg": 45}
+  },
+  "output": {"size": [1280, 720], "samples": 16}
+}

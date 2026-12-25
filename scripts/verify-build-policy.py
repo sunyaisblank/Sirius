@@ -16,6 +16,8 @@ def parse_bool(value: str) -> bool:
 
 
 def configure_errors(values: dict[str, object]) -> list[str]:
+    if values.get("preview_package") and values["alignment_mode"] != "development":
+        return ["a preview package cannot be a qualification or release build"]
     if values["alignment_mode"] not in {"qualification", "release"}:
         return []
     errors = []
@@ -115,6 +117,12 @@ def self_test() -> None:
     )
     if configure_errors(development):
         raise ValueError("development policy was incorrectly promoted to release")
+    if configure_errors(dict(development, preview_package=True)):
+        raise ValueError("development preview package was rejected")
+    for strict_mode in ("qualification", "release"):
+        preview = dict(configure, alignment_mode=strict_mode, preview_package=True)
+        if not configure_errors(preview):
+            raise ValueError(f"{strict_mode} policy accepted a preview package")
 
 
 def main() -> int:
@@ -128,6 +136,7 @@ def main() -> int:
     parser.add_argument("--require-vulkan-runtime", choices=("true", "false"))
     parser.add_argument("--contract-mode")
     parser.add_argument("--configurations")
+    parser.add_argument("--preview-package", choices=("true", "false"), default="false")
     parser.add_argument("--vulkan-backend", choices=("true", "false"))
     parser.add_argument("--compiled-kernels", choices=("true", "false"))
     parser.add_argument("--spirv-validation", choices=("true", "false"))
@@ -161,6 +170,7 @@ def main() -> int:
                 "configurations": tuple(
                     item for item in args.configurations.split(",") if item
                 ),
+                "preview_package": parse_bool(args.preview_package),
             }
             errors = configure_errors(values)
         else:

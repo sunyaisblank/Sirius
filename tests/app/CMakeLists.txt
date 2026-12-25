@@ -18,6 +18,7 @@ add_executable(sirius_app_tests
     config_loading_test.cpp
     command_router_test.cpp
     viewer_display_contract_test.cpp
+    scene_file_test.cpp
 )
 
 target_link_libraries(sirius_app_tests PRIVATE sirius_app_lib ${sirius_test_main})
@@ -29,6 +30,8 @@ if(MSVC)
 endif()
 
 sirius_configure_target(sirius_app_tests)
+target_compile_definitions(sirius_app_tests PRIVATE
+    SIRIUS_SCENE_DIR="${CMAKE_SOURCE_DIR}/scripts/scenes")
 
 if(TARGET sirius)
     # Resource-locked qualification/release tests must consume the exact staged

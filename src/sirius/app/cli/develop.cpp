@@ -3,6 +3,7 @@
 #include "sirius/app/cli/render_command.h"
 #include "sirius/app/config/config_loader.h"
 #include "sirius/app/config/session_config_adapter.h"
+#include "sirius/base/atomic_file.h"
 #include "sirius/base/windows_workload.h"
 #include "sirius/render/exr_writer.h"
 #include "sirius/render/png_writer.h"
@@ -18,6 +19,13 @@
 #include <iostream>
 #include <random>
 #include <sstream>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace sirius::app {
 namespace {
@@ -45,13 +53,19 @@ std::string FramePath(std::string path, int index) {
 // The staged name is unique, so one left by a killed run cannot block the next.
 bool Publish(const std::string& path, const render::ImageBufferRGBA& image, int workers) {
     std::random_device random;
-    const fs::path staged =
-        fs::path(path).parent_path() /
-        std::format(".sirius-{:08x}{:08x}.developing.png", random(), random());
+    const fs::path staged = fs::path(path).parent_path() /
+                            std::format(".sirius-{:08x}{:08x}.developing.png", random(), random());
     std::error_code ec;
     const bool written = render::PNGWriter::WriteRgba(staged.string(), image.width, image.height,
                                                       image.pixels.data(), workers);
     if (written) fs::create_hard_link(staged, path, ec);
+#if defined(_WIN32)
+    // exFAT and FAT32 have no hard links. Without the replace flag a move also
+    // refuses an existing target.
+    if (written && ec &&
+        MoveFileExW(base::LongPathSafe(staged).c_str(), base::LongPathSafe(path).c_str(), 0))
+        ec.clear();
+#endif
     const bool published = written && !ec;
     fs::remove(staged, ec);
     return published;

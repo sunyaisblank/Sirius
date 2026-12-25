@@ -381,6 +381,7 @@ void FillSceneParams(std::vector<float>& params, const SessionConfig& config,
     };
     write_sky(config.sky, 2u, 73);
     write_sky(config.opposite_sky, 4u, 80);
+    if (config.color_mode == core::color_modes::Mode::Bolometric) flags |= 8u;
     params[70] = static_cast<float>(flags);
 }
 
@@ -1036,7 +1037,7 @@ Expected<void> ValidateVulkanRenderConfig(const SessionConfig& config) {
         return Fail(ErrorDomain::kConfiguration, "validate Vulkan render configuration",
                     "rendered polarisation is not represented by the live Vulkan kernel");
     }
-    if (config.color_mode != core::color_modes::Mode::TrueColor) {
+    if (!core::color_modes::IsLinearLight(config.color_mode)) {
         return Fail(ErrorDomain::kConfiguration, "validate Vulkan render configuration",
                     "the requested diagnostic colour mode is not represented by the Vulkan "
                     "render kernel");

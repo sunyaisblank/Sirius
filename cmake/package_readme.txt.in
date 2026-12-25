@@ -1,0 +1,34 @@
+Sirius @PROJECT_VERSION@ for Windows x64
+
+Needs
+- 64-bit Windows with enough free memory for the render. A refusal says how much.
+- Microsoft Visual C++ Redistributable 2015-2022 (x64), not included:
+  https://aka.ms/vs/17/release/vc_redist.x64.exe
+- A graphics driver that provides the Vulkan loader (vulkan-1.dll). Sirius does
+  not start without it, even for CPU rendering.
+
+Try it (in a terminal, from this folder)
+  bin\sirius.exe --version
+  bin\sirius.exe render
+Keep the bin and share folders together.
+
+Films
+  python share\sirius\scripts\render-sequence.py --sequence camera.json -o job
+  python share\sirius\scripts\assemble-sequence.py "job\frame-{frame}.png" ^
+      --frames 0 48 --fps 24 -o film.mp4
+Both need Python 3.10 or later; video also needs FFmpeg. Run a sequence again to
+resume it.
+
+Licence
+Copyright (C) 2026 sunyaisblank
+Sirius is free software under GPL-3.0-or-later, without any warranty. See
+LICENSE. Third-party components are listed in THIRD_PARTY_NOTICES.md.
+
+Sky image
+The Milky Way panorama: ESO/S. Brunier, CC BY 4.0, converted to PNG.
+See share\sirius\assets\Starfield.CREDIT.md.
+
+Matching source code
+Revision @SIRIUS_SOURCE_REVISION@
+  https://github.com/sunyaisblank/Sirius/archive/@SIRIUS_SOURCE_REVISION@.zip
+Libraries fetched by the build are pinned in cmake/sirius_dependencies.cmake.

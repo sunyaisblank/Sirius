@@ -9,6 +9,7 @@
 #include "sirius/app/cli/render_command.h"
 #include "sirius/app/cli/view_command.h"
 #include "sirius/app/config/config_loader.h"
+#include "sirius/base/operating_model_embedded.h"
 
 #include <algorithm>
 #include <iostream>
@@ -22,6 +23,28 @@ namespace cli = cli_output;
 #ifndef SIRIUS_VERSION
 #define SIRIUS_VERSION "unknown"
 #endif
+
+#ifdef SIRIUS_PREVIEW_PACKAGE
+static_assert(!base::kReleaseAlignmentEnforced && !base::kQualificationAlignmentEnforced,
+              "a preview package can never carry release or qualification authority");
+#define SIRIUS_VERSION_SUFFIX " (preview, not fully qualified)"
+#else
+#define SIRIUS_VERSION_SUFFIX ""
+#endif
+
+namespace {
+
+// -h is render's image height, so it asks for help only when no value follows.
+bool IsLoneHelpFlag(const std::vector<std::string>& args, std::size_t i) {
+    if (i + 1 == args.size()) return true;
+    const std::string& next = args[i + 1];
+    for (const char* command : {"render", "info", "config", "view", "help"}) {
+        if (next == command) return true;
+    }
+    return next.size() > 1 && next[0] == '-' && next[1] != '.' && (next[1] < '0' || next[1] > '9');
+}
+
+}  // namespace
 
 CommandRouter::CommandRouter() {
     commands_.push_back(std::make_unique<RenderCommand>());
@@ -118,8 +141,9 @@ void CommandRouter::PrintHelp() {
     std::cout << "  -v, --verbose       Enable verbose output\n";
     std::cout << "  --json              Output in JSON format\n";
     std::cout << "  --no-color          Disable colored output\n";
+    std::cout << "  --low-impact        Lower priority, half the processors (Windows)\n";
     std::cout << "  --config <path>     Specify config file path\n";
-    std::cout << "  --help              Show this help message\n";
+    std::cout << "  -h, --help          Show help (-h with a value is the render height)\n";
     std::cout << "  --version           Show version information\n";
     std::cout << "\n";
 
@@ -140,21 +164,21 @@ void CommandRouter::PrintHelp() {
         std::size_t pad = 16 - cmd->Name().length();
         std::cout << std::string(pad, ' ') << cmd->Description() << "\n";
     }
-    std::cout << "  help            Show this help message\n";
+    std::cout << "  help            Show this help, or a command's: help render\n";
     std::cout << "\n";
 
     std::cout << "Run 'sirius <command> --help' for command-specific help.\n";
     std::cout << "\n";
 
     std::cout << "Examples:\n";
-    std::cout << "  sirius render -o output.ppm -s 256\n";
-    std::cout << "  sirius render -m Kerr -a 0.9 --fov 90\n";
+    std::cout << "  sirius render\n";
+    std::cout << "  sirius render -a 0.9 --quality standard -o kerr.png\n";
     std::cout << "  sirius info system\n";
     std::cout << "  sirius config show\n";
 }
 
 void CommandRouter::PrintVersion() {
-    std::cout << "Sirius v" << SIRIUS_VERSION << "\n";
+    std::cout << "Sirius v" << SIRIUS_VERSION << SIRIUS_VERSION_SUFFIX << "\n";
     std::cout << "General Relativistic Ray Tracer\n";
     std::cout << "\n";
     std::cout << "Build info:\n";
@@ -184,8 +208,7 @@ std::vector<std::string> CommandRouter::ParseGlobalOptions(const std::vector<std
             globals.no_color = true;
         } else if (arg == "--config" && i + 1 < args.size()) {
             globals.config_path = args[++i];
-        } else if (arg == "--help") {
-            // Only --help; -h belongs to commands (render uses it for height).
+        } else if (arg == "--help" || (arg == "-h" && IsLoneHelpFlag(args, i))) {
             globals.show_help = true;
         } else if (arg == "--version") {
             globals.show_version = true;
@@ -240,6 +263,17 @@ int CommandRouter::RouteCommand(const std::string& command_name,
                                 const std::vector<std::string>& args, const GlobalOptions& globals,
                                 SiriusConfig& config) {
     if (command_name == "help" || command_name.empty()) {
+        // 'help <command>' shows that command's usage.
+        if (!args.empty() && args.front() != "help") {
+            for (const auto& cmd : commands_) {
+                if (cmd->Name() == args.front()) {
+                    std::cout << cmd->Usage() << std::endl;
+                    return 0;
+                }
+            }
+            return cli::CommandFailure(globals.json_output, "dispatch",
+                                       "Unknown command: " + args.front());
+        }
         PrintHelp();
         return 0;
     }
@@ -273,9 +307,13 @@ int CommandRouter::RouteCommand(const std::string& command_name,
                 "Qualification evidence-generation mode: this execution is candidate evidence, "
                 "not a release");
         } else if (!alignment->satisfied) {
+#ifdef SIRIUS_PREVIEW_PACKAGE
+            cli::Warning("Preview build, not fully qualified");
+#else
             cli::Warning(
                 "Development mode: the ultimate ideal is not aligned; this execution is "
                 "not admissible release evidence");
+#endif
         }
     }
 

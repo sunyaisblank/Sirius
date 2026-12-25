@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -65,7 +66,8 @@ TEST(EXRRoundTripTests, HDRGradientSurvivesWriteAndRead) {
               TINYEXR_SUCCESS)
         << (header_error ? header_error : "unknown EXR header error");
     std::string metric_attribute, radius_attribute;
-    std::string colour_attribute;
+    std::string colour_attribute, interop_attribute, software_attribute, time_attribute;
+    std::string primaries_type, primaries;
     for (int i = 0; i < header.num_custom_attributes; ++i) {
         const EXRAttribute& attribute = header.custom_attributes[i];
         const std::string value(reinterpret_cast<const char*>(attribute.value),
@@ -73,10 +75,26 @@ TEST(EXRRoundTripTests, HDRGradientSurvivesWriteAndRead) {
         if (std::string(attribute.name) == "siriusDiskOuterM") radius_attribute = value;
         if (std::string(attribute.name) == "siriusMetric") metric_attribute = value;
         if (std::string(attribute.name) == "siriusColorSpace") colour_attribute = value;
+        if (std::string(attribute.name) == "colorInteropID") interop_attribute = value;
+        if (std::string(attribute.name) == "siriusSoftware") software_attribute = value;
+        if (std::string(attribute.name) == "siriusRenderTimeSeconds") time_attribute = value;
+        if (std::string(attribute.name) == "chromaticities") {
+            primaries_type = attribute.type;
+            primaries = value;
+        }
     }
     EXPECT_EQ(metric_attribute, "Kerr");
     EXPECT_EQ(radius_attribute, "42.5");
     EXPECT_EQ(colour_attribute, "Sirius linear RGB");
+    EXPECT_EQ(interop_attribute, "lin_rec709_scene");
+    EXPECT_EQ(software_attribute.rfind("Sirius ", 0), 0u) << software_attribute;
+    EXPECT_EQ(software_attribute.find("unknown"), std::string::npos) << software_attribute;
+    EXPECT_TRUE(time_attribute.empty());  // No measured time, no attribute.
+    // ITU-R BT.709 primaries with the D65 white point.
+    EXPECT_EQ(primaries_type, "chromaticities");
+    const float rec709[8] = {0.64f, 0.33f, 0.30f, 0.60f, 0.15f, 0.06f, 0.3127f, 0.3290f};
+    ASSERT_EQ(primaries.size(), sizeof(rec709));
+    EXPECT_EQ(std::memcmp(primaries.data(), rec709, sizeof(rec709)), 0);
     FreeEXRHeader(&header);
 
     float* rgba = nullptr;
@@ -104,6 +122,18 @@ TEST(EXRRoundTripTests, HDRGradientSurvivesWriteAndRead) {
 
     std::free(rgba);
     std::filesystem::remove(path);
+}
+
+TEST(EXRRoundTripTests, PngDeclaresItsSrgbEncode) {
+    const sirius::test::ScopedTemporaryDirectory dir("png-srgb");
+    const auto path = dir.path() / "tagged.png";
+    const float pixels[4] = {0.25f, 0.5f, 1.0f, 1.0f};
+    ASSERT_TRUE(sirius::render::PNGWriter::WriteRgba(path.string(), 1, 1, pixels));
+    std::ifstream file(path, std::ios::binary);
+    const std::string bytes{std::istreambuf_iterator<char>(file), {}};
+    // Signature (8) and IHDR (25), then sRGB with perceptual intent and its CRC.
+    ASSERT_GE(bytes.size(), 46u);
+    EXPECT_EQ(bytes.substr(33, 13), std::string("\0\0\0\1sRGB\0\xae\xce\x1c\xe9", 13));
 }
 
 TEST(EXRRoundTripTests, WriteFailsCleanlyOnBadPath) {

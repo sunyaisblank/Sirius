@@ -309,6 +309,7 @@ struct TracerConfig {
         case sirius::core::color_modes::Mode::TemperatureMap:
         case sirius::core::color_modes::Mode::RedshiftMap:
         case sirius::core::color_modes::Mode::Polarisation:
+        case sirius::core::color_modes::Mode::Bolometric:
             break;
         default:
             return false;

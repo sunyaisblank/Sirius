@@ -140,9 +140,9 @@ if(NOT _valid_json_error STREQUAL "NOTFOUND" OR
    NOT _valid_pending_ids_error STREQUAL "NOTFOUND" OR
    NOT _valid_required_ids_error STREQUAL "NOTFOUND" OR
    NOT _valid_admitted_count EQUAL _valid_admitted_ids_count OR
-   NOT _valid_required_count EQUAL 8 OR
-   NOT _valid_required_ids_count EQUAL 8 OR
-   NOT _valid_partition_count EQUAL 8 OR
+   NOT _valid_required_count EQUAL 5 OR
+   NOT _valid_required_ids_count EQUAL 5 OR
+   NOT _valid_partition_count EQUAL 5 OR
    NOT _valid_evidence_ready OR NOT _valid_stdout MATCHES "\"valid\": true")
     set(_valid_contract FALSE)
 elseif("@SIRIUS_ALIGNMENT_MODE@" STREQUAL "release")
@@ -154,15 +154,12 @@ elseif(_valid_result EQUAL 0 OR _valid_system_ready)
 endif()
 
 set(_expected_domains
-    macos-moltenvk
-    macos-native-build
     physical-imax-5616x4096
     physical-radeon-780m
     viewer-native-window-input
     windows-native-build
-    windows-native-vulkan
-    wsl2-dozen)
-foreach(_domain_index RANGE 0 7)
+    windows-native-vulkan)
+foreach(_domain_index RANGE 0 4)
     list(GET _expected_domains ${_domain_index} _expected_domain)
     string(JSON _reported_domain ERROR_VARIABLE _reported_domain_error
         GET "${_valid_stdout}" ultimate_ideal external_domain_ids_required

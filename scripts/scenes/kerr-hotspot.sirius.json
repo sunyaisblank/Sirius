@@ -1,0 +1,26 @@
+// A prescribed hot spot carried round the disk. The spot is an artistic
+// temperature pattern; its orbital rate is the circular Kerr rate.
+{
+  "format": "sirius-scene",
+  "version": 1,
+  "spacetime": {"metric": "Kerr", "spin": 0.9, "mass_solar": 4.0e6},
+  "disk": {
+    "peak_temperature_K": 6000,
+    "spots": [
+      {
+        "radius_M": 7, "radial_sigma_M": 1.2,
+        "azimuth_sigma_deg": 20, "azimuth_deg": 40,
+        "temperature_ratio": 1.8, "orbit": "keplerian"
+      }
+    ]
+  },
+  "sky": {"gain": 0.2},
+  "camera": {
+    "position": {"radius_M": 32, "inclination_deg": 68},
+    "lens": {"fov_deg": 50},
+    "shutter": {"angle_deg": 180, "samples": 4}
+  },
+  // 24 M of disk time in each second of film, at any frame rate.
+  "animation": {"fps": 24, "frames": 120, "time_M_per_second": 24},
+  "output": {"size": [1280, 720], "samples": 16}
+}

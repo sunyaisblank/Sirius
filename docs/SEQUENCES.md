@@ -54,8 +54,12 @@ its endpoints, so the renderer checks sampled values during preflight.
   fields work under `observer` in JSON. For stills, use
   `--sky-rotation Y P R` and `--opposite-sky-rotation Y P R`.
 - `diskTemperature` sets the temperature scale in kelvin at 1.5 times the
-  disk inner radius (100 to 100,000,000 K). It changes the observed spectrum
-  while the renderer keeps its relative bolometric normalization.
+  disk inner radius (100 to 100,000,000 K). It changes the observed spectrum.
+  Brightness is the visible-band radiance relative to an unshifted disk at
+  this temperature, so animating the track does not change overall exposure.
+  Below 1,000 K the reference stays at 1,000 K and the disk fades to black.
+  `--color-mode Bolometric` or `"colorMode": "Bolometric"` restores the
+  earlier look, whose brightness follows g⁴T⁴ at every wavelength.
 - With `--volumetric`, `hOverR` sets the reference thickness ratio (0.01 to
   0.5), `hPower` the radial flaring exponent (−2 to 4), and `tauMidplane`
   the reference column optical depth (0 to 1,000,000). These tracks and
@@ -457,6 +461,9 @@ finite-boundary elliptic integral for eligible rays outside the photon
 sphere. Rebuild saved CPU Schwarzschild sky maps with the new `spherical-v2`
 tag. Zero-spin CPU Kerr uses `kerr-image-v2`. Other spherical Kerr-Schild metrics retain `spherical-v1`.
 Rebuild every saved Kerr-Schild map that lacks the `symmetric-sky-v1` tag.
+Stationary disk and volume maps hold finished colour, so TrueColor shots also
+need the `visible-band-v1` tag. Maps of moving sources and reusable temperature
+events are coloured on replay and stay valid.
 
 A spherical map can also replay different camera rolls for a pinhole,
 fisheye or equirectangular lens when both transverse camera velocities are zero.
@@ -808,7 +815,7 @@ linearly in radius. Beyond the keyed times or radii the nearest value
 holds. A single ring applies everywhere.
 
 The ratio multiplies the disk temperature including any hot spots.
-It changes both spectral colour and relative bolometric brightness.
+It changes both spectral colour and visible brightness.
 The existing `diskTemperature` camera track still sets the colour scale
 at each shutter phase. All rings and spots active in a shot must use the same positive
 `timePerFrameM`. The profiles prescribe emission in ingoing Kerr-Schild

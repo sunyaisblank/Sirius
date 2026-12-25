@@ -37,7 +37,8 @@
 // params[68]: 0 Init, 1 Advance (at most one attempt), 2 Finalize.
 // params[69]: bit-preserving uint epoch, decoded with asuint. Original params
 // 0..67 remain fixed throughout each sample; each replay starts with Init.
-// 70: flags for film roll (1), near sky (2), opposite sky (4).
+// 70: flags for film roll (1), near sky (2), opposite sky (4), bolometric
+// disk look (8).
 // 71..72: roll cosine and sine. 73..79 and 80..86: sky yaw, pitch, roll
 // cosine/sine pairs and linear gain. These are constant throughout a sample.
 import gr_types;
@@ -363,9 +364,10 @@ bool AccumulateVolumeSegment(Vec4Cart start, Vec4Cart finish,
                              int temperatureModel, float M, float a,
                              float aStar, float hOverR, float hPower,
                              float tauMidplane, float observerFrequency, bool pastHorizonChart,
-                             inout float opticalDepth,
+                             bool bolometric, inout float opticalDepth,
                              inout float3 emission) {
     if (affineLength <= 0.0f || opticalDepth >= 10.0f) return true;
+    float referencePeak = 0.0f;
     float deltaLambda = float(affineLength) / float(sampleCount);
     for (int sample = 0; sample < sampleCount; ++sample) {
         Real fraction = Real((float(sample) + 0.5f) / float(sampleCount));
@@ -443,11 +445,12 @@ bool AccumulateVolumeSegment(Vec4Cart start, Vec4Cart finish,
                 // The zero-torque dark buffer retains matter and extinction;
                 // only its emissivity is zero.
                 if (isfinite(temperature) && temperature > 0.0f) {
-                    float emittedSource = pow(temperature / innerTemperature, 4.0f);
                     float sourceFrequency = dopplerBeaming ? emittedFrequency : zamoTransfer.y;
                     float gFactor = observerFrequency / sourceFrequency;
-                    float observedSource = ObservedDiskBolometricSource(emittedSource, gFactor);
-                    diskSource = BlackbodyColor(temperature * gFactor) * observedSource;
+                    if (!bolometric && referencePeak == 0.0f)
+                        referencePeak = VisibleBandPeak(innerTemperature);
+                    diskSource = ObservedDiskRadiance(temperature, gFactor, innerTemperature,
+                                                      bolometric, referencePeak);
                 }
             }
         }
@@ -541,6 +544,7 @@ void ComputeMain(uint3 tid: SV_DispatchThreadID) {
     int volumeSamples = int(params[63]);
     bool turbulenceEnabled = params[64] > 0.5f;
     bool twoSheetWormhole = params[65] > 0.5f;
+    bool bolometricDisk = (uint(params[70]) & 8u) != 0u;
 
     // Ray bundles: retain four canonical transverse columns through the render
     // loop and report the beam's transverse ellipse. Default off (params[41]==0)
@@ -937,7 +941,7 @@ void ComputeMain(uint3 tid: SV_DispatchThreadID) {
                         innerRadius, outerRadius, innerTemperature, temperatureModel,
                         M, a, aStar, volumeHOverR, volumeHPower,
                         volumeTauMidplane, observerFrequency, pastHorizonChart,
-                        volumeOpticalDepth, volumeEmission)) {
+                        bolometricDisk, volumeOpticalDepth, volumeEmission)) {
                         record.control = uint4(kTraceTerminal, kTraceEventFailure, attempts, accepted);
                         continuation[slot] = record;
                         return;
@@ -1162,10 +1166,10 @@ void ComputeMain(uint3 tid: SV_DispatchThreadID) {
                             float2 transfer = ComputeKerrDiskTransferCart(
                                 cr, cphi, matterVelocity, observerFrequency, M, a);
                             float gFactor = dopplerBeaming ? transfer.x : transfer.y;
-                            float emittedSource = pow(T / innerTemperature, 4.0f);
-                            float observedScale =
-                                ObservedDiskBolometricSource(emittedSource, gFactor);
-                            float3 emit = BlackbodyColor(T * gFactor) * observedScale;
+                            float referencePeak =
+                                bolometricDisk ? 1.0f : VisibleBandPeak(innerTemperature);
+                            float3 emit = ObservedDiskRadiance(
+                                T, gFactor, innerTemperature, bolometricDisk, referencePeak);
                             // Novikov-Thorne is optically thick: the first surface met
                             // along the past ray hides all farther crossings.
                             color = emit;

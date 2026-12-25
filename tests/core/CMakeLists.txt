@@ -39,6 +39,8 @@ add_executable(sirius_core_tests
     stokes_test.cpp
     tensor_inverse_test.cpp
     novikov_thorne_disk_test.cpp
+    disk_thermodynamics_test.cpp
+    disk_surface_structure_test.cpp
     turbulence_test.cpp
     volumetric_disk_test.cpp
     postprocess_test.cpp
@@ -51,6 +53,8 @@ add_executable(sirius_core_tests
     source_sky_differential_test.cpp
     source_sky_map_test.cpp
     kerr_infinity_test.cpp
+    object_hit_test.cpp
+    object_physics_test.cpp
     tensor_test.cpp
 )
 

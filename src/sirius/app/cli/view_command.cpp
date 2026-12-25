@@ -8,6 +8,7 @@
 #include "sirius/app/config/session_config_adapter.h"
 #include "sirius/app/viewer/interactive_viewer.h"
 #include "sirius/base/resource_locator.h"
+#include "sirius/base/windows_workload.h"
 
 // Prevent GLFW from including a platform OpenGL header before GLAD owns the
 // function declarations. This keeps the contract correct even when the format
@@ -15,11 +16,14 @@
 #define GLFW_INCLUDE_NONE
 #include <GLFW/glfw3.h>
 #include <glad/glad.h>
+#include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <functional>
 #include <iomanip>
 #include <iostream>
 #include <iterator>
@@ -28,6 +32,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -56,6 +61,7 @@ struct ViewerCallbackState {
     std::mutex transcript_mutex;
     std::tuple<std::uint64_t, int, int> last_transcript_preview{};
     bool mouse_dragging = false;
+    std::function<void()> save_view;
 };
 
 ViewerCallbackState* GetCallbackState(GLFWwindow* window) {
@@ -181,6 +187,10 @@ void KeyCallback(GLFWwindow* window, int key, int /*scancode*/, int action, int 
             glfwSetWindowShouldClose(window, GLFW_TRUE);
             return;
         }
+        if (key == GLFW_KEY_F5) {
+            if (action == GLFW_PRESS && state->save_view) state->save_view();
+            return;
+        }
         state->viewer->ProcessKey(key, action);
     }
 }
@@ -226,6 +236,40 @@ void FramebufferSizeCallback(GLFWwindow* /*window*/, int /*width*/, int /*height
     // Handled in the main loop via glfwGetFramebufferSize.
 }
 
+// Width times height from the PNG header of the sky image, for admission.
+// Zero when it cannot be read; the session then reports the missing file.
+std::uint64_t SkyTexels() {
+    const auto path = base::ResolveResource("assets/Starfield.png");
+    if (!path) return 0;
+    std::ifstream file(*path, std::ios::binary);
+    std::array<char, 24> header{};
+    if (!file.read(header.data(), header.size())) return 0;
+    const auto big_endian = [&header](std::size_t at) {
+        std::uint64_t value = 0;
+        for (std::size_t i = at; i < at + 4; ++i)
+            value = (value << 8) | static_cast<unsigned char>(header[i]);
+        return value;
+    };
+    return big_endian(16) * big_endian(20);
+}
+
+// F5: write the live view and say how to render it.
+void SaveCurrentView(const InteractiveViewer& viewer, const SiriusConfig& config,
+                     render::RenderBackend backend) {
+    const auto saved = SaveView(config, viewer.GetCameraState(), backend, "renders/views");
+    if (!saved) {
+        cli::Error(saved.error().Description());
+        return;
+    }
+    cli::Success("Saved view: " + saved->config_path.string());
+    cli::Info("Render it with: " + RenderCommandLine(*saved));
+    // Environment overrides beat a configuration file.
+    SiriusConfig rendered = saved->config;
+    if (!ConfigLoader::ApplyEnvironmentOverrides(rendered) ||
+        nlohmann::json(rendered) != nlohmann::json(saved->config))
+        cli::Warning("SIRIUS_* variables are set and will override parts of the saved view");
+}
+
 }  // namespace
 
 std::string ViewCommand::Usage() const {
@@ -236,13 +280,14 @@ std::string ViewCommand::Usage() const {
        << "  W/S          Move closer/further from black hole\n"
        << "  A/D          Orbit left/right (azimuthal)\n"
        << "  Q/E          Tilt up/down (inclination)\n"
-       << "  Mouse Drag   Look around\n"
+       << "  Mouse Drag   Orbit the black hole\n"
        << "  Scroll       Zoom (adjust FOV)\n"
+       << "  F5           Save the view to renders/views\n"
        << "  ESC          Exit viewer\n\n"
        << "Options:\n"
        << "  --width <w>         Window width (default: 1920)\n"
        << "  --height <h>        Window height (default: 1080)\n"
-       << "  --spin <a>          Black hole spin a/M (default: 0)\n"
+       << "  --spin <a>          Spin a/M; negative is a retrograde disk (default: 0)\n"
        << "  --distance <r>      Observer coordinate radius (5M-1000M; default: 50)\n"
        << "  --inclination <deg> Observer inclination (default: 90)\n"
        << "  --lens <name>       Pinhole, ThinLens, Fisheye or Equirectangular\n"
@@ -251,7 +296,8 @@ std::string ViewCommand::Usage() const {
        << "  --jets              Decline: covariant jet transfer is not represented\n"
        << "  --cpu                Pin the CPU render path\n"
        << "  --gpu                Require the Vulkan render path\n"
-       << "  --backend <name>     Select auto, cpu, or vulkan\n";
+       << "  --backend <name>     Select auto, cpu, or vulkan\n"
+       << "                      auto previews on the CPU where its fast path applies\n";
     return ss.str();
 }
 
@@ -266,8 +312,7 @@ bool ViewCommand::ParseArgs(const std::vector<std::string>& args, const GlobalOp
             } else if (arg == "--height") {
                 config.render.height = ParseInteger(RequireValue(args, i, arg));
             } else if (arg == "--spin") {
-                config.metric.spin = ParseDouble(RequireValue(args, i, arg));
-                config.metric.name = config.metric.spin == 0.0 ? "Schwarzschild" : "Kerr";
+                ApplyViewSpin(config.metric, ParseDouble(RequireValue(args, i, arg)));
             } else if (arg == "--distance") {
                 config.observer.distance = ParseDouble(RequireValue(args, i, arg));
             } else if (arg == "--inclination") {
@@ -332,6 +377,10 @@ int ViewCommand::Execute(const std::vector<std::string>& args, const GlobalOptio
         }
     }
 
+    if (PreviewsOnCpu(config)) {
+        cli::Info("Backend auto: previewing on the CPU fast path (--gpu forces Vulkan)");
+        config.backend.preferred = "cpu";
+    }
     auto adapted = MakeSessionConfig(config);
     if (!adapted) {
         cli::Error(adapted.error().Description());
@@ -344,6 +393,14 @@ int ViewCommand::Execute(const std::vector<std::string>& args, const GlobalOptio
         cli::Error("The interactive viewer currently represents Schwarzschild and Kerr only");
         return 1;
     }
+    if (resolved.backend == render::RenderBackend::Cpu && resolved.enable_parallel_rendering &&
+        resolved.thread_count == 0) {
+        resolved.thread_count = ViewerThreads(std::thread::hardware_concurrency());
+    }
+#if defined(_WIN32)
+    if (const int refused = base::AdmitRender(ViewerRenderDemand(resolved, SkyTexels())))
+        return refused;
+#endif
     if (!glfwInit()) {
         cli::Error("Failed to initialize GLFW");
         return 1;
@@ -421,6 +478,9 @@ int ViewCommand::Execute(const std::vector<std::string>& args, const GlobalOptio
     ViewerCallbackState callback_state{
         .viewer = &viewer,
         .transcript = input_transcript ? &input_transcript : nullptr,
+    };
+    callback_state.save_view = [&viewer, &config, backend = resolved.backend] {
+        SaveCurrentView(viewer, config, backend);
     };
     glfwSetWindowUserPointer(window, &callback_state);
     glfwSetKeyCallback(window, KeyCallback);
@@ -569,9 +629,10 @@ int ViewCommand::Execute(const std::vector<std::string>& args, const GlobalOptio
         return 1;
     }
     cli::Success("Interactive viewer started");
-    cli::Info("Controls: WASD to move, mouse drag to look, scroll to zoom, ESC to quit");
+    cli::Info("Controls: WASD move, Q/E tilt, drag orbit, scroll zoom, F5 save view, ESC quit");
 
     auto last_time = glfwGetTime();
+    std::string reported_error;
 
     while (!glfwWindowShouldClose(window) && viewer.IsRunning()) {
         auto current_time = glfwGetTime();
@@ -629,8 +690,8 @@ int ViewCommand::Execute(const std::vector<std::string>& args, const GlobalOptio
             glfwWaitEventsTimeout(0.1);
             continue;
         }
-        const auto [view_width, view_height] = FitAspect(
-            view_config.final_width, view_config.final_height, fb_width, fb_height);
+        const auto [view_width, view_height] =
+            FitAspect(view_config.final_width, view_config.final_height, fb_width, fb_height);
         glViewport((fb_width - view_width) / 2, (fb_height - view_height) / 2, view_width,
                    view_height);
         glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
@@ -652,9 +713,15 @@ int ViewCommand::Execute(const std::vector<std::string>& args, const GlobalOptio
                << " (r/M=" << camera.r / view_config.black_hole_mass << "), Level "
                << displayed_level << "/" << view_config.refinement_levels << " ("
                << refinement.current_width << "x" << refinement.current_height << ")";
-        if (refinement.complete) {
+        if (refinement.moving) {
+            status << " [Moving]";
+        } else if (refinement.complete) {
             status << " [Complete]";
         }
+        const std::string error = viewer.GetLastError();
+        if (error != reported_error && !error.empty()) cli::Error(error);
+        reported_error = error;
+        if (!error.empty()) status << " - FAILED, showing the last good picture: " << error;
         glfwSetWindowTitle(window, status.str().c_str());
     }
 

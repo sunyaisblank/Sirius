@@ -28,8 +28,10 @@
 #include "sirius/core/camera.h"
 #include "sirius/core/camera_sampling.h"
 #include "sirius/core/disk/disk_defaults.h"
+#include "sirius/core/disk/disk_thermodynamics.h"
 #include "sirius/core/disk/novikov_thorne_disk.h"  // ISCO computation.
 #include "sirius/core/disk/orbiting_spot.h"
+#include "sirius/core/disk/surface_structure.h"
 #include "sirius/core/feature_defaults.h"
 #include "sirius/core/metrics/kerr_schild_family.h"  // Kerr-Schild metric family.
 #include "sirius/core/metrics/registry.h"            // Metric identity registry.
@@ -43,6 +45,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <functional>
@@ -258,6 +261,7 @@ class OrbitCache {
     struct DiskEvent {
         double time, azimuth;
         float radius, temperature, redshift;
+        float emission_cosine;  // From the disk normal, in the gas frame.
     };
     struct Sky {
         std::array<double, 3> direction;
@@ -298,6 +302,7 @@ class OrbitCache {
         float disk_outer_m;
         bool disk, beaming, evolving, spherical;
         DiskTemperatureModel model;
+        core::color_modes::Mode colour;
         std::optional<Volume> volume;
         std::size_t PlaneSize() const { return static_cast<std::size_t>(width) * height * spp; }
         std::uint64_t ResidentBytes() const {
@@ -384,7 +389,14 @@ struct SessionConfig : SessionCamera {
     bool stream_groups = false;
     std::vector<core::OrbitingSpot> disk_spots;
     std::optional<core::DiskEmission> disk_emission;
-    bool HasDiskClock() const { return disk_emission.has_value() || !disk_spots.empty(); }
+    // Statistical temperature structure and emergent spectrum. Both default to off.
+    core::DiskStructureConfig disk_structure;
+    core::ThinDiskAtmosphere disk_atmosphere;
+    // Scenes whose thin disk is shaded from its emission event.
+    bool HasDiskClock() const {
+        return disk_emission.has_value() || !disk_spots.empty() ||
+               disk_structure.temperature_sigma_dex != 0 || disk_atmosphere.Active();
+    }
     bool cache_disk_events = false;
 
     // Spacetime identity and parameters; the id comes from the core registry.
@@ -647,7 +659,7 @@ class RenderSession {
         core::OrbitingSpot::LocalFrequency frequency;
         float radius = -1;
         core::DiskEmission::RadialPair rings{};
-        float temperature = -1, redshift = 0, scale = 0;
+        float temperature = -1, redshift = 0, scale = 0, cosine = 0;
         PixelResult rgb;
     };
 
@@ -680,6 +692,7 @@ class RenderSession {
     ProgressTracker progress_;
     DisplayBuffer display_;
     std::thread render_thread_;
+    std::chrono::steady_clock::time_point started_;
     std::string error_message_;
     std::optional<base::Error> failure_;
     CompletionCallback completion_callback_;
@@ -704,6 +717,8 @@ class RenderSession {
     bool reuse_orbit_ = false;
     bool replay_only_ = false;
     std::vector<double> spot_frequencies_;
+    std::optional<core::DiskSurfaceStructure> disk_structure_;
+    double disk_inner_m_ = 0;
     core::FilmRoll film_roll_;
     struct OrbitPose {
         double azimuth, time, cosine, sine, weight;

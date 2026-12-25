@@ -18,8 +18,19 @@ import sys
 import tempfile
 
 from operator_process import operator_interrupts, run_command
-from render import ROOT, preset_binary
-from sequence_edit import EditRanges, edit_plan, read_edit
+from sequence_edit import EditRanges, edit_plan, move_new, read_edit
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def default_binary(preset, config):
+    """The packaged executable beside these scripts, else the checkout's preset build."""
+    if Path(__file__).resolve().parts[-4:-1] == ("share", "sirius", "scripts"):
+        return ROOT.parents[1] / "bin" / ("sirius.exe" if os.name == "nt" else "sirius")
+    from render import preset_binary  # The checkout's runner is not packaged.
+
+    return preset_binary(preset, config)
 
 
 def digest(path):
@@ -37,7 +48,7 @@ def encode(value):
 def publish(source, target, expected):
     """An interruption or simultaneous worker may have published the same file."""
     try:
-        os.link(source, target)
+        move_new(source, target)
     except FileExistsError:
         if target.is_symlink() or not target.is_file() or digest(target) != expected:
             raise ValueError(f"conflicting output at {target}") from None
@@ -49,7 +60,7 @@ def record(directory, path, data):
     with pending.open("xb") as stream:
         stream.write(payload)
     publish(pending, path, hashlib.sha256(payload).hexdigest())
-    pending.unlink()
+    pending.unlink(missing_ok=True)
 
 
 def frame_paths(root, index, fmt):
@@ -442,10 +453,10 @@ class SharedMaps:
                 if (pending.is_symlink() or not pending.is_file()
                         or pending.stat().st_size != self.files[key]):
                     raise ValueError("missing or incomplete shared orbit map")
-                # Both directories are on the job filesystem. A single hard
-                # link publishes a complete native map without replacement.
-                os.link(pending, target)
-                pending.unlink()
+                # Both directories are on the job filesystem, so this
+                # publishes a complete native map without replacement.
+                move_new(pending, target)
+                pending.unlink(missing_ok=True)
                 self.built += 1
                 start = end
                 if start == stop:
@@ -581,7 +592,7 @@ def invoke(command, env):
 
 
 def run(args):
-    binary = (args.binary or preset_binary(args.preset, args.config)).resolve(strict=True)
+    binary = (args.binary or default_binary(args.preset, args.config)).resolve(strict=True)
     root = args.output.resolve()
     index, count = args.worker
     edit = getattr(args, "edit", None)
@@ -829,7 +840,7 @@ def run(args):
                 # match that receipt before exposing the missing image.
                 record(stage, stamp, receipt(job, i, checksum, originals[i][0] if source else None))
                 publish(pending, image, checksum)
-                pending.unlink()
+                pending.unlink(missing_ok=True)
                 rendered += 1
 
         def process(low, high, wait):

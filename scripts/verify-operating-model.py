@@ -66,9 +66,7 @@ REQUIRED_CAPABILITIES = {
     "native_p2900_contracts",
     "native_p2996_reflection",
     "physical_radeon_780m_runtime",
-    "wsl2_dozen_runtime",
     "windows_native_build_and_runtime",
-    "macos_native_build_and_moltenvk",
     "physical_imax_5616x4096",
 }
 REQUIRED_ACCEPTANCE_CRITERIA = {
@@ -492,14 +490,9 @@ SOURCE_AVAILABLE_TEST_FLOOR = 700
 REQUIRED_ATTESTATION_PROFILES = {
     "viewer_native_window_input": {"viewer-native-window-input"},
     "physical_radeon_780m_runtime": {"physical-radeon-780m"},
-    "wsl2_dozen_runtime": {"wsl2-dozen"},
     "windows_native_build_and_runtime": {
         "windows-native-build",
         "windows-native-vulkan",
-    },
-    "macos_native_build_and_moltenvk": {
-        "macos-native-build",
-        "macos-moltenvk",
     },
     "physical_imax_5616x4096": {"physical-imax-5616x4096"},
 }
@@ -508,7 +501,7 @@ INTERNAL_ACCEPTANCE_PROFILES = {"compile", "cpu", "vulkan"}
 REQUIRED_SECTION_POLICY_DIGESTS = {
     "acceptance_criteria": "d124b46462dd6e60778454a73c40e38255246cdcb6b7bcc413c8722417162cd3",
     "required_dimensions": "b70fe43e454e79567070f3bbb374414962fcbe5fd8dee9f40ffa50d78d0bc0db",
-    "capability_contracts": "4a32b1a16171759ce66d99f1c4370975424b87d3f36d6574f840efb8360a9bda",
+    "capability_contracts": "5896e5fb4f7a9230da79b8118fd647b9cae03e39bb3153db74e490bc499621ed",
 }
 # These groups match concrete optional compile boundaries. CPU transport tests
 # are always required, including on hosts without Vulkan development files.

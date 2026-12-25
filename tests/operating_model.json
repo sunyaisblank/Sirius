@@ -1299,7 +1299,7 @@
       "state": "attestation_required",
       "profiles": ["viewer-native-window-input"],
       "request": "Native GLFW/OpenGL window with a physical-Radeon Vulkan refinement frame and host-delivered keyboard, cursor and scroll events",
-      "behavior": "Before expensive execution, a non-promoting exact-candidate preflight must reject false hosts, software or ambiguous devices, missing WSL2/display/input prerequisites, and every command except machine-readable info queries. On the consolidated WSL2 route, the viewer producer may reuse the full test/gate/candidate/product authority only from an independently verified same-revision physical-Radeon hardware record whose platform and complete device identity equal the live viewer selection; stale, circular, cross-host, or cross-device reuse fails before window creation. Admission still requires a strict-qualification viewer-native-window-input attestation that binds that authority to a newly published progressive Vulkan frame and newly observed keyboard, cursor and scroll callbacks in hashed evidence.",
+      "behavior": "Before expensive execution, a non-promoting exact-candidate preflight must reject false hosts, software or ambiguous devices, missing display or input prerequisites, and every command except machine-readable info queries. On the consolidated Windows route, the viewer producer may reuse the full test/gate/candidate/product authority only from an independently verified same-revision physical-Radeon hardware record whose platform and complete device identity equal the live viewer selection; stale, circular, cross-host, or cross-device reuse fails before window creation. Admission still requires a strict-qualification viewer-native-window-input attestation that binds that authority to a newly published progressive Vulkan frame and newly observed keyboard, cursor and scroll callbacks in hashed evidence.",
       "evidence": [
         {"kind": "ctest", "name": "OperationalAttestation.FalseExternalEvidenceIsRejected"},
         {"kind": "ctest", "name": "OperationalAttestation.PreflightAndNativeRuntimeRejectFalseHostDevice"}
@@ -1332,18 +1332,7 @@
       "state": "attestation_required",
       "profiles": ["physical-radeon-780m"],
       "request": "Physical Radeon 780M Vulkan runtime support",
-      "behavior": "A non-promoting exact-candidate preflight must first reject software, ambiguous, non-Radeon, non-Dozen, or under-budget WSL2 selections without running tests or rendering. Admission still requires strict-qualification evidence binding the copied candidate executable and its build gate to selected non-software Radeon 780M readiness, full tests, artefact hashes, and driver identity.",
-      "evidence": [
-        {"kind": "ctest", "name": "OperationalAttestation.FalseExternalEvidenceIsRejected"},
-        {"kind": "ctest", "name": "OperationalAttestation.PreflightAndNativeRuntimeRejectFalseHostDevice"}
-      ]
-    },
-    {
-      "id": "wsl2_dozen_runtime",
-      "state": "attestation_required",
-      "profiles": ["wsl2-dozen"],
-      "request": "WSL2 Vulkan through Mesa Dozen/dzn",
-      "behavior": "A non-promoting exact-candidate preflight must reject non-WSL2 hosts, absent /dev/dxg, and devices without Dozen/dzn identity before expensive execution. Admit only a WSL2 attestation whose selected physical device reports Dozen/dzn driver identity.",
+      "behavior": "A non-promoting exact-candidate preflight must first reject software, ambiguous, non-Radeon, or under-budget native Windows selections without running tests or rendering. Admission still requires strict-qualification evidence binding the copied candidate executable and its build gate to selected non-software Radeon 780M readiness, full tests, artefact hashes, and driver identity.",
       "evidence": [
         {"kind": "ctest", "name": "OperationalAttestation.FalseExternalEvidenceIsRejected"},
         {"kind": "ctest", "name": "OperationalAttestation.PreflightAndNativeRuntimeRejectFalseHostDevice"}
@@ -1355,17 +1344,6 @@
       "profiles": ["windows-native-build", "windows-native-vulkan"],
       "request": "Native Windows compilation/tests and native Vulkan runtime",
       "behavior": "An explicit native CI dispatch emits a clean strict-qualification build attestation whose non-promoting gate binds the complete registered test topology, exact nine-case non-render authority estate, all compiled test executables, all nine live products, alignment receipt, and copied candidate bytes. Before native runtime execution, a non-promoting exact-candidate preflight rejects wrong hosts, software or ambiguous devices, Dozen, missing resources, and every command except machine-readable info queries. Compilation and preflight claim no runtime; native Vulkan remains a distinct full-estate physical-device attestation.",
-      "evidence": [
-        {"kind": "ctest", "name": "OperationalAttestation.FalseExternalEvidenceIsRejected"},
-        {"kind": "ctest", "name": "OperationalAttestation.PreflightAndNativeRuntimeRejectFalseHostDevice"}
-      ]
-    },
-    {
-      "id": "macos_native_build_and_moltenvk",
-      "state": "attestation_required",
-      "profiles": ["macos-native-build", "macos-moltenvk"],
-      "request": "Native macOS compilation/tests and MoltenVK runtime",
-      "behavior": "An explicit native CI dispatch emits a clean strict-qualification build attestation whose non-promoting gate binds the complete registered test topology, exact nine-case non-render authority estate, all compiled test executables, all nine live products, alignment receipt, and copied candidate bytes. Before native runtime execution, a non-promoting exact-candidate preflight rejects wrong hosts, software or ambiguous devices, non-MoltenVK drivers, missing resources, and every command except machine-readable info queries. Compilation and preflight claim no runtime; closure separately requires a full-estate physical MoltenVK attestation.",
       "evidence": [
         {"kind": "ctest", "name": "OperationalAttestation.FalseExternalEvidenceIsRejected"},
         {"kind": "ctest", "name": "OperationalAttestation.PreflightAndNativeRuntimeRejectFalseHostDevice"}

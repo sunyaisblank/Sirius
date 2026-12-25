@@ -2,6 +2,7 @@
 
 #include "sirius/app/config/config_loader.h"
 #include "sirius/core/constants.h"
+#include "sirius/core/disk/disk_thermodynamics.h"
 #include "sirius/core/metrics/registry.h"
 #include "sirius/core/postprocess.h"
 #include "sirius/render/vulkan_renderer.h"
@@ -10,9 +11,10 @@
 #include "sirius/backend/device.h"
 #endif
 
+#include <algorithm>
 #include <cstdlib>
-#include <iostream>
 #include <optional>
+#include <string>
 
 namespace sirius::app {
 
@@ -30,6 +32,7 @@ std::optional<render::DiskTemperatureModel> ParseTemperatureModel(const std::str
 
 std::optional<core::color_modes::Mode> ParseColorMode(const std::string& value) {
     if (value == "TrueColor") return core::color_modes::Mode::TrueColor;
+    if (value == "Bolometric") return core::color_modes::Mode::Bolometric;
     if (value == "TemperatureMap") return core::color_modes::Mode::TemperatureMap;
     if (value == "RedshiftMap") return core::color_modes::Mode::RedshiftMap;
     if (value == "Polarisation") return core::color_modes::Mode::Polarisation;
@@ -42,7 +45,88 @@ std::optional<core::WormholeTopology> ParseWormholeTopology(const std::string& v
     return std::nullopt;
 }
 
+struct BackendChoice {
+    render::RenderBackend backend;
+    std::string reason;
+};
+
+// 'auto' picks the fast CPU path when the scene has one, otherwise the fastest
+// backend that renders it correctly.
+base::Expected<BackendChoice> ResolveAutoBackend(const render::SessionConfig& session) {
+    const auto cpu = [](std::string why) {
+        return BackendChoice{render::RenderBackend::Cpu, "CPU, " + std::move(why)};
+    };
+    const bool fast = UsesFastCpuImagePath(session);
+    const char* const kFast = "the scene qualifies for the fast image path";
+#ifdef SIRIUS_HAS_VULKAN_BACKEND
+    const auto& metric = core::MetricInfoFor(session.metric_id);
+    if (!metric.gpu_supported) {
+        return cpu(fast ? std::string(kFast)
+                        : "metric '" + std::string(metric.canonical_name) +
+                              "' is CPU-only (registry)");
+    }
+    if (auto compatible = render::ValidateVulkanRenderConfig(session); !compatible) {
+        return cpu(fast ? std::string(kFast) : std::string(compatible.error().detail()));
+    }
+    // Explicit precision and device requests are checked even when the CPU
+    // wins, so a mistyped one never passes silently.
+    const auto precision = render::ResolveVulkanPrecisionRequest();
+    if (!precision) return std::unexpected(precision.error());
+    const auto devices = backend::EnumerateVulkanDevices();
+    const char* selector = std::getenv("SIRIUS_VULKAN_DEVICE");
+    const bool explicit_selector = selector && *selector != '\0';
+    std::optional<std::size_t> selected;
+    if (devices && (!devices->empty() || explicit_selector)) {
+        const auto index = backend::ResolveVulkanDeviceIndex(*devices);
+        if (!index) return std::unexpected(index.error());
+        selected = *index;
+    }
+    // An explicit adapter identity cannot be resolved after an enumeration
+    // failure. Preserve that failure rather than ignoring the selection.
+    if (!devices && explicit_selector) return std::unexpected(devices.error());
+    if (fast) return cpu(kFast);
+    // The Vulkan route for these metrics shades on the host and is measured
+    // hundreds of times slower than the CPU tracer.
+    if (session.metric_id == core::MetricId::Minkowski ||
+        session.metric_id == core::MetricId::Schwarzschild ||
+        session.metric_id == core::MetricId::Kerr) {
+        return cpu("its tracer is faster than the Vulkan route for this metric");
+    }
+    if (!devices) return cpu(std::string(devices.error().detail()));
+    if (!selected) return cpu("no Vulkan device is visible");
+    if (*precision == render::PrecisionRung::Fp64 && !(*devices)[*selected].supports_fp64) {
+        return cpu("SIRIUS_PRECISION=fp64 requested but the device lacks shaderFloat64");
+    }
+    return BackendChoice{render::RenderBackend::Vulkan, "Vulkan, the scene has no fast CPU path"};
+#else
+    return cpu(fast ? kFast : "this build has no Vulkan backend");
+#endif
+}
+
 }  // namespace
+
+bool UsesFastCpuImagePath(const render::SessionConfig& session) {
+    if (render::UsesFlatTextureEscape(session)) return true;
+    if (session.point_starfield || session.ray_bundles || session.enable_polarisation ||
+        !core::color_modes::IsLinearLight(session.color_mode))
+        return false;
+    switch (session.metric_id) {
+        case core::MetricId::MorrisThorne:
+            return !session.enable_disk;
+        case core::MetricId::Schwarzschild:
+            return true;
+        case core::MetricId::Kerr: {
+            // The Kerr image kernel declines every ray once the disk reaches
+            // three quarters of the trace boundary, max(200 M, 1.25 r).
+            const double mass = session.black_hole_mass;
+            return !session.enable_disk ||
+                   session.disk_outer_m * mass <
+                       0.75 * std::max(200.0 * mass, 1.25 * session.observer_distance);
+        }
+        default:
+            return false;
+    }
+}
 
 base::Expected<render::FilmConfig> ProjectFilmFinishConfig(const FilmFinishConfig& config) {
     render::FilmConfig film;
@@ -50,6 +134,8 @@ base::Expected<render::FilmConfig> ProjectFilmFinishConfig(const FilmFinishConfi
         film = render::FilmConfig::Interstellar();
     } else if (config.preset == "SpaceOdyssey2001") {
         film = render::FilmConfig::SpaceOdyssey2001();
+    } else if (config.preset == "LiftedShadows") {
+        film = render::FilmConfig::LiftedShadows();
     } else {
         return base::Fail(base::ErrorDomain::kConfiguration, "project film finish",
                           "unknown film finish preset '" + config.preset + "'");
@@ -63,6 +149,15 @@ base::Expected<render::FilmConfig> ProjectFilmFinishConfig(const FilmFinishConfi
 base::Expected<render::SessionCamera> MakeSessionCamera(const SiriusConfig& config) {
     render::SessionCamera session;
     session.disk_temperature_scale = config.metric.disk_temperature;
+    if (const auto& disk = config.disk_appearance; disk.eddington_ratio > 0) {
+        const auto kelvin =
+            core::EddingtonDisk{disk.mass_solar, disk.eddington_ratio, config.metric.spin}
+                .ReferenceTemperature();
+        if (!kelvin)
+            return base::Fail(base::ErrorDomain::kConfiguration, "create render session",
+                              "the Eddington ratio and mass give no disk temperature");
+        session.disk_temperature_scale = static_cast<float>(*kelvin);
+    }
     session.volumetric_h_over_r = config.volumetric.h_over_r;
     session.volumetric_h_power = config.volumetric.h_power;
     session.volumetric_tau_midplane = config.volumetric.tau_midplane;
@@ -89,7 +184,8 @@ base::Expected<render::SessionCamera> MakeSessionCamera(const SiriusConfig& conf
     return session;
 }
 
-base::Expected<render::SessionConfig> MakeSessionConfig(const SiriusConfig& config) {
+base::Expected<render::SessionConfig> MakeSessionConfig(const SiriusConfig& config,
+                                                        std::ostream* log) {
     if (const auto errors = ConfigLoader::Validate(config); !errors.empty()) {
         return base::Fail(base::ErrorDomain::kConfiguration, "create render session",
                           errors.front());
@@ -104,6 +200,14 @@ base::Expected<render::SessionConfig> MakeSessionConfig(const SiriusConfig& conf
     session.output_path = config.render.output_path;
     session.enable_disk = config.disk_enabled;
     session.disk_outer_m = config.metric.disk_outer_m;
+    session.disk_structure = config.disk_appearance.structure;
+    using Correction = core::ColourCorrection::Model;
+    const auto& correction = config.disk_appearance.colour_correction;
+    session.disk_atmosphere = {{correction == "Fixed"      ? Correction::Fixed
+                                : correction == "Done2012" ? Correction::Done2012
+                                                           : Correction::None,
+                                config.disk_appearance.colour_correction_factor},
+                               config.disk_appearance.limb_darkening};
 
     const auto metric_id = core::ParseMetricName(config.metric.name);
     if (!metric_id.has_value()) {
@@ -180,60 +284,10 @@ base::Expected<render::SessionConfig> MakeSessionConfig(const SiriusConfig& conf
     if (config.backend.preferred == "vulkan") {
         session.backend = render::RenderBackend::Vulkan;
     } else if (config.backend.preferred == "auto") {
-#ifdef SIRIUS_HAS_VULKAN_BACKEND
-        if (!core::MetricInfoFor(session.metric_id).gpu_supported) {
-            std::cout << "[Session] backend auto: metric '"
-                      << core::MetricInfoFor(session.metric_id).canonical_name
-                      << "' is CPU-only (registry); using the CPU path\n";
-        } else if (auto compatible = render::ValidateVulkanRenderConfig(session); !compatible) {
-            std::cout << "[Session] backend auto: " << compatible.error().detail()
-                      << "; using the CPU path\n";
-        } else {
-            const auto precision = render::ResolveVulkanPrecisionRequest();
-            if (!precision) return std::unexpected(precision.error());
-            const auto devices = backend::EnumerateVulkanDevices();
-            const char* selector = std::getenv("SIRIUS_VULKAN_DEVICE");
-            const bool explicit_selector = selector && *selector != '\0';
-            std::optional<std::size_t> selected;
-            if (devices && (!devices->empty() || explicit_selector)) {
-                const auto index = backend::ResolveVulkanDeviceIndex(*devices);
-                if (!index) return std::unexpected(index.error());
-                selected = *index;
-            }
-            if (!devices) {
-                // An explicit adapter identity cannot be resolved after an
-                // enumeration failure. Preserve that failure rather than
-                // silently ignoring the selection or inventing an inventory.
-                if (explicit_selector) return std::unexpected(devices.error());
-                std::cout << "[Session] backend auto: " << devices.error().detail()
-                          << "; using the CPU path\n";
-            } else if (!selected) {
-                std::cout
-                    << "[Session] backend auto: no Vulkan device visible; using the CPU path\n";
-            } else if (session.metric_id == core::MetricId::Minkowski ||
-                       session.metric_id == core::MetricId::Schwarzschild ||
-                       session.metric_id == core::MetricId::Kerr) {
-#ifdef SIRIUS_HAS_RETAINED_COMPUTE
-                if (const auto issue = backend::RetainedArithmeticIssue(
-                        (*devices)[*selected], *precision == render::PrecisionRung::Fp64)) {
-                    std::cout << "[Session] backend auto: " << *issue << "; using the CPU path\n";
-                } else {
-                    session.backend = render::RenderBackend::Vulkan;
-                }
-#else
-                std::cout << "[Session] backend auto: bounded retained kernels were not compiled; "
-                             "using the CPU path\n";
-#endif
-            } else if (*precision == render::PrecisionRung::Fp64 &&
-                       !(*devices)[*selected].supports_fp64) {
-                std::cout
-                    << "[Session] backend auto: SIRIUS_PRECISION=fp64 requested but the device "
-                       "lacks shaderFloat64; using the CPU path\n";
-            } else {
-                session.backend = render::RenderBackend::Vulkan;
-            }
-        }
-#endif
+        const auto choice = ResolveAutoBackend(session);
+        if (!choice) return std::unexpected(choice.error());
+        session.backend = choice->backend;
+        if (log) *log << "[Session] backend auto: " << choice->reason << '\n';
     }
     return session;
 }

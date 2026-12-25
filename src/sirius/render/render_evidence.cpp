@@ -5,6 +5,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cstdio>
 #include <iomanip>
 #include <limits>
@@ -74,6 +75,12 @@ std::string SessionSceneEvidenceJson(const SessionConfig& config, std::size_t po
                  << "\"";
     if (config.enable_disk && config.disk_outer_m != core::kDefaultDiskOuterM)
         evidence << ",\"disk_outer_m\":" << config.disk_outer_m;
+    if (config.enable_disk && config.color_mode == core::color_modes::Mode::TrueColor)
+        evidence << ",\"disk_radiance\":\"visible_band_v1\",\"disk_radiance_reference_kelvin\":"
+                 << std::max(static_cast<double>(config.disk_temperature_scale),
+                             core::spectral::kVisibleReferenceFloorKelvin);
+    else if (config.enable_disk && config.color_mode == core::color_modes::Mode::Bolometric)
+        evidence << ",\"disk_radiance\":\"bolometric_v1\"";
     if (config.cosmological_constant > 0)
         evidence << ",\"cosmological_constant\":" << config.cosmological_constant;
     evidence << ",\"width\":" << config.width << ",\"height\":" << config.height
@@ -118,6 +125,24 @@ std::string SessionSceneEvidenceJson(const SessionConfig& config, std::size_t po
                 emission["rings"].push_back(
                     {{"radius_m", ring.radius_m},
                      {"temperature_ratio_m", keys(ring.temperature_ratio)}});
+        }
+        if (const auto& field = config.disk_structure; field.temperature_sigma_dex > 0)
+            scene["disk_structure"] = {{"model", "statistical_sheared_lognormal_v1"},
+                                       {"observer_time_m", config.observer_time_m},
+                                       {"temperature_sigma_dex", field.temperature_sigma_dex},
+                                       {"lifetime_orbits", field.lifetime_orbits},
+                                       {"azimuthal_cells", field.azimuthal_cells},
+                                       {"octaves", field.octaves},
+                                       {"seed", field.seed}};
+        if (const auto& atmosphere = config.disk_atmosphere; atmosphere.Active()) {
+            using Model = core::ColourCorrection::Model;
+            auto& target = scene["disk_atmosphere"];
+            target["limb_darkening"] = atmosphere.limb_darkening ? "electron_scattering" : "none";
+            target["colour_correction"] = atmosphere.colour.model == Model::Fixed      ? "fixed"
+                                          : atmosphere.colour.model == Model::Done2012 ? "done_2012"
+                                                                                       : "none";
+            if (atmosphere.colour.model == Model::Fixed)
+                target["colour_correction_factor"] = atmosphere.colour.fixed_factor;
         }
         if (config.disk_spots.empty()) return scene.dump();
         const auto describe = [&](const core::OrbitingSpot& spot) {

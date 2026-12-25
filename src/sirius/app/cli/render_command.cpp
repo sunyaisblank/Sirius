@@ -6,6 +6,7 @@
 #include "sirius/app/cli/cli_output.h"
 #include "sirius/app/config/config_loader.h"
 #include "sirius/app/config/session_config_adapter.h"
+#include "sirius/app/scene/scene_file.h"
 #include "sirius/base/windows_workload.h"
 #include "sirius/render/session/render_session.h"
 
@@ -24,6 +25,7 @@
 #include <iomanip>
 #include <iostream>
 #include <limits>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <tuple>
@@ -42,9 +44,14 @@ bool IsGpuBackendName(std::string name) {
 
 int ParseInteger(const std::string& text) {
     std::size_t consumed = 0;
-    const int value = std::stoi(text, &consumed);
-    if (consumed != text.size()) {
-        throw std::invalid_argument("trailing characters");
+    int value = 0;
+    try {
+        value = std::stoi(text, &consumed);
+    } catch (const std::exception&) {
+        consumed = 0;
+    }
+    if (text.empty() || consumed != text.size()) {
+        throw std::invalid_argument("expected a whole number, got '" + text + "'");
     }
     return value;
 }
@@ -68,6 +75,23 @@ float ParseFloat(const std::string& text) {
 
 }  // namespace
 
+#if defined(_WIN32)
+base::RenderDemand SessionDemand(const render::SessionConfig& session) {
+    base::RenderDemand demand;
+    demand.width = session.width;
+    demand.height = session.height;
+    demand.samples = session.samples_per_pixel;
+    demand.threads = session.thread_count;
+    // The bundled sky, assets/Starfield.png, is 6000 x 3000. Point stars replace it.
+    if (session.point_starfield)
+        demand.catalogue_stars = session.point_starfield_config.star_count;
+    else
+        demand.sky_texels = 6000ULL * 3000ULL;
+    demand.vulkan = session.backend == render::RenderBackend::Vulkan;
+    return demand;
+}
+#endif
+
 std::string RenderCommand::Usage() const {
     return R"(Usage: sirius render [options]
 
@@ -81,6 +105,8 @@ Display development:
 
 Sequence Options:
   --sequence <file>         Camera tracks or shots in JSON. Use {frame} in the output filename.
+  --scene <file>            A *.sirius.json scene (docs/SCENES.md). Later flags override it
+  --export-scene <file>     Write the settings and --sequence as a scene, without rendering
   --plan-sequence           Check the selected range and estimate orbit reuse without rendering
   --map-runs                Include reusable orbit map identities and file sizes in a JSON plan
   --pose-runs               Include pose and spatial sample runs in a JSON sequence plan
@@ -98,10 +124,14 @@ Sequence Options:
   --opposite-sky-rotation Y P R  Far-side texture orientation for a two-sheet wormhole
 
 Basic Options:
-  -o, --output <path>       Output file path (default: render.ppm)
-  -w, --width <n>           Image width (default: 1920)
-  -h, --height <n>          Image height (default: 1080)
-  -s, --samples <n>         Samples per pixel (default: 64)
+  -o, --output <path>       Output .png, .ppm or .exr file (default: sirius.png)
+  --quality <name>          draft (default): 1280x720, 16 samples
+                            standard: 1920x1080, 64 samples
+                            final: 3840x2160, 256 samples
+                            An explicit -w, -h or -s always wins
+  -w, --width <n>           Image width (default: 1280)
+  -h, --height <n>          Image height (default: 720); -h on its own shows help
+  -s, --samples <n>         Samples per pixel (default: 16)
   -t, --tile-size <n>       Tile size in pixels (default: 64)
   -m, --metric <name>       Metric (see 'sirius info metrics'): Minkowski, Schwarzschild,
                             Kerr, Reissner-Nordstrom, Kerr-Newman, de-Sitter,
@@ -110,11 +140,14 @@ Basic Options:
                             otherwise 0.1-100)
   -d, --distance <r>        Observer coordinate radius (5M-1000M for mass metrics;
                             5L-1000L for governed exotic metrics; default: 50)
-  -i, --inclination <deg>   Observer inclination (default: 90)
+  -i, --inclination <deg>   Observer inclination (default: 80)
   --charge <Q/M>            Reissner-Nordstrom or Kerr-Newman charge ratio (0-0.999)
   --lambda <value>          Positive cosmological constant for de-Sitter or Schwarzschild-de-Sitter
                             (default with either metric: 0.0001)
-  -a, --spin <a/M>          Dimensionless black-hole spin 0-0.998 (default: 0)
+  -a, --spin <a/M>          Dimensionless black-hole spin, -0.998 to 0.998 (default: 0).
+                            Selects Kerr when no --metric is given. The disk orbits
+                            towards +phi, so negative spin is a retrograde disk (Kerr)
+  --retrograde              Make the given Kerr spin counter-rotate against the disk
   --fov <deg>               Camera field of view (default: 60)
   --lens <name>             Lens: Pinhole, ThinLens, Fisheye (360 deg), Equirectangular (180 deg)
   --focal-length <mm-eq>    Thin-lens focal length; selects ThinLens (50 mm-eq = 1 lens unit)
@@ -126,8 +159,10 @@ Basic Options:
   --disk-outer-m <R>        Disk outer radius in M (11 < R < 200, default 20)
   --disk-temperature <T>    Disk temperature at 1.5 times the inner edge in Kelvin
                             (default: 50000)
-  --color-mode <name>       TrueColor, TemperatureMap, RedshiftMap, or
-                            Polarisation (Narrowband is reserved and declines)
+  --color-mode <name>       TrueColor (default, visible-band brightness),
+                            Bolometric (earlier g^4 T^4 look), TemperatureMap,
+                            RedshiftMap, or Polarisation
+                            (Narrowband is reserved and declines)
   --throat-radius <b0>      Morris-Thorne Ellis throat radius, 0.1..1000 (default: 1.0)
   --wormhole-topology <t>   OneSheetCapture (dark throat) or TwoSheet (traversing)
   --warp-velocity <vs>      Alcubierre-only warp velocity (default: 0.5)
@@ -157,14 +192,16 @@ Volumetric Disk (3D accretion disk with thickness):
                             without a disk model)
 
 Temporal Disk (declared but fail-closed):
-  --motion-blur             Request covariant temporal transfer (not represented; rejected)
+  --motion-blur             Request covariant temporal transfer (not represented; rejected).
+                            Stills decline it. For camera or disk-clock motion blur use
+                            --sequence with a "shutter" entry
   --shutter-time <t>        Requested exposure interval in geometric units (default: 0.1)
   --motion-samples <n>      Requested temporal samples (default: 3)
 
 Film-Inspired Display Finish:
   --film                    Enable the bounded display finish
-  --film-preset <name>      Preset: Interstellar, SpaceOdyssey2001
-                            (default: Interstellar)
+  --film-preset <name>      Preset: Interstellar, SpaceOdyssey2001, LiftedShadows
+                            (art: raised blacks only; default: Interstellar)
   --grain <intensity>       Override preset grain intensity; enables finish
   --halation <strength>     Override preset halation strength; enables finish
   --vignette <strength>     Override preset vignette strength; enables finish
@@ -178,20 +215,25 @@ DNGR Physics (default off; the pinned render is unchanged):
   --camera-beta <f[,u,r]>   Camera four-velocity beta as forward[,up,right], |beta|<1 (P5)
 
 Presets:
-  --cinematic               Enable cinematic defaults (volumetric, bloom, high exposure)
+  --cinematic               Enable cinematic defaults (volumetric, bloom, high exposure).
+                            Explicit options win in any order
+
+Resources:
+  --low-impact              Below-normal priority on half the processors (Windows;
+                            or set SIRIUS_LOW_IMPACT=1)
 
 Backend:
   --cpu                     Force CPU rendering (the reference path)
   --no-gpu                  Alias of --cpu
   --gpu                     Render on the Vulkan backend (declines if no device)
-  --backend <name>          Select backend: auto (Vulkan only when the entire scene is
-                            representable), cpu, vulkan
+  --backend <name>          Select backend: auto (default: the fast CPU path when the
+                            scene qualifies, else the fastest correct one), cpu, vulkan
 
 Examples:
-  sirius render -o test.ppm -s 32
-  sirius render -m Kerr -a 0.9 -s 256 -o kerr.ppm
-  sirius render -w 3840 -h 2160 --cinematic --volumetric -o cinematic.ppm
-  sirius render --volumetric --h-over-r 0.15 -o volumetric.ppm
+  sirius render
+  sirius render -a 0.9 --quality standard -o kerr.png
+  sirius render --quality final --cinematic -o cinematic.png
+  sirius render --volumetric --h-over-r 0.15 -o volumetric.png
 )";
 }
 
@@ -223,10 +265,61 @@ int RenderCommand::Execute(const std::vector<std::string>& args, const GlobalOpt
             return cli::CommandFailure(globals.json_output, "arguments", parsed.error());
         return ExecuteDevelop(args[1], grade, globals);
     }
-    if (auto parsed = ParseArgs(args, config); !parsed)
+    // A scene replaces the picture settings before flags are read, so flags win.
+    scene_sequence_.reset();
+    std::vector<std::string> flags = args;
+    std::string scene_path, export_path;
+    for (const auto& [name, value] :
+         {std::pair{"--scene", &scene_path}, std::pair{"--export-scene", &export_path}}) {
+        const auto at = std::ranges::find(flags, name);
+        if (at == flags.end()) continue;
+        if (at + 1 == flags.end() || std::ranges::count(flags, name) > 1)
+            return cli::CommandFailure(globals.json_output, "arguments",
+                                       std::string(name) + " takes one file, once");
+        *value = *(at + 1);
+        flags.erase(at, at + 2);
+    }
+    if (!scene_path.empty()) {
+        if (std::ranges::find(flags, "--mass") != flags.end())
+            return cli::CommandFailure(globals.json_output, "arguments",
+                                       "scene lengths are in M; --mass cannot be used");
+        const auto loaded = scene::LoadScene(scene_path, {{std::filesystem::current_path()}});
+        if (!loaded) return cli::CommandFailure(globals.json_output, "scene", loaded.error());
+        scene::ApplyScene(*loaded, config);
+        scene_sequence_ = loaded->sequence;
+        gpu_backend_requested_ = IsGpuBackendName(config.backend.preferred);
+    }
+    if (auto parsed = ParseArgs(flags, config); !parsed)
         return cli::CommandFailure(globals.json_output, "arguments", parsed.error());
+    if (scene_sequence_ && sequence_path_)
+        return cli::CommandFailure(globals.json_output, "arguments",
+                                   "this scene has its own frames; drop --sequence");
+    if (!export_path.empty()) {
+        auto sequence = scene_sequence_;
+        if (sequence_path_) {
+            std::ifstream file(*sequence_path_, std::ios::binary);
+            if (!file)
+                return cli::CommandFailure(globals.json_output, "scene",
+                                           "cannot open sequence " + *sequence_path_);
+            std::ostringstream text;
+            text << file.rdbuf();
+            sequence = text.str();
+        }
+        const auto converted = scene::ConvertToScene(config, sequence);
+        if (!converted) return cli::CommandFailure(globals.json_output, "scene", converted.error());
+        if (std::filesystem::exists(export_path))
+            return cli::CommandFailure(globals.json_output, "scene",
+                                       "output exists: " + export_path);
+        std::ofstream file(export_path, std::ios::binary);
+        file << converted->text;
+        if (!file.flush())
+            return cli::CommandFailure(globals.json_output, "scene", "cannot write " + export_path);
+        for (const auto& note : converted->notes) cli::Warning(note);
+        return 0;
+    }
+    const bool sequenced = sequence_path_ || scene_sequence_;
 
-    if (adaptive_orbit_ && (map_path_ || !sequence_path_))
+    if (adaptive_orbit_ && (map_path_ || !sequenced))
         return cli::CommandFailure(globals.json_output, "arguments",
                                    "--adaptive-orbit-mib needs a sequence without map files");
     if (map_runs_ && (!plan_sequence_ || !globals.json_output || !orbit_budget_ || map_path_ ||
@@ -272,12 +365,12 @@ int RenderCommand::Execute(const std::vector<std::string>& args, const GlobalOpt
 #endif
     }
 
-    if (map_path_ && (!sequence_path_ || !orbit_budget_ ||
+    if (map_path_ && (!sequenced || !orbit_budget_ ||
                       (config.backend.preferred != "cpu" && !gpu_backend_requested_)))
         return cli::CommandFailure(
             globals.json_output, "arguments",
             "orbit map files require --cpu or --gpu, --sequence and --orbit-cache-mib");
-    if (sequence_path_) return ExecuteSequence(config, globals);
+    if (sequenced) return ExecuteSequence(config, globals);
     if (plan_sequence_)
         return cli::CommandFailure(globals.json_output, "arguments",
                                    "--plan-sequence requires --sequence");
@@ -304,8 +397,13 @@ std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std:
     bool metric_overridden = false;
     ConfigLoader::MetricInputs supplied;
     bool& disk_supplied = supplied.disk;
+    // Presets apply after the loop, so explicit options win in any order.
+    std::set<std::string_view> given;
+    const QualityPreset* quality = nullptr;
+    bool cinematic = false;
     for (std::size_t i = 0; i < args.size(); ++i) {
         const std::string& arg = args[i];
+        given.insert(arg);
         if (develop) {
             static constexpr std::string_view allowed[] = {"--plan-sequence", "-o",
                                                            "--output",        "--frames",
@@ -323,6 +421,14 @@ std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std:
         try {
             if ((arg == "-o" || arg == "--output") && i + 1 < args.size()) {
                 config.render.output_path = args[++i];
+            } else if (arg == "--quality" && i + 1 < args.size()) {
+                const std::string& name = args[++i];
+                const auto found = std::ranges::find(kQualityPresets, name, &QualityPreset::name);
+                if (found == kQualityPresets.end())
+                    return std::unexpected("--quality expects draft, standard or final");
+                quality = &*found;
+            } else if (arg == "--retrograde") {
+                // Applied after the loop, once the spin is known.
             } else if (arg == "--sequence" && i + 1 < args.size()) {
                 if (sequence_path_) return std::unexpected("duplicate --sequence");
                 sequence_path_ = args[++i];
@@ -518,16 +624,7 @@ std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std:
                 config.film.vignette_strength = ParseFloat(args[++i]);
                 config.film.enabled = true;
             } else if (arg == "--cinematic") {
-                config.volumetric.enabled = true;
-                config.disk_enabled = disk_supplied = true;
-                config.volumetric.h_over_r = 0.12f;
-                config.volumetric.samples = 64;
-                config.postprocess.enable_bloom = true;
-                config.postprocess.bloom_intensity = 0.35f;
-                config.postprocess.bloom_threshold = 0.4f;
-                config.postprocess.exposure = 1.2f;
-                config.postprocess.contrast = 1.1f;
-                config.postprocess.saturation = 1.15f;
+                cinematic = true;
             } else if (arg == "--beams" || arg == "--ray-bundles") {
                 config.ray_bundles = true;  // P2: propagate geodesic deviation.
             } else if (arg == "--starfield" && i + 1 < args.size()) {
@@ -609,6 +706,41 @@ std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std:
         }
     }
 
+    const auto given_either = [&given](std::string_view a, std::string_view b) {
+        return given.contains(a) || given.contains(b);
+    };
+    if (quality) {
+        if (!given_either("-w", "--width")) config.render.width = quality->width;
+        if (!given_either("-h", "--height")) config.render.height = quality->height;
+        if (!given_either("-s", "--samples"))
+            config.render.samples_per_pixel = quality->samples_per_pixel;
+    }
+    if (cinematic) {
+        config.volumetric.enabled = true;
+        if (!given.contains("--no-disk")) config.disk_enabled = disk_supplied = true;
+        if (!given.contains("--h-over-r")) config.volumetric.h_over_r = 0.12f;
+        if (!given.contains("--vol-samples")) config.volumetric.samples = 64;
+        auto& post = config.postprocess;
+        if (!given.contains("--no-bloom")) {
+            post.enable_bloom = true;
+            if (!given.contains("--bloom")) post.bloom_intensity = 0.35f;
+            if (!given.contains("--bloom-threshold")) post.bloom_threshold = 0.4f;
+        }
+        if (!given.contains("--exposure")) post.exposure = 1.2f;
+        if (!given.contains("--contrast")) post.contrast = 1.1f;
+        if (!given.contains("--saturation")) post.saturation = 1.15f;
+    }
+    if (given.contains("--retrograde")) {
+        if (config.metric.spin == 0)
+            return std::unexpected("--retrograde needs a nonzero Kerr spin (-a)");
+        config.metric.spin = -std::abs(config.metric.spin);
+    }
+    // Spin without a chosen metric means Kerr, as in 'sirius view'.
+    if (!metric_overridden && config.metric.spin != 0 &&
+        (given_either("-a", "--spin") || given.contains("--retrograde")) &&
+        core::ParseMetricName(config.metric.name) == core::MetricId::Schwarzschild)
+        config.metric.name = "Kerr";
+
     if (metric_overridden) ConfigLoader::ApplyMetricDefaults(config, supplied);
     return {};
 }
@@ -623,8 +755,9 @@ void RenderCommand::PrintConfig(const SiriusConfig& config, bool verbose) {
     std::cout << "  Samples:     " << config.render.samples_per_pixel << " spp" << std::endl;
     std::cout << "  Tile size:   " << config.render.tile_size << " px" << std::endl;
     std::cout << "  Metric:      " << config.metric.name;
-    if (config.metric.spin > 0) {
-        std::cout << " (a=" << std::fixed << std::setprecision(3) << config.metric.spin << ")";
+    if (config.metric.spin != 0) {
+        std::cout << " (a=" << std::fixed << std::setprecision(3) << config.metric.spin
+                  << (config.metric.spin < 0 ? ", retrograde disk)" : ")");
     }
     std::cout << std::endl;
     const auto metric_id = core::ParseMetricName(config.metric.name);
@@ -704,8 +837,14 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     };
     // Held across frames so an interrupt never lands between a write and its cleanup.
     const base::InterruptScope interrupt;
-    std::ifstream input(*sequence_path_);
-    if (!input) return fail("cannot open sequence " + *sequence_path_);
+    std::stringstream input;
+    if (scene_sequence_) {
+        input << *scene_sequence_;
+    } else {
+        std::ifstream file(*sequence_path_);
+        if (!file) return fail("cannot open sequence " + *sequence_path_);
+        input << file.rdbuf();
+    }
     const auto sequence = CameraSequence::Read(input, config.metric.disk_outer_m);
     if (!sequence) return fail(sequence.error());
     if (sequence->AnimatesTemperature() && !config.disk_enabled)
@@ -801,6 +940,10 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
     }
 #endif
 
+#if defined(_WIN32)
+    base::RenderDemand largest;  // Admitted once, for the whole range.
+#endif
+
     // Check every requested sample, including coupled intermediate lens and speed
     // constraints, before spending any render work. Keep only one frame in memory.
     for (int index = first; index < end; ++index) {
@@ -818,10 +961,16 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             map_bytes = std::max(map_bytes, bytes);
         }
         const auto& info = sequence->ShotAt(index);
+#if defined(_WIN32)
+        largest.width = std::max(largest.width, shot.render.width);
+        largest.height = std::max(largest.height, shot.render.height);
+        largest.samples = std::max(largest.samples, spp);
+        largest.exposure = largest.exposure || info.shutter.PoseCount() > 1;
+#endif
         // A cut can move the ISCO past a spot, change the symmetry group
         // or select a lens unavailable on the requested backend.
         if (index == first || index == info.first) {
-            auto session = MakeSessionConfig(shot);
+            auto session = MakeSessionConfig(shot, nullptr);
             if (!session) return fail(session.error().Description());
             session->disk_spots = sequence->DiskSpots(index);
             session->disk_emission = sequence->DiskEmission(index);
@@ -832,6 +981,14 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
                       (session->metric_id == core::MetricId::Kerr ||
                        session->metric_id == core::MetricId::Schwarzschild);
             session->cache_disk_events = thermal;
+#if defined(_WIN32)
+            // Backend and sky are settled per shot.
+            const auto demand = SessionDemand(*session);
+            largest.threads = demand.threads;
+            largest.sky_texels = std::max(largest.sky_texels, demand.sky_texels);
+            largest.catalogue_stars = std::max(largest.catalogue_stars, demand.catalogue_stars);
+            largest.vulkan = largest.vulkan || demand.vulkan || gpu_backend_requested_;
+#endif
             if (auto issue = render::SessionConfigIssue(*session))
                 return fail("frame " + std::to_string(index) + ": " + *issue);
 #ifdef SIRIUS_HAS_VULKAN_BACKEND
@@ -857,8 +1014,9 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
         const auto view = [&](const render::SessionCamera& camera) {
             return View{camera, spp, shot.metric.mass, shot.metric.spin, shot.metric.disk_outer_m};
         };
-        if (info.shutter.PoseCount() > 1 && shot.color_mode != "TrueColor")
-            return fail("camera shutter requires TrueColor radiance");
+        if (info.shutter.PoseCount() > 1 && shot.color_mode != "TrueColor" &&
+            shot.color_mode != "Bolometric")
+            return fail("camera shutter requires TrueColor or Bolometric radiance");
         if (info.shutter.bands > shot.render.height)
             return fail("shutter bands cannot exceed the image height");
         if (info.shutter.bands > 1) ++scanned_frames;
@@ -1014,8 +1172,15 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
             return fail(device.error().Description());
     }
 #endif
+#if defined(_WIN32)
+    // Before a saved map or any frame is allocated.
+    if (!plan_sequence_) {
+        largest.orbit_cache_bytes = orbit_budget_;
+        if (const int refused = base::AdmitRender(largest)) return refused;
+    }
+#endif
     if (load_map_) {
-        auto session = MakeSessionConfig(sample(first));
+        auto session = MakeSessionConfig(sample(first), nullptr);
         if (!session) return fail(session.error().Description());
         static_cast<render::SessionCamera&>(*session) = maps.CurrentKey().camera;
         session->disk_spots = sequence->DiskSpots(first);
@@ -1117,7 +1282,9 @@ int RenderCommand::ExecuteSequence(const SiriusConfig& config, const GlobalOptio
 
 int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOptions& globals,
                                   bool use_vulkan, std::optional<Frame> frame) {
-    auto adapted = MakeSessionConfig(config);
+    // A sequence explains its backend once, on its first rendered frame.
+    auto adapted =
+        MakeSessionConfig(config, !frame || frame->index == frame->first ? &std::clog : nullptr);
     if (!adapted) {
         return cli::CommandFailure(globals.json_output, "session_configuration",
                                    adapted.error().Description());
@@ -1169,6 +1336,13 @@ int RenderCommand::ExecuteSession(const SiriusConfig& config, const GlobalOption
     if (std::error_code ec; !directory.empty() && !std::filesystem::is_directory(directory, ec))
         return cli::CommandFailure(globals.json_output, "arguments",
                                    "output directory does not exist: " + directory.string());
+
+#if defined(_WIN32)
+    // Sequences were admitted whole; a later frame would count their cache twice.
+    if (!frame) {
+        if (const int refused = base::AdmitRender(SessionDemand(session_config))) return refused;
+    }
+#endif
 
     render::RenderSession session(frame ? frame->texture : nullptr);
     if (auto configured = session.Configure(session_config); !configured) {

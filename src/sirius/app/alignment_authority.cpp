@@ -29,15 +29,9 @@ static_assert(base::kReleaseAlignmentEnforced ==
 static_assert(!base::kQualificationAlignmentEnforced || SIRIUS_RELEASE_RESOURCE_LOCKED == 1,
               "qualification evidence must use packaged-resource authority");
 
-constexpr std::array<std::string_view, 8> kRequiredDomains = {
-    "macos-moltenvk",
-    "macos-native-build",
-    "physical-imax-5616x4096",
-    "physical-radeon-780m",
-    "viewer-native-window-input",
-    "windows-native-build",
-    "windows-native-vulkan",
-    "wsl2-dozen",
+constexpr std::array<std::string_view, 5> kRequiredDomains = {
+    "physical-imax-5616x4096", "physical-radeon-780m",  "viewer-native-window-input",
+    "windows-native-build",    "windows-native-vulkan",
 };
 
 constexpr std::array<std::string_view, 7> kTestedArtifactNames = {

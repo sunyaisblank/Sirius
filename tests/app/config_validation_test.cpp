@@ -175,6 +175,25 @@ TEST(ConfigValidation, UnrepresentedNarrowbandEmissionDeclines) {
               errors.end());
 }
 
+TEST(ConfigValidation, NegativeSpinIsARetrogradeKerrDiskOnly) {
+    SiriusConfig config = SiriusConfig::Defaults();
+    config.metric.name = "Kerr";
+    config.metric.spin = -0.998;
+    EXPECT_TRUE(ConfigLoader::Validate(config).empty());
+    config.metric.spin = -0.999;
+    EXPECT_FALSE(ConfigLoader::Validate(config).empty());
+    config.metric.name = "Kerr-Newman";
+    config.metric.spin = -0.5;
+    config.disk_enabled = false;
+    EXPECT_FALSE(ConfigLoader::Validate(config).empty());
+}
+
+TEST(ConfigValidation, BolometricDiskLookIsAccepted) {
+    SiriusConfig config = SiriusConfig::Defaults();
+    config.color_mode = "Bolometric";
+    EXPECT_TRUE(ConfigLoader::Validate(config).empty());
+}
+
 TEST(ConfigValidation, TurbulenceRequiresVolumeAndSpectralCoronaDeclines) {
     SiriusConfig config = SiriusConfig::Defaults();
     config.volumetric.enable_turbulence = true;

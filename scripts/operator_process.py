@@ -51,6 +51,11 @@ if os.name == "nt":
     _kernel32.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
     _kernel32.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
     _kernel32.CloseHandle.argtypes = (wintypes.HANDLE,)
+    _kernel32.OpenProcess.restype = wintypes.HANDLE
+    _kernel32.OpenProcess.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    _kernel32.IsProcessInJob.argtypes = (wintypes.HANDLE, wintypes.HANDLE, ctypes.c_void_p)
+    _kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    _kernel32.SetPriorityClass.argtypes = (wintypes.HANDLE, wintypes.DWORD)
     _ntdll = ctypes.WinDLL("ntdll")
     _ntdll.NtResumeProcess.argtypes = (wintypes.HANDLE,)
 
@@ -81,6 +86,25 @@ class ProcessTree:
         if _ntdll.NtResumeProcess(int(child._handle)):
             raise OSError("cannot resume the child process")
 
+    def peak_bytes(self) -> int:
+        """Peak committed memory of the whole tree, nested jobs included."""
+        limits = _ExtendedLimits()
+        if not _kernel32.QueryInformationJobObject(
+                self.job, 9, ctypes.byref(limits), ctypes.sizeof(limits), None):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return int(limits.PeakJobMemoryUsed)
+
+    def contains(self, pid: int) -> bool:
+        process = _kernel32.OpenProcess(0x1000, False, pid)  # QUERY_LIMITED_INFORMATION
+        if not process:
+            return False
+        try:
+            member = wintypes.BOOL()
+            return bool(_kernel32.IsProcessInJob(process, self.job, ctypes.byref(member))
+                        and member.value)
+        finally:
+            _kernel32.CloseHandle(process)
+
     def stop(self) -> None:
         """Terminate the tree and wait for it to release its files."""
         _kernel32.TerminateJobObject(self.job, 1)
@@ -95,6 +119,13 @@ class ProcessTree:
         if self.job:
             _kernel32.CloseHandle(self.job)
             self.job = None
+
+
+def lower_priority() -> None:
+    """Idle priority for this launcher; Windows children inherit it."""
+    if os.name == "nt":
+        _kernel32.SetPriorityClass(_kernel32.GetCurrentProcess(), 0x40)
+        os.environ.setdefault("CMAKE_BUILD_PARALLEL_LEVEL", "4")
 
 
 def stop_process_group(child: subprocess.Popen) -> None:

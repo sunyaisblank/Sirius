@@ -128,6 +128,25 @@ TEST(RenderEvidence, RetainedWireRecordsFeedAttestationControls) {
     }
 }
 
+TEST(RenderEvidence, DiskRadianceNamesItsLawAndReference) {
+    SessionConfig config;
+    config.enable_disk = true;
+    config.disk_temperature_scale = 4600;
+    auto scene = nlohmann::json::parse(SessionSceneEvidenceJson(config, 0));
+    EXPECT_EQ(scene["disk_radiance"], "visible_band_v1");
+    EXPECT_EQ(scene["disk_radiance_reference_kelvin"], 4600);
+    config.disk_temperature_scale = 500;
+    scene = nlohmann::json::parse(SessionSceneEvidenceJson(config, 0));
+    EXPECT_EQ(scene["disk_radiance_reference_kelvin"], 1000);
+    config.color_mode = sirius::core::color_modes::Mode::Bolometric;
+    scene = nlohmann::json::parse(SessionSceneEvidenceJson(config, 0));
+    EXPECT_EQ(scene["disk_radiance"], "bolometric_v1");
+    EXPECT_FALSE(scene.contains("disk_radiance_reference_kelvin"));
+    config.enable_disk = false;
+    scene = nlohmann::json::parse(SessionSceneEvidenceJson(config, 0));
+    EXPECT_FALSE(scene.contains("disk_radiance"));
+}
+
 TEST(RenderEvidence, DeviceIdentityEscapesJsonWithoutChangingItsValue) {
     SessionConfig config;
     VulkanRenderStats stats;

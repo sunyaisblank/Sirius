@@ -59,8 +59,7 @@ bool ViewCommand::ParseArgs(const std::vector<std::string>& args, const GlobalOp
             } else if (arg == "--height") {
                 config.render.height = ParseInteger(RequireValue(args, i, arg));
             } else if (arg == "--spin") {
-                config.metric.spin = ParseDouble(RequireValue(args, i, arg));
-                config.metric.name = config.metric.spin == 0.0 ? "Schwarzschild" : "Kerr";
+                ApplyViewSpin(config.metric, ParseDouble(RequireValue(args, i, arg)));
             } else if (arg == "--distance") {
                 config.observer.distance = ParseDouble(RequireValue(args, i, arg));
             } else if (arg == "--inclination") {

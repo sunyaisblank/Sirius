@@ -126,6 +126,40 @@ physical source contracts. Each policy keeps its negative controls beside its
 checks. Qualification producers and receipt verifiers remain separate tools
 because issuing evidence and admitting it are distinct operations.
 
+## Memory limits on Windows
+
+Every render, view and test runs inside a Windows Job Object with a committed
+memory limit. There are three kinds.
+
+| Program | Admitted when | Job limit | One at a time |
+|---|---|---|---|
+| `sirius render`, `view` | the estimated need fits in free memory less a 2 GiB reserve | free memory less 2 GiB, at most 36 GiB | yes |
+| `sirius_backend_tests`, `sirius_render_tests`, `sirius_app_tests` | 12 GiB of physical memory is free | 36 GiB | yes |
+| `sirius_base_tests`, `sirius_core_tests`, `sirius_oracle_tests` | 2.25 GiB is free | 2 GiB or less | no |
+
+"Free" is the lower of free physical memory and free commit. The estimate
+(`RequiredRenderBytes` in `base/windows_workload.cpp`) is an approximation from
+width, height, samples, threads, output images, sky size, star catalogue and
+orbit cache budget, plus a quarter and 512 MiB. It has not been calibrated
+against measured peaks. Retained Vulkan is always taken to need at least
+10 GiB, so 12 GiB free, because what a driver commits cannot be predicted.
+
+The three CPU-only test programs limit their own process and start no
+supervisor, which saves a process launch per test case. Exceeding their limit
+fails an allocation inside the test, and no line is added to
+`workloads.jsonl`. A new test program is supervised in full until it is added
+to the list in `tests/support/windows_main.cpp`; add only programs that link
+neither a renderer nor a device backend.
+
+Exit 75 means admission was refused, 137 that the job reached its memory limit
+and 130 that the run was interrupted. A refusal states what is needed, what is
+free and one thing to try.
+
+To keep the computer responsive while rendering, add `--low-impact` to any
+command, or set `SIRIUS_LOW_IMPACT=1`. Sirius then runs at below-normal
+priority on half of the logical processors. This does not limit memory or GPU
+use, and the render takes longer.
+
 ## Render examples deliberately
 
 ```sh

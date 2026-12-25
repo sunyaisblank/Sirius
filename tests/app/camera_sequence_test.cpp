@@ -933,6 +933,14 @@ TEST(CameraSequence, PhysicalCutsResetAtBoundariesAndKeepEveryPhaseOnOneMetric) 
     EXPECT_TRUE(parse());
 }
 
+TEST(CameraSequence, ShotsAcceptRetrogradeSpin) {
+    std::istringstream input(
+        R"({"fps":24,"shots":[{"name":"a","frames":1,"spin":-0.9,"tracks":{"fov":[[0,40]]}}]})");
+    const auto sequence = CameraSequence::Read(input);
+    ASSERT_TRUE(sequence) << sequence.error();
+    EXPECT_EQ(sequence->Sample(SiriusConfig::Defaults(), 0).metric.spin, -0.9);
+}
+
 TEST(CameraSequence, RejectsAmbiguousOrInvalidShotLists) {
     for (
         const auto* shots :
@@ -940,6 +948,7 @@ TEST(CameraSequence, RejectsAmbiguousOrInvalidShotLists) {
          R"([{"name":"","frames":1,"tracks":{"fov":[[0,40]]}}])",
          R"([{"name":"a","frames":1,"tracks":{"fov":[[1,40]]}}])",
          R"([{"name":"a","frames":1,"spin":1,"tracks":{"fov":[[0,40]]}}])",
+         R"([{"name":"a","frames":1,"spin":-0.999,"tracks":{"fov":[[0,40]]}}])",
          R"([{"name":"a","frames":1,"mass":false,"tracks":{"fov":[[0,40]]}}])",
          R"([{"name":"a","frames":1,"diskOuterM":11,"tracks":{"fov":[[0,40]]}}])",
          R"([{"name":"a","frames":1,"lensModel":"other","tracks":{"fov":[[0,40]]}}])",

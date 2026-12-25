@@ -70,6 +70,16 @@
             "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
         },
         {
+            "name": "windows-msvc-preview",
+            "displayName": "Windows preview package, not fully qualified",
+            "inherits": "windows-msvc",
+            "cacheVariables": {
+                "SIRIUS_ALIGNMENT_MODE": "development",
+                "SIRIUS_PREVIEW_PACKAGE": "ON",
+                "SIRIUS_REQUIRE_VULKAN_RUNTIME": "ON"
+            }
+        },
+        {
             "name": "macos",
             "displayName": "macOS, AppleClang (Xcode 16+), Release",
             "inherits": "base",
@@ -97,6 +107,12 @@
         {
             "name": "windows-msvc",
             "configurePreset": "windows-msvc",
+            "configuration": "Release",
+            "environment": { "MSBUILDDISABLENODEREUSE": "1" }
+        },
+        {
+            "name": "windows-msvc-preview",
+            "configurePreset": "windows-msvc-preview",
             "configuration": "Release",
             "environment": { "MSBUILDDISABLENODEREUSE": "1" }
         },

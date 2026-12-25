@@ -57,8 +57,12 @@ TEST_F(FilmSimulationTest, PanoramaHighlightWrapsAcrossLongitude) {
         SessionConfig scene;
         scene.enable_bloom = true;
         scene.lens_type = sirius::core::LensType::Equirectangular;
-        ApplySessionDisplayPipeline(pixels, width, 3, scene);
-        EXPECT_EQ(pixels[4], pixels[4 * (width - 1)]);
+        // Full reference height, so that the halo reaches neighbouring columns.
+        auto frame = createTestBuffer(width, 1080, 0, 0, 0);
+        frame[0] = frame[1] = frame[2] = 8;
+        ApplySessionDisplayPipeline(frame, width, 1080, scene);
+        EXPECT_GT(frame[4], 0);
+        EXPECT_EQ(frame[4], frame[4 * (width - 1)]);
     }
 }
 
@@ -166,6 +170,71 @@ TEST_F(FilmSimulationTest, Grain_NonNegativeResult) {
         EXPECT_GE(buffer[i + 1], 0.0f);
         EXPECT_GE(buffer[i + 2], 0.0f);
     }
+}
+
+TEST_F(FilmSimulationTest, GrainIsIndependentAtLongLagsAndRepeatableByFrame) {
+    constexpr int width = 512, height = 256, lag = 65536;
+    const auto original = createTestBuffer(width, height, .5f, .5f, .5f);
+    config.grain_intensity = .1f;
+    config.grain_uniformity = 0;
+    pipeline->SetConfig(config);
+    auto pixels = original;
+    pipeline->ApplyGrain(pixels.data(), width, height, 7);
+    auto again = original;
+    pipeline->ApplyGrain(again.data(), width, height, 7, 4);
+    EXPECT_EQ(pixels, again);
+
+    // Grey luminance 0.5 gives variance 0.1^2 * 0.5.
+    constexpr double variance = .005;
+    double mean = 0, square = 0, lagged = 0;
+    for (int i = 0; i < width * height; ++i) {
+        const double n = pixels[4 * i] - .5;
+        mean += n;
+        square += n * n;
+    }
+    mean /= width * height;
+    square /= width * height;
+    for (int i = 0; i < lag; ++i) {
+        const double a = pixels[4 * i] - .5, b = pixels[4 * (i + lag)] - .5;
+        lagged += (a * a - variance) * (b * b - variance);
+    }
+    EXPECT_NEAR(mean, 0, .002);
+    EXPECT_NEAR(square, variance, .03 * variance);
+    // A repeating radius correlates the squares; independent noise does not.
+    EXPECT_NEAR(lagged / lag / (2 * variance * variance), 0, .05);
+}
+
+TEST_F(FilmSimulationTest, BlackStaysBlackUnlessTheLiftedPresetIsChosen) {
+    SessionConfig scene;
+    const auto black = createTestBuffer(16, 9, 0, 0, 0);
+    auto pixels = black;
+    ApplySessionDisplayPipeline(pixels, 16, 9, scene);
+    EXPECT_EQ(pixels, black);
+    scene.enable_film_finish = true;
+    scene.film_config = FilmConfig::Interstellar();
+    ApplySessionDisplayPipeline(pixels, 16, 9, scene);
+    EXPECT_EQ(pixels, black);
+
+    scene.film_config = FilmConfig::LiftedShadows();
+    ASSERT_TRUE(IsRepresentedFilmConfig(scene.film_config));
+    ApplySessionDisplayPipeline(pixels, 16, 9, scene);
+    for (std::size_t i = 0; i < pixels.size(); ++i) EXPECT_EQ(pixels[i], i % 4 == 3 ? 1.f : .02f);
+}
+
+TEST_F(FilmSimulationTest, FilmBloomConservesEnergy) {
+    config.bloom_radius = 3;
+    config.bloom_threshold = .5f;
+    config.bloom_intensity = .5f;
+    pipeline->SetConfig(config);
+    constexpr int size = 33;
+    auto pixels = createTestBuffer(size, size, 0, 0, 0);
+    const int centre = 4 * (size * 16 + 16);
+    pixels[centre] = .9f;
+    pipeline->ApplyBloom(pixels.data(), size, size);
+    double total = 0;
+    for (int i = 0; i < size * size; ++i) total += pixels[4 * i];
+    EXPECT_LT(pixels[centre], .9f);
+    EXPECT_NEAR(total, .9, 1e-5);
 }
 
 TEST_F(FilmSimulationTest, Halation_AffectsBrightAreas) {

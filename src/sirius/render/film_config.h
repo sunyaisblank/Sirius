@@ -32,6 +32,7 @@ struct FilmConfig {
     float saturation = 1.0f;
     float contrast = 1.0f;
     float exposure = 0.0f;
+    float shadow_lift = 0.0f;  // Art: added to display-linear values. 0 keeps black black.
 
     // Tone curve (S-curve).
     float toe_strength = 0.5f;
@@ -65,6 +66,19 @@ struct FilmConfig {
         return cfg;
     }
 
+    // Art: raised blacks and nothing else, so the shadow reads as dark grey.
+    static FilmConfig LiftedShadows() {
+        FilmConfig cfg;
+        cfg.grain_intensity = 0.0f;
+        cfg.halation_strength = 0.0f;
+        cfg.vignette_strength = 0.0f;
+        cfg.bloom_intensity = 0.0f;
+        cfg.toe_strength = 0.0f;
+        cfg.shoulder_strength = 0.0f;
+        cfg.shadow_lift = 0.02f;
+        return cfg;
+    }
+
     // 2001-inspired lower-grain, desaturated display finish.
     static FilmConfig SpaceOdyssey2001() {
         FilmConfig cfg;
@@ -89,7 +103,7 @@ struct FilmConfig {
         !in_range(config.halation_color_g, 0.0f, 10.0f) ||
         !in_range(config.halation_color_b, 0.0f, 10.0f) ||
         !in_range(config.saturation, 0.0f, 4.0f) || !in_range(config.contrast, 0.0f, 4.0f) ||
-        !in_range(config.exposure, -100.0f, 100.0f) ||
+        !in_range(config.exposure, -100.0f, 100.0f) || !in_range(config.shadow_lift, 0.0f, 0.5f) ||
         !in_range(config.toe_strength, 0.0f, 10.0f) ||
         !in_range(config.shoulder_strength, 0.0f, 10.0f) ||
         !in_range(config.midtone_point, 0.01f, 0.99f) ||
