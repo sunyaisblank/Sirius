@@ -1234,9 +1234,11 @@ Expected<void> VulkanDevice::DispatchCommands(std::span<const ComputeDispatch> c
         const bool cacheable = descriptor_cache_pool_ != VK_NULL_HANDLE &&
                                descriptor_cache_size_ < descriptor_cache_.size() &&
                                !buffers.empty() && buffers.size() <= kCachedStorageBindings &&
-                               std::ranges::all_of(buffers, [&](BufferHandle handle) {
-                                   return buffers_[handle.value].usage == BufferUsage::kStorage;
-                               });
+                               std::ranges::all_of(
+                                   buffers,
+                                   [&](BufferHandle handle) {
+                                       return buffers_[handle.value].usage == BufferUsage::kStorage;
+                                   });
         std::vector<VkDescriptorBufferInfo> buffer_infos(buffers.size());
         std::vector<VkWriteDescriptorSet> writes(buffers.size());
         VkDescriptorSetAllocateInfo set_info{
@@ -1414,6 +1416,7 @@ Expected<void> VulkanDevice::DispatchCommands(std::span<const ComputeDispatch> c
         timing->submit_wait_ms = milliseconds(submit_end - submit_start);
         timing->cleanup_ms = milliseconds(dispatch_end - submit_end);
         timing->total_ms = milliseconds(dispatch_end - dispatch_start);
+        if (last_dispatch_timestamp_) timing->device_ms = last_dispatch_timestamp_->device_span_ms;
     }
 
     if (submit_result != VK_SUCCESS) {

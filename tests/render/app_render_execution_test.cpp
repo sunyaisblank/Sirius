@@ -18,6 +18,7 @@
 
 #ifdef SIRIUS_HAS_VULKAN_BACKEND
 #include "sirius/backend/device.h"
+#include "sirius/render/vulkan_renderer.h"
 #endif
 
 #include <algorithm>
@@ -33,6 +34,34 @@
 namespace sirius::app::test {
 
 constexpr const char* kStopSentinel = "--stop-before-render";
+
+// The path of a render stopped by the submission limit, from the retained
+// executor to the command's exit code, on a real device. Repeated because a
+// fault after device teardown can depend on timing.
+TEST(RenderCommandParse, DeviceStopEndsEveryCommandWithAnError) {
+#if defined(SIRIUS_HAS_VULKAN_BACKEND) && defined(SIRIUS_HAS_RETAINED_COMPUTE)
+    const auto devices = backend::EnumerateVulkanDevices();
+    ASSERT_TRUE(devices) << devices.error().Description();
+    if (devices->empty()) GTEST_SKIP() << "no Vulkan device present";
+    sirius::test::ScopedEnvironmentVariable precision("SIRIUS_PRECISION", "fp32");
+    const sirius::test::ScopedTemporaryDirectory directory("sirius-device-stop");
+    const auto output = directory.path() / "stopped.ppm";
+    const render::detail::ScopedDispatchStop stop(1e-6);
+    for (int run = 0; run < 8; ++run) {
+        SCOPED_TRACE(run);
+        RenderCommand command;
+        GlobalOptions globals;
+        SiriusConfig config = SiriusConfig::Defaults();
+        const int code = command.Execute(
+            {"--gpu", "-m", "Kerr", "-w", "16", "-h", "16", "-s", "1", "-o", output.string()},
+            globals, config);
+        EXPECT_EQ(code, 1);
+        EXPECT_FALSE(std::filesystem::exists(output));
+    }
+#else
+    GTEST_SKIP() << "retained Vulkan is not built";
+#endif
+}
 
 TEST(RenderCommandParse, ExplicitGpuRequestRunsVulkanWhenDevicePresent) {
     sirius::test::ScopedEnvironmentVariable precision("SIRIUS_PRECISION", "fp32");
@@ -94,14 +123,17 @@ TEST(RenderSessionProbe, BackendAutoPublishesCpuWithNoIcd) {
     auto config = *automatic;
     config.width = config.height = 2;
     config.write_output = false;
+    // A session without file output must not carry a path; the schema default differs.
+    config.output_path = render::SessionConfig{}.output_path;
     config.enable_bloom = false;
     render::RenderSession session;
-    ASSERT_TRUE(session.Configure(config));
+    const auto configured = session.Configure(config);
+    ASSERT_TRUE(configured) << configured.error().Description();
     unsigned publications = 0;
     session.SetProgressCallback([&](float, int complete, int, double) {
         if (complete > 0) ++publications;
     });
-    ASSERT_EQ(session.Execute(), render::SessionState::Complete);
+    ASSERT_EQ(session.Execute(), render::SessionState::Complete) << session.GetErrorMessage();
     EXPECT_GT(publications, 0U);
     const auto pixels = session.GetDisplayBuffer().SnapshotFloatData();
     ASSERT_EQ(pixels.size(), 16U);

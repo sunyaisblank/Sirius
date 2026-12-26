@@ -309,4 +309,36 @@ std::expected<LinearExposure, std::string> ReadLinearExposure(const std::string&
     return result;
 }
 
+std::expected<LinearSky, std::string> ReadLinearSky(std::span<const unsigned char> bytes) {
+    float* data = nullptr;
+    const char* reason = nullptr;
+    LinearSky sky;
+    const int status =
+        LoadEXRFromMemory(&data, &sky.width, &sky.height, bytes.data(), bytes.size(), &reason);
+    const std::unique_ptr<float, decltype(&std::free)> release(data, std::free);
+    if (status != TINYEXR_SUCCESS || !data) {
+        std::string message = reason ? reason : "cannot decode EXR pixels";
+        FreeEXRErrorMessage(reason);
+        return std::unexpected(std::move(message));
+    }
+    const auto count = static_cast<std::size_t>(sky.width) * static_cast<std::size_t>(sky.height);
+    const std::shared_ptr<float[]> rgb(new float[3 * count]);
+    for (std::size_t i = 0; i < count; ++i) std::copy_n(data + 4 * i, 3, rgb.get() + 3 * i);
+    sky.rgb = rgb;
+    return sky;
+}
+
+std::optional<std::pair<int, int>> ExrImageSize(const std::string& path) {
+    EXRVersion version{};
+    if (ParseEXRVersionFromFile(&version, path.c_str()) != TINYEXR_SUCCESS || version.multipart)
+        return std::nullopt;
+    EXRHeader header{};
+    InitEXRHeader(&header);
+    if (ParseEXRHeaderFromFile(&header, &version, path.c_str(), nullptr) != TINYEXR_SUCCESS)
+        return std::nullopt;
+    const std::unique_ptr<EXRHeader, decltype(&FreeEXRHeader)> release(&header, FreeEXRHeader);
+    const auto& box = header.data_window;
+    return std::pair{box.max_x - box.min_x + 1, box.max_y - box.min_y + 1};
+}
+
 }  // namespace sirius::render

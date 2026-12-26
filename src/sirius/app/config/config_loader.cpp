@@ -85,10 +85,11 @@ void RequireKnownKeys(const nlohmann::json& object, std::string_view path,
 }
 
 void RequireKnownConfigShape(const nlohmann::json& source) {
-    RequireKnownKeys(source, "config",
-                     {"render", "metric", "observer", "postprocess", "backend", "volumetric",
-                      "film", "motionBlur", "diskEnabled", "dopplerBeaming", "pointStarfield",
-                      "pointStarfieldConfig", "rayBundles", "colorMode", "diskAppearance"});
+    RequireKnownKeys(
+        source, "config",
+        {"render", "metric", "observer", "postprocess", "backend", "volumetric", "film",
+         "motionBlur", "diskEnabled", "dopplerBeaming", "pointStarfield", "pointStarfieldConfig",
+         "rayBundles", "colorMode", "diskAppearance", "skyFile"});
     if (source.contains("diskAppearance")) {
         RequireKnownKeys(
             source.at("diskAppearance"), "diskAppearance",
@@ -604,6 +605,9 @@ std::vector<std::string> ConfigLoader::Validate(const SiriusConfig& config) {
                     (config.color_mode == "TrueColor" || config.color_mode == "Bolometric")))
             errors.emplace_back(*issue);
     }
+    if (!config.sky_file.empty() && (config.point_starfield || (config.color_mode != "TrueColor" &&
+                                                                config.color_mode != "Bolometric")))
+        errors.push_back("skyFile requires a TrueColor texture sky, not pointStarfield");
     finite(config.observer.camera_roll, "observer.cameraRoll");
     if (finite(config.observer.azimuth, "observer.azimuth") &&
         (config.observer.azimuth < -360.0 || config.observer.azimuth > 360.0)) {

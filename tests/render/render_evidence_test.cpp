@@ -160,7 +160,12 @@ TEST(RenderEvidence, DeviceIdentityEscapesJsonWithoutChangingItsValue) {
     EXPECT_EQ(decoded["device_index"], 7);
     EXPECT_EQ(decoded["precision"], "fp64");
     EXPECT_EQ(decoded["route"], "legacy");
-    EXPECT_EQ(decoded["source_owner"], "device");
+    EXPECT_EQ(decoded["source_owner"], "host");
+    EXPECT_FALSE(decoded.contains("failed_samples"));
+    auto points = config;
+    points.point_starfield = true;
+    EXPECT_EQ(nlohmann::json::parse(VulkanRenderEvidenceJson(points, stats))["source_owner"],
+              "device");
     EXPECT_FALSE(decoded.contains("retained_preparation"));
 
     // Initialization is visible without inventing governed rays or folding

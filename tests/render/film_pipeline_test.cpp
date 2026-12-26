@@ -44,6 +44,7 @@ class FilmSimulationTest : public ::testing::Test {
 
 TEST_F(FilmSimulationTest, PanoramaHighlightWrapsAcrossLongitude) {
     for (int width : {3, 64}) {
+        SCOPED_TRACE(width);
         auto pixels = createTestBuffer(width, 3, 0, 0, 0);
         pixels[0] = pixels[1] = pixels[2] = 8;
         auto halo = pixels;
@@ -57,6 +58,8 @@ TEST_F(FilmSimulationTest, PanoramaHighlightWrapsAcrossLongitude) {
         SessionConfig scene;
         scene.enable_bloom = true;
         scene.lens_type = sirius::core::LensType::Equirectangular;
+        // Contrast above one pivots at 0.5 and clips faint halo light to black.
+        scene.contrast = 1;
         // Full reference height, so that the halo reaches neighbouring columns.
         auto frame = createTestBuffer(width, 1080, 0, 0, 0);
         frame[0] = frame[1] = frame[2] = 8;

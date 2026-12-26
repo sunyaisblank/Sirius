@@ -1,8 +1,8 @@
 #pragma once
 
-// Single host authority for the IEC 61966-2-1 sRGB opto-electronic encoding
-// curve and its clipped 8-bit display quantisation. Writers own when the
-// transfer is applied; they do not own independent copies of its mathematics.
+// Single host authority for the IEC 61966-2-1 sRGB encoding curve, its inverse
+// and its clipped 8-bit display quantisation. Writers and image readers own when
+// the transfer is applied; they do not own independent copies of its mathematics.
 
 #include <algorithm>
 #include <cmath>
@@ -24,6 +24,14 @@ template <std::floating_point T>
     constexpr T kPowerExponent = static_cast<T>(1.0L / 2.4L);
     if (linear <= kLinearBreakpoint) return kLinearSlope * linear;
     return kPowerScale * std::pow(linear, kPowerExponent) - kPowerOffset;
+}
+
+template <std::floating_point T>
+[[nodiscard]] inline T DecodeSrgbChannel(T encoded) {
+    if (!std::isfinite(encoded)) return std::numeric_limits<T>::quiet_NaN();
+    if (encoded <= static_cast<T>(0.04045L)) return encoded / static_cast<T>(12.92L);
+    return std::pow((encoded + static_cast<T>(0.055L)) / static_cast<T>(1.055L),
+                    static_cast<T>(2.4L));
 }
 
 template <std::floating_point T>

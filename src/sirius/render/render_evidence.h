@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <string_view>
 
@@ -23,5 +24,8 @@ inline constexpr std::string_view kVulkanEvidencePrefix = "[Vulkan] Render evide
 
 enum class TilePreviewFailure { Callback, Snapshot, VulkanTile };
 void ReportTilePreviewFailure(TilePreviewFailure failure);
+
+// A finished frame that left failed rays out of its pixel means.
+void ReportFailedSamples(std::uint64_t samples, std::uint64_t lost_pixels);
 
 }  // namespace sirius::render

@@ -398,9 +398,11 @@ class GeodesicTracer {
     ~GeodesicTracer() = default;
 
     // Project a metric-native escape event onto the same fixed-axis sky as Trace.
+    // `frequency` receives the ray frequency seen by the Eulerian observer there.
     static std::optional<sirius::core::Vec4> ProjectTerminalSky(sirius::core::IMetric& metric,
                                                                 const sirius::core::Vec4& position,
-                                                                const sirius::core::Vec4& tangent);
+                                                                const sirius::core::Vec4& tangent,
+                                                                double* frequency = nullptr);
 
     // Trace one camera ray (BL origin, BL-basis direction). Postcondition:
     // result.outcome describes the termination condition.

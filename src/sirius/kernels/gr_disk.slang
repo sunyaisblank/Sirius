@@ -119,8 +119,9 @@ public float3 BlackbodyColor(float T) {
 // 1/(exp(x)-1) for x > 0. The Rayleigh-Jeans end subtracts nearly equal
 // numbers in fp32, so use the series for 1-exp(-x) there. Decaying exponentials
 // underflow to a dark band rather than overflowing at the Wien end.
-// Both forms are evaluated and one is selected: AMD driver 26.12.1 returned
-// infinity from the series when it was assigned inside a branch.
+// Clamping the series argument keeps the compiler from folding x/2, x/3 and so
+// on into separate quotients over one shared denominator. AMD driver 26.12.1
+// returned wrong values for that form inside the wavelength loop.
 float PlanckOccupation(float x) {
     float decay = exp(-x);
     float y = min(x, 0.5f);

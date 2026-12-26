@@ -50,6 +50,20 @@ TEST(RenderCommandParse, UsageDeclaresTemporalTransferFailClosed) {
     EXPECT_EQ(usage.find("Enable CPU temporal integration"), std::string::npos);
 }
 
+TEST(RenderCommandParse, SkyFileReachesTheSessionAndExcludesPointStars) {
+    RenderCommand cmd;
+    GlobalOptions globals;
+    SiriusConfig config = SiriusConfig::Defaults();
+    EXPECT_NE(cmd.Execute({"--sky", "chosen.exr", kStopSentinel}, globals, config), 0);
+    EXPECT_EQ(config.sky_file, "chosen.exr");
+    const auto session = MakeSessionConfig(config);
+    ASSERT_TRUE(session);
+    EXPECT_EQ(session->sky_path, "chosen.exr");
+    EXPECT_TRUE(ConfigLoader::Validate(config).empty());
+    config.point_starfield = true;
+    EXPECT_FALSE(ConfigLoader::Validate(config).empty());
+}
+
 TEST(RenderCommandParse, BasicFlagsMapToConfig) {
     RenderCommand cmd;
     GlobalOptions globals;

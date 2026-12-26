@@ -240,6 +240,7 @@ base::Expected<render::SessionConfig> MakeSessionConfig(const SiriusConfig& conf
     auto camera = MakeSessionCamera(config);
     if (!camera) return std::unexpected(camera.error());
     static_cast<render::SessionCamera&>(session) = *camera;
+    session.sky_path = config.sky_file;
 
     const auto tonemapper = core::ParseTonemapType(config.postprocess.tonemapper);
     if (!tonemapper) {

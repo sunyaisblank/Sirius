@@ -210,9 +210,10 @@ bool SampleSourceSkyMaps(IMetric& metric, const Vec4& position, const Vec4& tang
 }  // namespace
 
 std::optional<Vec4> GeodesicTracer::ProjectTerminalSky(IMetric& metric, const Vec4& position,
-                                                       const Vec4& tangent) {
+                                                       const Vec4& tangent, double* frequency) {
     const auto sky = SampleEulerianSky(metric, position, tangent);
     if (!sky) return std::nullopt;
+    if (frequency) *frequency = TensorOps::InnerProduct(tangent, sky->observer.time, sky->metric);
     return sky->world_direction;
 }
 

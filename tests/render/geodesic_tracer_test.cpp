@@ -6,7 +6,6 @@
 
 #include "sirius/backend/cpu/geodesic_tracer.h"
 
-#include "sirius/core/axial_sky_frame.h"
 #include "sirius/core/camera.h"
 #include "sirius/core/ellis_sky.h"
 #include "sirius/core/kerr_image.h"
@@ -1261,15 +1260,19 @@ TEST(KerrFiniteImage, RotatingLaunchesMatchIndependentSeparatedTransport) {
                         if (spatial->kind != Kind::Capture) {
                             EXPECT_EQ(spatial->position(0), 0);
                             for (int i = 1; i <= 3; ++i)
-                                EXPECT_NEAR(spatial->position(i) / mass, static_cast<double>(oracle.x[i] / mass), 2e-6);
+                                EXPECT_NEAR(spatial->position(i) / mass,
+                                            static_cast<double>(oracle.x[i] / mass), 2e-6);
                             for (int i = 0; i <= 3; ++i)
-                                EXPECT_NEAR(spatial->tangent(i), static_cast<double>(oracle.k[i]), 2e-7);
+                                EXPECT_NEAR(spatial->tangent(i), static_cast<double>(oracle.k[i]),
+                                            2e-7);
                             if (spatial->kind == Kind::Sky) {
                                 auto sky = GeodesicTracer::ProjectTerminalSky(
                                     metric, spatial->position, spatial->tangent);
                                 ASSERT_TRUE(sky);
                                 for (int i = 0; i < 3; ++i)
-                                    EXPECT_NEAR((*sky)(i + 1), static_cast<double>(oracle.finite_direction[i]), 2e-8);
+                                    EXPECT_NEAR((*sky)(i + 1),
+                                                static_cast<double>(oracle.finite_direction[i]),
+                                                2e-8);
                             }
                         }
                     }
@@ -1296,7 +1299,8 @@ TEST(KerrFiniteImage, RotatingLaunchesMatchIndependentSeparatedTransport) {
                         ++escape;
                     }
                     for (int i = 1; i <= 3; ++i) {
-                        EXPECT_NEAR(result->position(i) / mass, static_cast<double>(oracle.x[i] / mass), 2e-6);
+                        EXPECT_NEAR(result->position(i) / mass,
+                                    static_cast<double>(oracle.x[i] / mass), 2e-6);
                         EXPECT_NEAR(result->tangent(i), static_cast<double>(oracle.k[i]), 2e-7);
                     }
                     EXPECT_NEAR(result->tangent(0), static_cast<double>(oracle.k[0]), 2e-7);
@@ -1550,7 +1554,7 @@ TEST(TerminalSky, RadialRaysKeepTheirAxisAndSolversShareOneFrame) {
     }
 
     // Orbit replay of an oblique event against direct projection after the
-    // same rotation about z, through the spherical and the axial records.
+    // same rotation about z. The saved direction turns as a plain vector.
     for (const auto& params : {KerrSchildParams{1, 0, 0, .001}, KerrSchildParams::Schwarzschild(1),
                                KerrSchildParams::Kerr(1, .9)}) {
         KerrSchildFamily metric(params);
@@ -1574,8 +1578,7 @@ TEST(TerminalSky, RadialRaysKeepTheirAxisAndSolversShareOneFrame) {
         ASSERT_LT(tt, 0);
         k(0) = (-mixed + std::sqrt(mixed * mixed - tt * spatial)) / tt;
         const auto sky = GeodesicTracer::ProjectTerminalSky(metric, x, k);
-        const auto axial = relativity::AxialSkyFrame::FromMetric(g);
-        ASSERT_TRUE(sky && axial);
+        ASSERT_TRUE(sky);
         for (double angle : {-2.1, .6, 2.9}) {
             const double c = std::cos(angle), s = std::sin(angle);
             const auto turn = [&](Vec4 v) {
@@ -1585,16 +1588,14 @@ TEST(TerminalSky, RadialRaysKeepTheirAxisAndSolversShareOneFrame) {
                 return v;
             };
             const auto direct = GeodesicTracer::ProjectTerminalSky(metric, turn(x), turn(k));
-            const auto replay = axial->Rotate({(*sky)(1), (*sky)(2), (*sky)(3)}, c, s);
-            ASSERT_TRUE(direct && replay);
-            for (int i = 1; i <= 3; ++i) EXPECT_NEAR((*direct)(i), (*replay)(i), 1e-13);
-            if (params.a != 0) continue;
-            const auto record = relativity::SphericalSkyFrame::FromEscape(x, *sky, metric);
-            ASSERT_TRUE(record);
-            const auto spherical = record->Rotate(1, 0, c, s);
-            ASSERT_TRUE(spherical);
-            const double norm = std::hypot((*spherical)(1), (*spherical)(2), (*spherical)(3));
-            for (int i = 1; i <= 3; ++i) EXPECT_NEAR((*direct)(i), (*spherical)(i) / norm, 1e-13);
+            const auto replay = turn(*sky);
+            const auto record = relativity::SphericalSkyFrame::RotateVector(
+                {(*sky)(1), (*sky)(2), (*sky)(3)}, 1, 0, c, s);
+            ASSERT_TRUE(direct);
+            for (int i = 1; i <= 3; ++i) {
+                EXPECT_NEAR((*direct)(i), replay(i), 1e-13);
+                EXPECT_NEAR((*direct)(i), record[static_cast<std::size_t>(i - 1)], 1e-13);
+            }
         }
     }
 }

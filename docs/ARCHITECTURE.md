@@ -288,21 +288,48 @@ scene and shutter metadata use `camera_roll_degrees` with zero as
 the default.
 
 Sky orientation acts on the texture in fixed Cartesian axes as
-Rz(yaw) Ry(pitch) Rx(roll). The CPU and retained Vulkan host shading
-paths apply the inverse to the terminal direction after camera replay.
+Rz(yaw) Ry(pitch) Rx(roll). Every backend applies the inverse to the
+terminal direction on the host, in `render/session/sky_texel.h`.
 The direct Vulkan shader for Ellis and Alcubierre rotates the film and
 pupil in the observer rest frame at launch. Its 87-float parameter buffer
 keeps continuation action and epoch at 68 and 69. Slot 70 selects active
-transforms, 71–72 carry the film rotation and 73–86 carry the two sky
-rotations and gains. The host reduces angles in double precision and sends
-the cosine and sine pairs as floats. A zero mask preserves the original
-launch and bypasses the optional sky transforms. The shader applies the
-inverse sky rotation after any opposite-sheet reflection. The device
-evaluates colatitude as atan2(length(xy), z) to retain transverse precision
-at high latitude. This can change direct Vulkan texture samples even when
-the rotation is zero.
+transforms and 71–72 carry the film rotation. Slots 35–37 and 73–86 are
+unused: the shader returns each terminal event, and the host maps, filters
+and colours the texture sky as the CPU session does. Point stars are still
+shaded by that shader.
+
+The sphere is seen from inside. Longitude φ grows to the left, so
+u = 1 − φ/2π and v = θ/π, and the image centre lies towards −X. Bright
+catalogue objects in the bundled Milky Way fix this sense. PNG and JPEG bytes
+are decoded from sRGB to linear light before any filtering. HDR and EXR
+values are already linear.
+
+Each sample covers a cell of 1/N pixel. `SkyStencil` measures how far the sky
+direction moves across that cell, from neighbouring samples when a pixel has
+four or more at one pupil point, and from four extra rays otherwise. The
+singular values of that map are the footprint's widths. `SkyImage` averages up
+to 17 round lookups along the major width, from an area-weighted pyramid level
+that matches the minor width. Longitude wraps, rows past a pole continue half a
+turn away and rows near a pole average a wider span. Detail that the cell can
+resolve is left alone. Beside a critical curve the map is not linear across
+a cell, so the footprint there is an estimate.
+
+The camera-to-source frequency ratio g comes from the ray's own momentum. The
+source rests at infinity. With a cosmological constant or a warp bubble it is
+the Eulerian observer at the escape surface, by convention. Three channels hold
+no spectrum, so the shift is an approximation: each colour is read as a
+blackbody at T and shown at gT, which includes the g³ change in radiance. It is
+exact for a 6504 K sky and leaves g = 1 untouched. Aberration is already in
+the ray direction. `dopplerBeaming` controls the disk only.
+
+A ray whose trace fails is left out of its pixel's mean and counted. More than
+one in 10,000 stops the render, so frames with fewer samples tolerate none. A
+pixel with no valid ray is magenta. The `failed_rays_left_out` event reports both
+counts. Direct Vulkan rays and physical point-star detectors still stop at the
+first failure.
+
 The endpoint sheet selects the orientation at each shutter phase.
-The same sheet selects a linear gain applied to the bilinear texture
+The same sheet selects a linear gain applied to the filtered texture
 sample before spatial and temporal integration. Changing gain alone
 invalidates the stationary-sky shortcut on that sheet. Sky controls leave
 geodesics, disk events and map identity unchanged.
@@ -686,20 +713,18 @@ continuous pass and makes no prediction about the order of lock acquisition.
 Map persistence uses the same normalized key as in-memory reuse.
 The v1 header encodes the requested key with exact hexadecimal floating
 point values. Each 40-byte little-endian record starts with a binary64
-scale. In axial maps positive values carry three binary64 direction
-components and shear. The spherical record format uses `spherical-v2`
+scale. A positive value is the frequency ratio of a sky event. Three binary64
+components of a unit direction and a packed 64-bit footprint follow, whose top
+bit marks the opposite sheet and is valid only for traversing maps. Minus two
+marks a failed ray. Every map carries `sky-footprint-v1`, so maps made with
+earlier sky records are rebuilt. The tag `spherical-v2` is used
 for CPU Schwarzschild sky maps. The `kerr-image-v2` tag binds CPU
 Kerr maps, including zero spin. Other spherical Kerr-Schild maps use
-`spherical-v1`. Every Kerr-Schild map also carries `symmetric-sky-v1`, so maps
-made with the earlier ordered sky axes are rebuilt. Stationary disk and volume
+`spherical-v1`. Stationary disk and volume
 maps hold finished radiance. TrueColor ones carry `visible-band-v1`, and
-Bolometric ones keep the untagged header of earlier maps. The spherical record's
-positive scale is h and its payload holds
-two octahedral direction pairs for n and v, each coordinate a binary64
-value in [−1, 1]. The separate `ellis-v2` tag binds the throat radius
-and topology. A scale of one or two identifies the observer or opposite
-sheet and precedes three binary64 unit direction components. The opposite
-sheet is valid only for traversing maps. Zero carries three binary32 radiance channels. Minus one carries
+Bolometric ones keep the untagged header of earlier maps. The separate
+`ellis-v2` tag binds the throat radius and topology. Zero carries
+three binary32 radiance channels. Minus one carries
 two binary64 event coordinates and three binary32 disk quantities.
 Unused bytes are zero. A SHA-256 digest covers header and records.
 Loading, verification and saving stage at most 1,024 wire records
@@ -1028,7 +1053,14 @@ complete input and immutable program. Preparation has a separate per-stage
 transfer/dispatch ledger, remains inside render wall time, and never trains
 physical feedback. Physical and unknown devices receive no preparation.
 Constructing retained compute does not submit work. Every actual ray submission
-retains the 1000 ms refusal, including driver work deferred beyond preparation.
+retains the 1000 ms refusal. Timestamps around the commands supply the time
+judged, so a thread that the host suspends for longer than the limit does not
+end a render; such waits are counted and logged as host stalls. Driver work
+deferred to submission is then a stall too. A queue without a usable timestamp
+counter, or a reading of zero or beyond the host interval, is judged by host
+submit/wait time, which includes that driver work. The legacy metric shaders
+apply the same rule at the limit and keep sizing bands by host time. Device
+errors and device times over the limit always end the render.
 
 The governor exists because the 780M-class target has a 2 GB budget that a naive full-frame HDR pipeline exhausts (a 5616 by 4096 IMAX frame at RGBA32F is 368 MB per buffer before ray state, which at 96 bytes per ray for position, momentum, deviation vectors, and accumulators is another 2.2 GB full-frame). The design bounds device residency by construction rather than by hope.
 

@@ -284,6 +284,13 @@ class RetainedCompute {
         // Identity belongs to this window's one-row maximum, not the lifetime
         // stage statistics or a larger paired submission.
         std::optional<KernelStage> maximum_one_row_stage;
+        // The same maxima of GovernedSubmissionMs, for the safety limit.
+        double safety_peak_ms = 0;
+        std::size_t safety_peak_rows = 0;
+        double safety_one_row_ms = 0;
+        double safety_one_row_host_ms = 0;  // Host time of that submission.
+        std::optional<KernelStage> safety_one_row_stage;
+        void Merge(const SubmissionFeedback& later);
     };
     [[nodiscard]] SubmissionFeedback TakeSubmissionFeedback();
     // Compatibility view; consumes the same complete observation window.
@@ -335,6 +342,8 @@ class RetainedCompute {
     [[nodiscard]] base::Expected<bool> AuthorizeStageSevenEndpoint(
         std::span<const RetainedEndpointInput> inputs, std::span<const StageSevenToken> owners);
     void ObserveReadback(Stage& stage, std::size_t active_rows);
+    void ObserveSafety(const DispatchTiming& timing, std::size_t rows,
+                       std::optional<KernelStage> stage = {});
     ComputeDevice& device_;
     std::size_t capacity_;
     double dispatch_target_ms_ = 250;

@@ -98,11 +98,12 @@ class VulkanDevice final : public ComputeDevice {
     [[nodiscard]] VulkanTimestampProperties TimestampProperties() const noexcept {
         return timestamp_properties_;
     }
-    // Optional diagnostics, disabled by default. Serialize with all device work.
+    // Disabled by default; renders enable it. Serialize with all device work.
     // Reuses exactly two queries; no buffer allocation or extra submission/wait.
     // Setup refusal leaves ordinary dispatch usable. Query failure never changes
-    // a successfully completed numerical dispatch or its host governor timing.
+    // a completed numerical dispatch or its host timing; it leaves device_ms empty.
     [[nodiscard]] base::Expected<void> SetDispatchTimestampsEnabled(bool enabled);
+    bool EnableDeviceTiming() override { return SetDispatchTimestampsEnabled(true).has_value(); }
     [[nodiscard]] const std::optional<VulkanDispatchTimestamp>& LastDispatchTimestamp()
         const noexcept {
         return last_dispatch_timestamp_;

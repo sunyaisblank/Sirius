@@ -70,6 +70,13 @@ std::optional<base::Error> RetainedTraceExecutor::Error() const {
     return error_;
 }
 
+bool RetainedTraceExecutor::Aborted() const {
+    if (should_cancel_ && should_cancel_()) return true;
+    // The dispatcher sets the error before it completes any refused request.
+    std::lock_guard lock(mutex_);
+    return error_.has_value() || stopping_;
+}
+
 void RetainedTraceExecutor::BeginTrace() {
     std::lock_guard lock(mutex_);
     const auto thread = std::this_thread::get_id();
@@ -181,8 +188,8 @@ void RetainedTraceExecutor::Run() {
             feedback = compute_.TakeSubmissionFeedback();
         }
         bool projection_retry = false;
-        if (maximum_submission_ms_ > 0 && feedback.peak_ms > maximum_submission_ms_ &&
-            feedback.peak_rows > 1 && feedback.maximum_one_row_ms <= maximum_submission_ms_ &&
+        if (maximum_submission_ms_ > 0 && feedback.safety_peak_ms > maximum_submission_ms_ &&
+            feedback.safety_peak_rows > 1 && feedback.safety_one_row_ms <= maximum_submission_ms_ &&
             batch.size() == 1 && !batch.front()->camera && !batch.front()->sampling &&
             batch.front()->result) {
             // A single logical ray can have reducible endpoint or DP trial
@@ -197,17 +204,7 @@ void RetainedTraceExecutor::Run() {
             if (!cancel) {
                 projection_retry = true;
                 Execute(batch, 1);
-                const auto retry = compute_.TakeSubmissionFeedback();
-                if (retry.peak_ms >= feedback.peak_ms) {
-                    feedback.peak_ms = retry.peak_ms;
-                    feedback.peak_rows = retry.peak_rows;
-                }
-                feedback.maximum_rows = std::max(feedback.maximum_rows, retry.maximum_rows);
-                if (retry.maximum_one_row_stage &&
-                    retry.maximum_one_row_ms >= feedback.maximum_one_row_ms) {
-                    feedback.maximum_one_row_ms = retry.maximum_one_row_ms;
-                    feedback.maximum_one_row_stage = retry.maximum_one_row_stage;
-                }
+                feedback.Merge(compute_.TakeSubmissionFeedback());
                 cancel = cancelled();
             }
             if (cancel && request.result) {
@@ -223,7 +220,12 @@ void RetainedTraceExecutor::Run() {
                                             .count();
         // Retain the original paired overshoot for sticky safety/soft feedback,
         // and every actual one-row overshoot from either observation window.
-        const double peak = feedback.peak_ms;
+        const bool safety =
+            maximum_submission_ms_ > 0 && feedback.safety_peak_ms > maximum_submission_ms_;
+        const bool stalled =
+            maximum_submission_ms_ > 0 && feedback.peak_ms > maximum_submission_ms_ && !safety;
+        // A stall says nothing about the batch size, so size by device time.
+        const double peak = stalled ? feedback.safety_peak_ms : feedback.peak_ms;
         {
             std::lock_guard lock(mutex_);
             // The owning dispatcher has returned from every synchronous device
@@ -254,19 +256,28 @@ void RetainedTraceExecutor::Run() {
                             [](const Request* r) { return r->sampling; }))
                 ++stats_.sample_batches;
             if (projection_retry) ++stats_.paired_projection_retries;
-            const bool safety = maximum_submission_ms_ > 0 && peak > maximum_submission_ms_;
+            if (stalled) {
+                ++stats_.host_stalls;
+                stats_.maximum_host_stall_ms =
+                    std::max(stats_.maximum_host_stall_ms, feedback.peak_ms);
+            }
             const bool irreducible =
-                maximum_submission_ms_ > 0 && feedback.maximum_one_row_ms > maximum_submission_ms_;
+                maximum_submission_ms_ > 0 && feedback.safety_one_row_ms > maximum_submission_ms_;
+            const bool on_device = feedback.safety_one_row_ms != feedback.safety_one_row_host_ms;
             if (irreducible && !error_)
                 error_.emplace(
                     base::ErrorDomain::kDevice, "dispatch retained renderer",
                     std::format("single-row submission exceeded the safety duration: "
                                 "stage={}, active_rows=1, submit_wait_ms={:.17g}, "
-                                "limit_ms={:.17g}",
-                                feedback.maximum_one_row_stage
-                                    ? RetainedCompute::StageName(*feedback.maximum_one_row_stage)
+                                "{}limit_ms={:.17g}",
+                                feedback.safety_one_row_stage
+                                    ? RetainedCompute::StageName(*feedback.safety_one_row_stage)
                                     : "unknown",
-                                feedback.maximum_one_row_ms, maximum_submission_ms_));
+                                feedback.safety_one_row_host_ms,
+                                on_device
+                                    ? std::format("device_ms={:.17g}, ", feedback.safety_one_row_ms)
+                                    : "",
+                                maximum_submission_ms_));
             const bool interval_work =
                 std::any_of(batch.begin(), batch.end(),
                             [](const Request* r) { return !r->camera && !r->sampling; });

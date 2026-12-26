@@ -26,9 +26,8 @@
 // Buffer ABI (bound 0..6 in declaration order):
 //   0 radiance   : RWStructuredBuffer<float>, tileWidth*tileHeight*4 (RGBA/px).
 //   1 params     : StructuredBuffer<float>, layout documented below.
-//   2 starfield  : StructuredBuffer<uint>, packed RGBA8 equirectangular texels
-//                  (R | G<<8 | B<<16 | A<<24), size starfieldWidth*starfieldHeight;
-//                  bound with a 1-texel dummy when starfieldEnabled is 0.
+//   2 starfield  : unused and bound with one dummy word. Texture skies are
+//                  shaded on the host from the terminal records.
 //   3 pointStars : StructuredBuffer<float>, eight floats per StarEntry.
 //   4 pointOffsets/5 pointIndices: the exact latitude/longitude CSR index
 //                  built by core::StarfieldSpatialIndex; dummy buffers when
@@ -37,10 +36,8 @@
 // params[68]: 0 Init, 1 Advance (at most one attempt), 2 Finalize.
 // params[69]: bit-preserving uint epoch, decoded with asuint. Original params
 // 0..67 remain fixed throughout each sample; each replay starts with Init.
-// 70: flags for film roll (1), near sky (2), opposite sky (4), bolometric
-// disk look (8).
-// 71..72: roll cosine and sine. 73..79 and 80..86: sky yaw, pitch, roll
-// cosine/sine pairs and linear gain. These are constant throughout a sample.
+// 70: flags for film roll (1) and bolometric disk look (8).
+// 71..72: roll cosine and sine. 35..37 and 73..86 are unused.
 import gr_types;
 import gr_metrics;
 import gr_integrator;
@@ -70,81 +67,16 @@ float3 P3(uint base) { return float3(params[base], params[base + 1], params[base
 
 // Smooth escape-direction background: a bounded gradient so the escaped field is
 // finite and non-constant across directions (the smoke gate, and the analytic
-// background the CPU-vs-Vulkan parity gate compares against). Used when no
-// starfield texture is uploaded (starfieldEnabled == 0).
+// background the CPU-vs-Vulkan parity gate compares against). Texture skies are
+// filtered on the host from the terminal records, which replaces this value.
 float3 SampleBackgroundGradient(float3 dir) {
     return float3(0.5f, 0.5f, 0.5f) + 0.5f * dir;
 }
 
-// Unpack one packed-RGBA8 starfield texel to linear-ish [0,1] RGB, matching the
-// CPU path's byte/255 read (RenderSession::SampleStarfield).
-float3 StarfieldTexel(int x, int y, int width) {
-    uint packed = starfield[y * width + x];
-    float r = float(packed & 0xFFu) / 255.0f;
-    float g = float((packed >> 8) & 0xFFu) / 255.0f;
-    float b = float((packed >> 16) & 0xFFu) / 255.0f;
-    return float3(r, g, b);
-}
-
-// As on the host, preserve signed zeros on an identity axis at the sky seam.
+// As on the host, leave an unrotated pair untouched, including signed zeros.
 float2 RotatePair(float2 v, float c, float s) {
     if (c == 1.0f && s == 0.0f) return v;
     return float2(c * v.x - s * v.y, s * v.x + c * v.y);
-}
-
-// Equirectangular bilinear lookup as in RenderSession::SampleStarfield.
-// Use both components for colatitude to retain precision near the poles
-// and avoid low-accuracy device acos approximations on high resolution skies.
-float3 SampleStarfield(float3 dir, int width, int height) {
-    float len = length(dir);
-    if (len < 1e-10f) {
-        return float3(0.001f, 0.001f, 0.001f);
-    }
-    float3 d = dir / len;
-
-    float transverse = length(d.xy);
-    float theta = atan2(transverse, d.z);
-    float phi = transverse > 0.0f ? atan2(d.y, d.x) : 0.0f;
-    if (phi < 0.0f) phi += TWO_PI;
-
-    float u = phi / TWO_PI;
-    float v = theta / PI;
-
-    float px = u * float(width - 1);
-    float py = v * float(height - 1);
-
-    int x0 = int(floor(px));
-    int y0 = int(floor(py));
-    int x1 = min(x0 + 1, width - 1);
-    int y1 = min(y0 + 1, height - 1);
-
-    float fx = px - float(x0);
-    float fy = py - float(y0);
-
-    float3 c00 = StarfieldTexel(x0, y0, width);
-    float3 c10 = StarfieldTexel(x1, y0, width);
-    float3 c01 = StarfieldTexel(x0, y1, width);
-    float3 c11 = StarfieldTexel(x1, y1, width);
-
-    float w00 = (1.0f - fx) * (1.0f - fy);
-    float w10 = fx * (1.0f - fy);
-    float w01 = (1.0f - fx) * fy;
-    float w11 = fx * fy;
-
-    return c00 * w00 + c10 * w10 + c01 * w01 + c11 * w11;
-}
-
-float3 SampleOrientedSky(float3 dir, int width, int height, bool opposite) {
-    uint flags = uint(params[70]);
-    if ((flags & (opposite ? 4u : 2u)) == 0u)
-        return SampleStarfield(dir, width, height);
-
-    // Pull back the mapped terminal direction in the same order as SkyOrientation.
-    uint offset = opposite ? 80u : 73u;
-    dir.xy = RotatePair(dir.xy, params[offset], -params[offset + 1]);
-    dir.zx = RotatePair(dir.zx, params[offset + 2], -params[offset + 3]);
-    dir.yz = RotatePair(dir.yz, params[offset + 4], -params[offset + 5]);
-    return params[offset + 6] * SampleStarfield(dir, width, height);
 }
 
 // Shader counterpart of KerrSchildSkyAxes in core/observer_frame.h. The spatial
@@ -511,9 +443,6 @@ void ComputeMain(uint3 tid: SV_DispatchThreadID) {
     float outerRadius = params[29];
     float innerTemperature = params[30];
 
-    bool starfieldEnabled = params[35] > 0.5f;
-    int starfieldWidth = int(params[36]);
-    int starfieldHeight = int(params[37]);
 
     float warpVs = params[38];
     float warpSigma = params[39];
@@ -1354,9 +1283,7 @@ void ComputeMain(uint3 tid: SV_DispatchThreadID) {
         float3 bg = pointStarfieldEnabled
             ? SamplePointStarfield(dir, sigmaMajor, sigmaMinor, beamOrientation,
                                    pointBrightnessScale)
-            : (starfieldEnabled
-                ? SampleOrientedSky(dir, starfieldWidth, starfieldHeight, oppositeSheet)
-                : SampleBackgroundGradient(dir));
+            : SampleBackgroundGradient(dir);
         result += transmittance * bg;
     }
     if (volumeOpticalDepth > 0.0f) {

@@ -3,7 +3,6 @@
 #include "sirius/core/metrics/registry.h"
 #include "sirius/core/tensor.h"
 
-#include <array>
 #include <cmath>
 #include <numbers>
 #include <optional>
@@ -49,11 +48,6 @@ class SkyOrientation {
           roll_(angles.roll),
           gain_(static_cast<float>(angles.gain)) {}
     float Gain() const { return gain_; }
-
-    // Direct device shading uses the same angle reduction as host replay.
-    std::array<double, 6> Coefficients() const {
-        return {yaw_.c, yaw_.s, pitch_.c, pitch_.s, roll_.c, roll_.s};
-    }
 
     bool operator==(const SkyOrientation&) const = default;
 

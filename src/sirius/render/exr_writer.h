@@ -16,10 +16,12 @@
 #include <cstdint>
 #include <expected>
 #include <format>
+#include <memory>
 #include <optional>
 #include <span>
 #include <sstream>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace sirius::render {
@@ -56,6 +58,17 @@ struct LinearExposure {
 };
 [[nodiscard]] std::expected<LinearExposure, std::string> ReadLinearExposure(
     const std::string& path, bool header_only = false);
+
+// Any EXR image as linear RGB, for use as a sky. Alpha is ignored.
+struct LinearSky {
+    int width = 0, height = 0;
+    std::shared_ptr<const float[]> rgb;
+};
+[[nodiscard]] std::expected<LinearSky, std::string> ReadLinearSky(
+    std::span<const unsigned char> bytes);
+
+// Width and height from the header, or nothing if the file is not an EXR image.
+[[nodiscard]] std::optional<std::pair<int, int>> ExrImageSize(const std::string& path);
 
 // Static utility for writing EXR and explicit PPM/PFM files. Every writer
 // replaces its target atomically (see base::WriteFileAtomically).

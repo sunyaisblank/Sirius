@@ -60,7 +60,7 @@ TEST(SceneFile, ErrorsNameTheFieldTheProblemAndAnExample) {
     ExpectError(R"("look": {"exposure": 1, "exposure": 2})", {"exposure", "twice"});
     ExpectError(R"("objects": [])", {"objects", "not supported", "example"});
     ExpectError(R"("lights": null)", {"lights", "not supported"});
-    ExpectError(R"("sky": {"file": "sky.exr"})", {"sky.file", "cannot be loaded yet", "example"});
+    ExpectError(R"("sky": {"file": "sky.exr", "stars": {"count": 10}})", {"sky.file", "example"});
     ExpectError(R"("animation": {"fps": 24, "frames": 2,
                     "tracks": {"camera.position.radius": [[0, 30]]}})",
                 {"animation.tracks", "camera.position.radius_M"});
@@ -86,6 +86,19 @@ TEST(SceneFile, PathsStayInsideAllowedFolders) {
         R"({"format": "sirius-scene", "version": 1, "output": {"path": "../escape.png"}})",
         Folder(), {{fs::temp_directory_path()}});
     EXPECT_TRUE(allowed) << allowed.error();
+}
+
+TEST(SceneFile, SkyFileIsRelativeToTheSceneAndSurvivesConversion) {
+    const auto loaded = Parse(R"("sky": {"file": "sky/chosen.exr"})");
+    ASSERT_TRUE(loaded) << loaded.error();
+    EXPECT_EQ(fs::path(loaded->config.sky_file),
+              (fs::absolute(Folder()) / "sky" / "chosen.exr").lexically_normal());
+    EXPECT_TRUE(Parse(R"("sky": {"gain": 1})")->config.sky_file.empty());
+    const auto converted = scene::ConvertToScene(loaded->config);
+    ASSERT_TRUE(converted) << converted.error();
+    const auto again = scene::ParseScene(converted->text, Folder());
+    ASSERT_TRUE(again) << again.error();
+    EXPECT_EQ(again->config.sky_file, loaded->config.sky_file);
 }
 
 TEST(SceneFile, FrameRateDoesNotChangeTheSceneClock) {

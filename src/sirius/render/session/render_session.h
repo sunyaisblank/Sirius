@@ -18,13 +18,13 @@
 #include "sirius/render/session/ray_work_queue.h"
 #include "sirius/render/session/session_events.h"
 #include "sirius/render/session/session_states.h"
+#include "sirius/render/session/sky_texel.h"
 #include "sirius/render/session/state_machine.h"
 #include "sirius/render/session/tile_scheduler.h"
 
 // Physics integration.
 #include "sirius/backend/cpu/geodesic_tracer.h"
 #include "sirius/backend/device.h"
-#include "sirius/core/axial_sky_frame.h"
 #include "sirius/core/camera.h"
 #include "sirius/core/camera_sampling.h"
 #include "sirius/core/disk/disk_defaults.h"
@@ -264,20 +264,18 @@ class OrbitCache {
         float emission_cosine;  // From the disk normal, in the gas frame.
     };
     struct Sky {
-        std::array<double, 3> direction;
-        double shear;
+        std::array<double, 3> direction;  // Unit vector on the fixed sky axes.
+        std::uint64_t footprint;          // detail::PackedSkyFootprint, with the sheet.
     };
-    // Positive scale is the axial Gram factor, spherical Kerr-Schild H or Ellis sheet tag. Reserve
-    // the other two cases for a disk event and fixed radiance, keeping 40 B.
+    // Positive scale is the camera-to-source frequency ratio of a sky event.
+    // The other values mark a disk event, a failed ray and, at zero, fixed
+    // radiance. All fit 40 B.
     struct Sample {
-        static constexpr double kDisk = -1;
-        static constexpr double kObserverSheet = 1, kOppositeSheet = 2;
+        static constexpr double kDisk = -1, kFailed = -2;
         double scale = 0;
         union {
             std::array<float, 3> rgb{};
             Sky sky;
-            std::array<double, 3> ellis;
-            core::relativity::SphericalSkyFrame::Record sphere;
             DiskEvent disk;
         };
     };
@@ -337,6 +335,10 @@ class OrbitCache {
 
 // Configuration consumed by the render session.
 struct SessionConfig : SessionCamera {
+    // Equirectangular image for the texture sky, twice as wide as high. PNG and
+    // JPEG are read as sRGB, HDR and EXR as linear light. Empty selects the
+    // bundled Milky Way.
+    std::string sky_path;
     int width = 1920;
     int height = 1080;
     int tile_size = 64;
@@ -498,15 +500,48 @@ struct SessionConfig : SessionCamera {
 
 int DisplayWorkers(const SessionConfig& config);
 
+// Texels of a sky image for memory admission, read from its header. Float
+// formats count three times because they decode to more bytes. Zero if unreadable.
+[[nodiscard]] std::uint64_t SkyAdmissionTexels(const std::string& path);
+
 // Same configured display-linear transformation for final output and a separate
 // provisional viewer snapshot. It never mutates the renderer's radiance owner.
 void ApplySessionDisplayPipeline(std::vector<float>& pixels, int width, int height,
                                  const SessionConfig& config);
 
+namespace detail {
+
+// Camera frequency over source frequency for a past-directed ray launched with
+// unit frequency in the camera frame. `position` and `tangent` are any event on
+// the ray. In a stationary spacetime with Lambda = 0 the source is at rest at
+// infinity and the ratio is exact. With a cosmological constant, or a warp
+// bubble, no such observer exists: the source is then the Eulerian observer at
+// the escape surface, by convention, and the event must be the escape event.
+[[nodiscard]] std::optional<double> SkyFrequencyRatio(core::IMetric& metric,
+                                                      const SessionConfig& config,
+                                                      const core::Vec4& position,
+                                                      const core::Vec4& tangent);
+
+// Where a launched ray meets the sky, from the separated or flat solution and
+// ignoring any disk. The outer value is empty if there is no closed form or it
+// declined. The inner value is empty if the ray never reaches a sky.
+[[nodiscard]] std::optional<std::optional<SkyArrival>> ClosedFormSky(core::IMetric& metric,
+                                                                     const SessionConfig& config,
+                                                                     double escape_radius,
+                                                                     const core::Vec4& position,
+                                                                     const core::Vec4& tangent);
+
+[[nodiscard]] std::optional<SkyVector> UnitSkyDirection(const core::Vec4& direction);
+
+// The CPU metric for a validated configuration, from the one factory.
+[[nodiscard]] std::unique_ptr<core::IMetric> CreateSessionMetric(const SessionConfig& config);
+
+}  // namespace detail
+
 struct DirectRenderOwner;
 
-// A sequence owns one decoded background. Once published, the pixels and
-// dimensions stay immutable until the last participating session releases them.
+// A sequence owns one decoded background. Images are immutable. Each session
+// keeps a reference to its own, so loading another sky cannot disturb a render.
 class StarfieldTexture {
   public:
     // Keep one immutable catalogue per sequence. Existing readers retain
@@ -515,7 +550,9 @@ class StarfieldTexture {
         const core::PointStarfieldConfig& config);
 
   private:
-    bool Load(const std::string& path, bool verbose);
+    // The sky image selected by the configuration, decoded once.
+    [[nodiscard]] base::Expected<std::shared_ptr<const detail::SkyImage>> Sky(
+        const SessionConfig& config, bool verbose);
     core::PointStarfieldConfig catalogue_config_;
     std::shared_ptr<const core::StarfieldSpatialIndex> catalogue_;
     friend class RenderSession;
@@ -523,9 +560,7 @@ class StarfieldTexture {
     std::shared_ptr<DirectRenderOwner> idle_direct_;
     std::mutex mutex_;
     std::string path_;
-    std::shared_ptr<const unsigned char[]> pixels_;
-    int width_ = 0;
-    int height_ = 0;
+    std::shared_ptr<const detail::SkyImage> image_;
 };
 
 // Orchestrates shared camera, trace, detector and output work.
@@ -595,6 +630,12 @@ class RenderSession {
     }
     DisplayBuffer& GetDisplayBuffer() { return display_; }
     const std::string& GetErrorMessage() const { return error_message_; }
+    // Rays left out of the frame because their trace failed, and pixels with no
+    // valid ray at all, which are drawn magenta. At most one ray in
+    // kSamplesPerToleratedFailure may fail before the render itself fails.
+    static constexpr std::uint64_t kSamplesPerToleratedFailure = 10000;
+    std::uint64_t GetFailedSamples() const { return failed_samples_.load(); }
+    std::uint64_t GetLostPixels() const { return lost_pixels_.load(); }
     // Read after Execute or WaitForCompletion, once the owning thread has joined.
     const std::optional<base::Error>& GetFailure() const { return failure_; }
     bool IsStopping() const {
@@ -663,6 +704,21 @@ class RenderSession {
         PixelResult rgb;
     };
 
+    // One traced sample, held until its whole pixel is traced.
+    struct PendingSample {
+        PixelResult rgb;
+        detail::SkyArrival arrival;
+        OrbitCache::Foreground layer;  // In front of the sky.
+        core::CameraSample film;
+        bool sky = false, failed = false;
+    };
+    // A pixel with no valid sample is magenta, which no sky or disk produces.
+    static PixelResult MeanOfValidSamples(const PixelResult& sum, int valid) {
+        if (valid == 0) return {1, 0, 1};
+        const float inverse = 1.0f / static_cast<float>(valid);
+        return {sum.r * inverse, sum.g * inverse, sum.b * inverse};
+    }
+
     // Each worker owns one fixed-size detector block. Shutter scratch
     // is allocated lazily and bounded by one pixel of spatial samples.
     struct PixelBlock {
@@ -670,6 +726,7 @@ class RenderSession {
         std::array<PixelResult, kPointDetectorBatchCapacity> pixels{};
         OrbitCache::Storage events;
         std::vector<DiskScratch> colours;
+        std::vector<PendingSample> pending;
     };
     [[nodiscard]] bool UsesPhysicalPointDetector() const;
     [[nodiscard]] base::Expected<void> ShadeBlock(int x, int y, int width, int height,
@@ -680,8 +737,14 @@ class RenderSession {
                                                                backend::GeodesicTracer* tracer,
                                                                PixelBlock& cache) const;
     PixelResult ShadeDiskHit(const backend::TraceResult& result) const;
-    bool StoreOrbitSky(OrbitCache::Sample& sample, const backend::TraceResult& result) const;
-    PixelResult ShadeEscaped(const backend::TraceResult& result) const;
+    [[nodiscard]] bool TolerateFailedSample(int x, int y, int sample,
+                                            const std::string& reason) const;
+    // Sky direction of an extra ray that only measures a footprint. Empty if it
+    // does not reach the given sky.
+    [[nodiscard]] std::optional<detail::SkyVector> ProbeSky(double film_x, double film_y,
+                                                            const core::CameraSample& pupil,
+                                                            bool opposite,
+                                                            backend::GeodesicTracer* tracer) const;
 
     FSM fsm_;
     backend::TraceStepExecutor* external_step_executor_ = nullptr;
@@ -745,16 +808,18 @@ class RenderSession {
     std::optional<PixelResult> ShadeDiskEvent(const OrbitCache::DiskEvent& event,
                                               const OrbitPose& pose,
                                               DiskScratch* previous = nullptr) const;
+    [[nodiscard]] PixelResult ShadeSkyEvent(const OrbitCache::Sample& sample, const OrbitPose& pose,
+                                            const OrbitCache::Foreground* layer) const;
     [[nodiscard]] bool ResolveOrbitSample(const OrbitCache::Sample& sample, const OrbitPose& pose,
                                           PixelResult& pixel, const OrbitCache::Foreground* layer,
                                           DiskScratch* previous = nullptr) const;
     PixelBlock pixel_block_;
 
-    // Starfield background texture (equirectangular RGBA).
+    // Background sources shared by a sequence, and this session's sky image.
     std::shared_ptr<StarfieldTexture> starfield_;
-
-    void SampleStarfield(const core::SkyOrientation& sky, const core::Vec4& ray, float& r, float& g,
-                         float& b) const;
+    std::shared_ptr<const detail::SkyImage> sky_image_;
+    std::optional<detail::SkyStencil> sky_stencil_;
+    mutable std::atomic<std::uint64_t> failed_samples_{0}, lost_pixels_{0};
 
     // Filtered point-source star field (P3): accumulate catalogue stars through
     // the per-ray beam footprint (ray bundles on) or a pinhole sigma (bundles

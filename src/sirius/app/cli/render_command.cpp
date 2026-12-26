@@ -85,6 +85,8 @@ base::RenderDemand SessionDemand(const render::SessionConfig& session) {
     // The bundled sky, assets/Starfield.png, is 6000 x 3000. Point stars replace it.
     if (session.point_starfield)
         demand.catalogue_stars = session.point_starfield_config.star_count;
+    else if (!session.sky_path.empty())
+        demand.sky_texels = render::SkyAdmissionTexels(session.sky_path);
     else
         demand.sky_texels = 6000ULL * 3000ULL;
     demand.vulkan = session.backend == render::RenderBackend::Vulkan;
@@ -118,6 +120,7 @@ Sequence Options:
   --frames <first> <end>    Zero-based range with exclusive end (default: whole sequence)
   --camera-roll <deg>       Roll the film and pupil about the optical axis
   --azimuth <deg>           Observer azimuth (-360 to 360)
+  --sky <file>              Sky image, twice as wide as high (PNG, JPEG, HDR or EXR)
   --sky-gain N              Linear brightness of the observer sky (default 1)
   --opposite-sky-gain N     Linear brightness of the opposite sky (default 1)
   --sky-rotation Y P R      Texture sky yaw, pitch and roll in degrees
@@ -469,6 +472,9 @@ std::expected<void, std::string> RenderCommand::ParseArgs(const std::vector<std:
                 config.observer.camera_roll = ParseDouble(args[++i]);
             } else if (arg == "--azimuth" && i + 1 < args.size()) {
                 config.observer.azimuth = ParseDouble(args[++i]);
+            } else if (arg == "--sky") {
+                if (i + 1 >= args.size()) return std::unexpected("--sky requires an image file");
+                config.sky_file = args[++i];
             } else if (arg == "--sky-gain" || arg == "--opposite-sky-gain") {
                 if (i + 1 >= args.size()) return std::unexpected(arg + " requires a gain");
                 auto& sky =

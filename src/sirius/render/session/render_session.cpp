@@ -106,7 +106,80 @@ core::MetricConstructionParameters MetricConstructionParametersFor(const Session
     parameters.bubble_sigma = config.bubble_sigma;
     return parameters;
 }
+
+// Load failures name the file, so the operator can tell which sky is meant.
+base::Expected<std::shared_ptr<const detail::SkyImage>> DecodeSky(const std::string& path) {
+    const auto fail = [&](const std::string& reason) {
+        return base::Fail(base::ErrorDomain::kIo, "load sky image", path + ": " + reason);
+    };
+    std::ifstream file(std::filesystem::path(path), std::ios::binary | std::ios::ate);
+    if (!file) return fail("missing or unreadable");
+    const auto size = static_cast<std::streamoff>(file.tellg());
+    if (size <= 0 || size > std::numeric_limits<int>::max()) return fail("unsupported file size");
+    std::vector<unsigned char> bytes(static_cast<std::size_t>(size));
+    file.seekg(0);
+    if (!file.read(reinterpret_cast<char*>(bytes.data()), size)) return fail("cannot be read");
+
+    // Bound the decoded size before allocating it.
+    constexpr int kMaximumWidth = 32768;
+    const auto shape_issue = [](int width, int height) -> const char* {
+        if (width < 2 || width > kMaximumWidth || width != 2 * height)
+            return "a sky must be twice as wide as it is high, and at most 32768 wide";
+        return nullptr;
+    };
+    int width = 0, height = 0, channels = 0;
+    std::shared_ptr<const float[]> linear;
+    constexpr std::array<unsigned char, 4> exr{0x76, 0x2f, 0x31, 0x01};
+    if (bytes.size() >= exr.size() && std::equal(exr.begin(), exr.end(), bytes.begin())) {
+        auto decoded = ReadLinearSky(bytes);
+        if (!decoded) return fail(decoded.error());
+        width = decoded->width;
+        height = decoded->height;
+        if (const char* issue = shape_issue(width, height)) return fail(issue);
+        linear = std::move(decoded->rgb);
+    } else {
+        const int length = static_cast<int>(bytes.size());
+        if (!stbi_info_from_memory(bytes.data(), length, &width, &height, &channels))
+            return fail("not a PNG, JPEG, HDR or EXR image");
+        if (const char* issue = shape_issue(width, height)) return fail(issue);
+        if (!stbi_is_hdr_from_memory(bytes.data(), length)) {
+            // Keep the decoder allocation instead of copying a second RGBA image.
+            auto* data = stbi_load_from_memory(bytes.data(), length, &width, &height, &channels, 4);
+            if (!data) return fail(stbi_failure_reason());
+            return std::make_shared<const detail::SkyImage>(
+                std::shared_ptr<const unsigned char[]>(data, stbi_image_free), width, height);
+        }
+        auto* data = stbi_loadf_from_memory(bytes.data(), length, &width, &height, &channels, 3);
+        if (!data) return fail(stbi_failure_reason());
+        linear = std::shared_ptr<const float[]>(data, stbi_image_free);
+    }
+    const auto values = static_cast<std::size_t>(width) * height * 3;
+    for (std::size_t i = 0; i < values; ++i)
+        if (!(linear[static_cast<std::ptrdiff_t>(i)] >= 0) ||
+            !std::isfinite(linear[static_cast<std::ptrdiff_t>(i)]))
+            return fail("contains a negative or non-finite value");
+    return std::make_shared<const detail::SkyImage>(std::move(linear), width, height);
+}
 }  // namespace
+
+std::unique_ptr<core::IMetric> detail::CreateSessionMetric(const SessionConfig& config) {
+    return core::CreateCpuMetric(config.metric_id, MetricConstructionParametersFor(config));
+}
+
+std::uint64_t SkyAdmissionTexels(const std::string& path) {
+    int width = 0, height = 0, channels = 0;
+    std::uint64_t cost = 1;
+    if (const auto size = ExrImageSize(path)) {
+        width = size->first;
+        height = size->second;
+        cost = 3;
+    } else {
+        if (!stbi_info(path.c_str(), &width, &height, &channels)) return 0;
+        if (stbi_is_hdr(path.c_str())) cost = 3;
+    }
+    if (width <= 0 || height <= 0) return 0;
+    return cost * static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height);
+}
 
 int DisplayWorkers(const SessionConfig& config) {
     if (!config.enable_parallel_rendering) return 1;
@@ -289,6 +362,9 @@ std::optional<std::string> SessionConfigIssue(const SessionConfig& config) {
             config.wormhole_topology == WormholeTopology::TwoSheet,
             !config.point_starfield && core::color_modes::IsLinearLight(config.color_mode)))
         return std::string(*issue);
+    if (!config.sky_path.empty() &&
+        (config.point_starfield || !core::color_modes::IsLinearLight(config.color_mode)))
+        return "a sky image requires a TrueColor texture sky";
     if (!finite(config.camera_roll_degrees)) return "camera roll must be finite";
     if (!core::ValidDiskOuterM(config.disk_outer_m))
         return "disk outer radius must be greater than 11 M and below 200 M";
@@ -760,9 +836,9 @@ std::string OrbitCache::MapHeader(const Key& key) {
     else if (key.spherical)
         out << (!key.device && key.metric == core::MetricId::Schwarzschild ? "spherical-v2 "
                                                                            : "spherical-v1 ");
-    // Kerr-Schild records hold sky directions in the symmetric axes. Maps made
-    // with the earlier ordered axes must not replay.
-    if (key.metric != core::MetricId::MorrisThorne) out << "symmetric-sky-v1 ";
+    // Sky records hold a direction, frequency ratio and footprint. Earlier maps
+    // held frames to project on replay, and must not be read as these.
+    out << "sky-footprint-v1 ";
     // Stationary disk and volume records hold finished radiance. Untagged maps
     // hold the bolometric look, which is still available by name.
     if (key.colour == core::color_modes::Mode::TrueColor && key.disk && !key.evolving)
@@ -818,7 +894,10 @@ bool OrbitCache::TransferRecord(Storage& storage, Record& record, bool reading, 
                 record[offset++] = bits[j];
         }
         if (reading) value = std::bit_cast<T>(bits);
-        return std::isfinite(value);
+        if constexpr (std::is_integral_v<T>)
+            return true;
+        else
+            return std::isfinite(value);
     };
     // Verification uses scratch records without allocating a resident map.
     const bool layer = key.volume && index >= key.PlaneSize();
@@ -852,27 +931,18 @@ bool OrbitCache::TransferRecord(Storage& storage, Record& record, bool reading, 
         if (reading) std::construct_at(&sample.rgb);
         for (auto& channel : sample.rgb)
             if (!field(channel)) return false;
-    } else if (key.metric == core::MetricId::MorrisThorne) {
-        if (sample.scale != Sample::kObserverSheet &&
-            !(sample.scale == Sample::kOppositeSheet && key.topology == WormholeTopology::TwoSheet))
-            return false;
-        if (reading) std::construct_at(&sample.ellis);
-        for (auto& component : sample.ellis)
-            if (!field(component)) return false;
-        const auto& v = sample.ellis;
-        if (std::abs(std::hypot(v[0], v[1], v[2]) - 1) > 1e-12) return false;
-    } else if (sample.scale > 0 && key.spherical) {
-        if (reading) std::construct_at(&sample.sphere);
-        for (auto& coordinate : sample.sphere)
-            if (!field(coordinate)) return false;
-        if (!core::relativity::SphericalSkyFrame{sample.scale, sample.sphere}.Valid()) return false;
     } else if (sample.scale > 0) {
         if (reading) std::construct_at(&sample.sky);
         for (auto& component : sample.sky.direction)
             if (!field(component)) return false;
-        if (!field(sample.sky.shear) || sample.sky.direction == std::array<double, 3>{})
+        if (!field(sample.sky.footprint)) return false;
+        const auto& v = sample.sky.direction;
+        if (std::abs(std::hypot(v[0], v[1], v[2]) - 1) > 1e-12) return false;
+        if (detail::PackedSkyFootprint::Opposite(sample.sky.footprint) &&
+            (key.metric != core::MetricId::MorrisThorne ||
+             key.topology != WormholeTopology::TwoSheet))
             return false;
-    } else
+    } else if (sample.scale != Sample::kFailed)
         return false;
     while (offset < record.size())
         if (record[offset++] != 0) return false;
@@ -1123,18 +1193,10 @@ base::Expected<void> RenderSession::Initialise() {
     const bool source = config_.backend == RenderBackend::Cpu || external_step_executor_;
     if ((source || separate_exposure_) && !starfield_)
         starfield_ = std::make_shared<StarfieldTexture>();
-    if (source && !config_.point_starfield && !exposure_workers_) {
-        const auto starfield = base::ResolveResource("assets/Starfield.png");
-        if (!starfield || !starfield_->Load(starfield->string(), verbose)) {
-            return base::Fail(
-                base::ErrorDomain::kIo, "load render resource",
-#if SIRIUS_RELEASE_RESOURCE_LOCKED
-                "assets/Starfield.png is missing or unreadable in the packaged Sirius volume");
-#else
-                "assets/Starfield.png is missing or unreadable (set SIRIUS_RESOURCE_DIR to an "
-                "installed share/sirius directory)");
-#endif
-        }
+    if (source && !config_.point_starfield && !sky_image_) {
+        auto image = starfield_->Sky(config_, verbose);
+        if (!image) return std::unexpected(image.error());
+        sky_image_ = std::move(*image);
     }
 
     if (separate_exposure_) {
@@ -1175,6 +1237,9 @@ base::Expected<void> RenderSession::Initialise() {
         disk_structure_ = core::DiskSurfaceStructure::Create(
             config_.disk_structure, config_.black_hole_spin, disk_inner_m_, config_.disk_outer_m);
     }
+    if (!config_.point_starfield)
+        sky_stencil_.emplace(config_.samples_per_pixel,
+                             config_.lens_type != core::LensType::ThinLens);
     sky_ = core::SkyOrientation(config_.sky);
     opposite_sky_ = core::SkyOrientation(config_.opposite_sky);
     if (config_.orbit_cache || config_.stream_orbit) {
@@ -1184,9 +1249,7 @@ base::Expected<void> RenderSession::Initialise() {
     // Construct through the same authority probed by the non-render backend
     // estate. Charge and spin remain dimensionless at this boundary; the
     // factory performs their one owned conversion to geometric lengths.
-    const core::MetricConstructionParameters metric_parameters =
-        MetricConstructionParametersFor(config_);
-    metric_ = core::CreateCpuMetric(config_.metric_id, metric_parameters);
+    metric_ = detail::CreateSessionMetric(config_);
     if (verbose) {
         if (metric_) {
             std::clog << "  Metric:     " << metric_->GetName() << std::endl;
@@ -1628,6 +1691,7 @@ void RenderSession::RenderExposure() {
             return;
         }
         if (shot.backend == RenderBackend::Cpu) sample->exposure_workers_ = workers.get();
+        sample->sky_image_ = sky_image_;
         // The exposure already runs asynchronously. Drive its private
         // child here so there is no extra coordinator thread per pose.
         active_sample_.store(sample);
@@ -1643,6 +1707,8 @@ void RenderSession::RenderExposure() {
             fsm_.Process(SessionEvent::Error);
             return;
         }
+        failed_samples_ += sample->GetFailedSamples();
+        lost_pixels_ += sample->GetLostPixels();
         if (!grouped && !sample->GetDisplayBuffer().ReadFloatData([&](std::span<const float> data) {
                 if (data.size() != 4ull * shot.width * sample->RenderHeight()) return false;
                 const auto offset =
@@ -1846,6 +1912,8 @@ void RenderSession::RenderVulkanPath() {
               << stats->initialization_dispatches << " dispatch(es), "
               << stats->initialization_seconds << "s wall, " << stats->initialization_submit_wait_ms
               << "ms submit/wait" << std::endl;
+    failed_samples_ += stats->failed_samples;
+    lost_pixels_ += stats->lost_pixels;
     EvidenceLog(first_row_, row_count_)
         << kVulkanEvidencePrefix << VulkanRenderEvidenceJson(config_, *stats) << std::endl;
     fsm_.Process(SessionEvent::AllTilesComplete);
@@ -1871,29 +1939,33 @@ std::shared_ptr<const core::StarfieldSpatialIndex> StarfieldTexture::Catalogue(
     return catalogue_;
 }
 
-bool StarfieldTexture::Load(const std::string& path, bool verbose) {
+base::Expected<std::shared_ptr<const detail::SkyImage>> StarfieldTexture::Sky(
+    const SessionConfig& config, bool verbose) {
+    std::string path = config.sky_path;
+    if (path.empty()) {
+        const auto bundled = base::ResolveResource("assets/Starfield.png");
+        if (bundled) path = bundled->string();
+    }
     std::lock_guard lock(mutex_);
-    if (pixels_) return path_ == path;
-
-    int channels;
-    auto* data = stbi_load(path.c_str(), &width_, &height_, &channels, 4);
-    if (!data) {
-        std::cerr << "[Session] Failed to load starfield texture: " << path << std::endl;
-        std::cerr << "[Session] STB error: " << stbi_failure_reason() << std::endl;
-        return false;
-    }
-
-    // Keep the decoder allocation directly instead of copying a second RGBA image.
-    std::shared_ptr<const unsigned char[]> pixels(data, stbi_image_free);
+    if (image_ && path_ == path) return image_;
+    auto decoded =
+        path.empty() ? base::Expected<std::shared_ptr<const detail::SkyImage>>{} : DecodeSky(path);
+    if (config.sky_path.empty() && (!decoded || !*decoded))
+        return base::Fail(
+            base::ErrorDomain::kIo, "load render resource",
+#if SIRIUS_RELEASE_RESOURCE_LOCKED
+            "assets/Starfield.png is missing or unreadable in the packaged Sirius volume");
+#else
+            "assets/Starfield.png is missing or unreadable (set SIRIUS_RESOURCE_DIR to an "
+            "installed share/sirius directory)");
+#endif
+    if (!decoded) return std::unexpected(decoded.error());
+    image_ = std::move(*decoded);
     path_ = path;
-    pixels_ = std::move(pixels);
-    if (verbose) {
-        const auto size = static_cast<std::size_t>(width_) * static_cast<std::size_t>(height_) * 4;
-        std::clog << "[Session] Loaded starfield texture: " << width_ << "x" << height_ << " RGBA ("
-                  << (size / 1024 / 1024) << " MiB)" << std::endl;
-    }
-
-    return true;
+    if (verbose)
+        std::clog << "[Session] Loaded sky image: " << image_->Width() << "x" << image_->Height()
+                  << std::endl;
+    return image_;
 }
 
 // =============================================================================
@@ -1908,6 +1980,7 @@ base::Expected<void> RenderSession::WriteOutput() {
             base::ErrorDomain::kPhysics, "write render output",
             "linear radiance contains a non-finite sample at channel " + std::to_string(*bad));
     }
+    // The owner of a child session reports the sum of its frames.
     if (external_step_executor_ || linear_only_) {
         fsm_.Process(SessionEvent::OutputWritten);
         return {};
@@ -2022,6 +2095,9 @@ void RenderSession::OnSessionEnd(SessionState state) {
         orbit_->busy_.clear();
         orbit_ = nullptr;
     }
+    if (state == SessionState::Complete && failed_samples_ > 0 && !external_step_executor_ &&
+        !linear_only_)
+        ReportFailedSamples(failed_samples_, lost_pixels_);
     if (!external_step_executor_) {
         std::clog << "\n[Session] Finished with state: " << StateName(state) << std::endl;
     } else if (config_.verbose_diagnostics) {

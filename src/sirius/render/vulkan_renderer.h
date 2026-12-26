@@ -19,10 +19,13 @@
 #include "sirius/render/memory_governor.h"
 #include "sirius/render/session/display_buffer.h"
 
+#include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <span>
 #include <string>
@@ -137,7 +140,8 @@ struct VulkanRenderStats {
     // submissions never contribute to governed stages or feedback.
     backend::RetainedCompute::PreparationStats retained_preparation;
     PrecisionRung precision = PrecisionRung::Fp32;
-    bool starfield_uploaded = false;
+    // Rays left out of their pixel means, and magenta pixels without any.
+    std::uint64_t failed_samples = 0, lost_pixels = 0;
     bool point_catalogue_uploaded = false;
     int tiles_rendered = 0;
     int work_tile_edge = 0;            // Host publication work, independent of device residency.
@@ -146,6 +150,10 @@ struct VulkanRenderStats {
     double maximum_dispatch_ms = 0.0;
     std::int64_t maximum_dispatch_rays = 0;
     std::int64_t dispatch_target_overshoots = 0;
+    // Waits past kDispatchStopMs that device time showed to be host or queue
+    // stalls, not work. They still count in the host maxima and overshoots.
+    std::uint64_t host_stalls = 0;
+    double maximum_host_stall_ms = 0;
     std::int64_t dispatch_subdivisions = 0;
     int dispatch_fallbacks = 0;
     int initialization_dispatches = 0;  // software only, zero active rays
@@ -177,6 +185,23 @@ struct VulkanRenderStats {
     std::shared_ptr<StarfieldTexture> texture = {});
 
 namespace detail {
+// The submission time that stops a retained render. Only a test lowers it, to
+// reach the real failure path without a slow device.
+inline std::atomic<double> dispatch_stop_ms{kDispatchStopMs};
+class ScopedDispatchStop {
+  public:
+    // Clamped: never above the production limit, never zero, which disables it.
+    explicit ScopedDispatchStop(double ms)
+        : previous_(dispatch_stop_ms.exchange(
+              std::clamp(ms, std::numeric_limits<double>::min(), kDispatchStopMs))) {}
+    ~ScopedDispatchStop() { dispatch_stop_ms = previous_; }
+    ScopedDispatchStop(const ScopedDispatchStop&) = delete;
+    ScopedDispatchStop& operator=(const ScopedDispatchStop&) = delete;
+
+  private:
+    double previous_;
+};
+
 // Exposure workers use band-local storage with a full-frame projection.
 // Cached maps always require a complete frame.
 [[nodiscard]] base::Expected<VulkanRenderStats> RenderVulkanRows(

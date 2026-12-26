@@ -671,6 +671,7 @@ TEST(RetainedComputeAdmission, CameraCancellationPrecedesNumericalRefusal) {
             EXPECT_EQ(stopped.num_disk_crossings, 0);
             EXPECT_EQ(observations, 0U);
             EXPECT_EQ(probe.kernels.size(), 1U);
+            EXPECT_TRUE(executor.Aborted());
 #ifdef SIRIUS_RETAINED_TESTS_AVAILABLE
             EXPECT_EQ(RetainedTraceExecutorTestPeer::QueueState(executor),
                       (std::array<std::size_t, 3>{0, 0, 0}));
@@ -690,12 +691,110 @@ TEST(RetainedComputeAdmission, CameraCancellationPrecedesNumericalRefusal) {
             EXPECT_EQ(executor.Statistics().interval_rows, 0U);
             EXPECT_EQ(executor.Statistics().sample_rows, 0U);
             EXPECT_EQ(executor.Error().has_value(), dispatch_error);
+            // Only the device error, not the declined camera row, is an abort.
+            EXPECT_EQ(executor.Aborted(), dispatch_error);
 #ifdef SIRIUS_RETAINED_TESTS_AVAILABLE
             EXPECT_EQ(RetainedTraceExecutorTestPeer::QueueState(executor),
                       (std::array<std::size_t, 3>{0, 0, 0}));
 #endif
         }
     }
+#else
+    GTEST_SKIP() << "Retained compute build tools unavailable";
+#endif
+}
+
+TEST(RetainedComputeAdmission, SafetyLimitJudgesDeviceTimeAndCountsHostStalls) {
+#ifdef SIRIUS_HAS_RETAINED_COMPUTE
+    // Injected timing at the device boundary, against a 1000 ms limit.
+    struct Case {
+        double host;
+        std::optional<double> device;
+        bool stops;
+        const char* measure;
+    };
+    const double over = std::nextafter(1000.0, INFINITY);
+    const std::array cases{
+        Case{900, std::nullopt, false, ""},
+        Case{2500, 40.0, false, ""},
+        Case{2500, 1000.0, false, ""},
+        Case{2500, over, true, "submit_wait_ms=2500, device_ms=1000.0000000000001, limit_ms=1000"},
+        Case{2500, 2400.0, true, "submit_wait_ms=2500, device_ms=2400, limit_ms=1000"},
+        Case{2500, std::nullopt, true, "submit_wait_ms=2500, limit_ms=1000"},
+        Case{2500, 0.0, true, "submit_wait_ms=2500, limit_ms=1000"},
+        Case{2500, 2600.0, true, "submit_wait_ms=2500, limit_ms=1000"},
+    };
+    sirius::core::KerrSchildFamily metric(sirius::core::KerrSchildParams::Minkowski());
+    sirius::core::CameraRay camera;
+    camera.origin(1) = 5;
+    camera.origin(2) = std::numbers::pi / 2;
+    camera.direction(1) = 1;
+    for (const auto& test : cases) {
+        SCOPED_TRACE(testing::Message() << test.host << ' ' << test.device.value_or(-1));
+        PreparationProbeDevice probe;
+        probe.observation.submit_wait_ms = test.host;
+        probe.observation.device_ms = test.device;
+        auto created = RetainedCompute::Create(probe, 1);
+        ASSERT_TRUE(created) << created.error().Description();
+        RetainedTraceExecutor executor(**created, {}, 1000);
+        // The modelled camera row is always declined; only the limit is tested.
+        for (int i = 0; i < 2; ++i) EXPECT_FALSE(executor.Launch(metric, 0, camera));
+        const auto stats = executor.Statistics();
+        const bool stalled = test.host > 1000 && !test.stops;
+        EXPECT_EQ(stats.host_stalls, stalled ? 2U : 0U);
+        EXPECT_EQ(stats.maximum_host_stall_ms, stalled ? test.host : 0);
+        // Host time stays in the ordinary statistics either way.
+        EXPECT_EQ(stats.stage_timing[5].maximum_submit_wait_ms, test.host);
+        // An overshoot is final: the second launch reached no device.
+        EXPECT_EQ(probe.kernels.size(), test.stops ? 1U : 2U);
+        EXPECT_EQ(executor.Aborted(), test.stops);
+        ASSERT_EQ(executor.Error().has_value(), test.stops);
+        if (test.stops) {
+            EXPECT_EQ(executor.Error()->detail(),
+                      std::string("single-row submission exceeded the safety duration: "
+                                  "stage=ray_camera, active_rows=1, ") +
+                          test.measure);
+            continue;
+        }
+        // A device error ends the render whatever its timing says.
+        probe.fail_dispatch = true;
+        EXPECT_FALSE(executor.Launch(metric, 0, camera));
+        probe.fail_dispatch = false;
+        EXPECT_FALSE(executor.Launch(metric, 0, camera));
+        EXPECT_EQ(probe.kernels.size(), 3U);
+        ASSERT_TRUE(executor.Error());
+        EXPECT_EQ(executor.Error()->operation(), "preparation probe dispatch");
+    }
+
+    // The largest device time and the largest host time can be different
+    // submissions. A pair is reducible, so it never sets the one-row maximum.
+    PreparationProbeDevice probe;
+    probe.independent_pair = true;
+    auto created = RetainedCompute::Create(probe, 2);
+    ASSERT_TRUE(created) << created.error().Description();
+    const std::array<RetainedStepInput, 1> step{};
+    const auto submit = [&](double host, double device) {
+        probe.observation.submit_wait_ms = host;
+        probe.observation.device_ms = device;
+        ASSERT_TRUE((*created)->Step(step));
+    };
+    submit(2500, 40);
+    submit(700, 600);
+    probe.observation.submit_wait_ms = 800;
+    probe.observation.device_ms = 750;
+    const std::array<sirius::backend::RetainedEndpointInput, 2> endpoint{};
+    const std::array<sirius::backend::RetainedDenseInput, 2> dense{};
+    probe.expected_groups_x = 2;  // One work group per row.
+    ASSERT_TRUE((*created)->EndpointAndDense(endpoint, dense));
+    const auto feedback = (*created)->TakeSubmissionFeedback();
+    EXPECT_EQ(feedback.peak_ms, 2500);
+    EXPECT_EQ(feedback.maximum_one_row_ms, 2500);
+    EXPECT_EQ(feedback.safety_peak_ms, 750);
+    EXPECT_EQ(feedback.safety_peak_rows, 2U);
+    EXPECT_EQ(feedback.safety_one_row_ms, 600);
+    EXPECT_EQ(feedback.safety_one_row_host_ms, 700);
+    EXPECT_EQ(feedback.safety_one_row_stage, RetainedCompute::KernelStage::kTransport);
+    EXPECT_EQ((*created)->TakeSubmissionFeedback().safety_peak_ms, 0);
 #else
     GTEST_SKIP() << "Retained compute build tools unavailable";
 #endif
@@ -887,7 +986,7 @@ TEST(RetainedComputeAdmission, SoftwareRendererPreparationPreservesPhysicalAccou
             EXPECT_EQ(header, 2U);
         }
     }
-    for (double DispatchTiming::*field :
+    for (double DispatchTiming::* field :
          {&DispatchTiming::pipeline_setup_ms, &DispatchTiming::command_setup_ms,
           &DispatchTiming::submit_wait_ms, &DispatchTiming::cleanup_ms,
           &DispatchTiming::total_ms}) {
@@ -983,6 +1082,7 @@ class TransferProbeDevice final : public ComputeDevice {
     // actual device; injected timing never sleeps or claims hardware duration.
     std::function<void(std::span<const std::uint32_t>)> after_load;
     std::function<double(BufferHandle, std::uint32_t)> submission_ms;
+    std::optional<double> device_ms;  // Accompanies an injected host time.
     std::function<void()> before_dispatch;
     std::function<void(std::span<const BufferHandle>, const DispatchTiming*)> after_dispatch;
     std::optional<BufferHandle> capture_output;
@@ -1042,6 +1142,7 @@ class TransferProbeDevice final : public ComputeDevice {
         auto status = device_.DispatchIndependentPair(commands, timing);
         if (status && timing && pair_submit_ms) {
             timing->combined.submit_wait_ms = *pair_submit_ms;
+            timing->combined.device_ms = device_ms;
             timing->combined.total_ms = timing->combined.pipeline_setup_ms +
                                         timing->combined.command_setup_ms + *pair_submit_ms +
                                         timing->combined.cleanup_ms;
@@ -1067,6 +1168,7 @@ class TransferProbeDevice final : public ComputeDevice {
         auto status = device_.Dispatch(kernel, buffers, x, y, z, timing);
         if (status && timing && submission_ms) {
             timing->submit_wait_ms = submission_ms(buffers[0], x);
+            timing->device_ms = device_ms;
             timing->total_ms = timing->pipeline_setup_ms + timing->command_setup_ms +
                                timing->submit_wait_ms + timing->cleanup_ms;
         }

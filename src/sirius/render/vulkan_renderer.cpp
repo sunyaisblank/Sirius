@@ -11,6 +11,7 @@
 
 #include "sirius/render/vulkan_renderer.h"
 
+#include "sirius/backend/cpu/geodesic_tracer.h"
 #include "sirius/backend/device.h"
 
 #ifdef SIRIUS_HAS_PACKAGED_SOFTWARE_VULKAN
@@ -22,9 +23,11 @@
 #endif
 #include "sirius/base/resource_locator.h"
 #include "sirius/core/camera.h"
+#include "sirius/core/camera_launch.h"
 #include "sirius/core/constants.h"
 #include "sirius/core/coordinates.h"
 #include "sirius/core/disk/novikov_thorne_disk.h"
+#include "sirius/core/metrics/morris_thorne_family.h"
 #include "sirius/core/metrics/registry.h"
 #include "sirius/core/starfield.h"
 #include "sirius/render/dispatch_governor.h"
@@ -32,6 +35,7 @@
 #include "sirius/render/render_evidence.h"
 #include "sirius/render/session/display_buffer.h"
 #include "sirius/render/session/render_session.h"
+#include "sirius/render/session/sky_texel.h"
 #include "sirius/render/trace_continuation.h"
 #include "sirius/render/trace_domain.h"
 
@@ -70,16 +74,13 @@ struct DirectRenderOwner {
     std::array<std::uint64_t, 7> sizes;
     std::array<backend::BufferHandle, 7> bindings;
 
-    // An empty key denotes the sequence's immutable texture. A point
-    // catalogue can change content without changing any buffer size.
+    // Empty until point stars are uploaded. A catalogue can change content
+    // without changing any buffer size.
     std::optional<core::PointStarfieldConfig> uploaded_catalogue;
 
-    static std::span<const unsigned char> Sky(StarfieldTexture& texture, int& width, int& height) {
-        const auto path = base::ResolveResource("assets/Starfield.png");
-        if (!path || !texture.Load(path->string(), false)) return {};
-        width = texture.width_;
-        height = texture.height_;
-        return {texture.pixels_.get(), static_cast<std::size_t>(width) * height * 4};
+    static base::Expected<std::shared_ptr<const detail::SkyImage>> Sky(
+        StarfieldTexture& texture, const SessionConfig& config) {
+        return texture.Sky(config, false);
     }
 
     static std::shared_ptr<DirectRenderOwner> Take(StarfieldTexture& texture) {
@@ -251,8 +252,7 @@ bool HostProjectedLens(core::LensType lens) {
 // Fills the scene-invariant slots of the params buffer (everything except the
 // per-tile origin/size in [32..35], written per dispatch).
 void FillSceneParams(std::vector<float>& params, const SessionConfig& config,
-                     const KernelScene& scene, bool starfield_enabled, int starfield_width,
-                     int starfield_height) {
+                     const KernelScene& scene) {
     const double theta = config.observer_inclination;
     const double st = std::sin(theta);
     const double ct = std::cos(theta);
@@ -317,10 +317,7 @@ void FillSceneParams(std::vector<float>& params, const SessionConfig& config,
     params[29] = static_cast<float>(config.disk_outer_m * config.black_hole_mass);
     params[30] = config.disk_temperature_scale;
 
-    // [31..34] tile origin/size: written per tile.
-    params[35] = starfield_enabled ? 1.0f : 0.0f;
-    params[36] = static_cast<float>(starfield_width);
-    params[37] = static_cast<float>(starfield_height);
+    // [31..34] tile origin/size: written per tile. [35..37] are unused.
     params[38] = scene.warp_vs;
     params[39] = scene.warp_sigma;
     params[40] = scene.warp_R;
@@ -371,19 +368,209 @@ void FillSceneParams(std::vector<float>& params, const SessionConfig& config,
         params[71] = static_cast<float>(right);
         params[72] = static_cast<float>(up);
     }
-    const auto write_sky = [&](const core::SkySettings& settings, unsigned flag,
-                               std::size_t offset) {
-        if (!settings.Active()) return;
-        flags |= flag;
-        const core::SkyOrientation sky(settings);
-        for (double value : sky.Coefficients()) params[offset++] = static_cast<float>(value);
-        params[offset] = sky.Gain();
-    };
-    write_sky(config.sky, 2u, 73);
-    write_sky(config.opposite_sky, 4u, 80);
     if (config.color_mode == core::color_modes::Mode::Bolometric) flags |= 8u;
     params[70] = static_cast<float>(flags);
 }
+
+// Texture sky of a directly dispatched scene. The kernel returns each ray's
+// terminal event, and the host filters the sky with the code the CPU session
+// uses, so both backends share one image, footprint and frequency shift.
+class DirectSky {
+  public:
+    // Rays held for one region, 72 bytes each.
+    static constexpr std::int64_t kMaximumRays = std::int64_t{1} << 20;
+
+    DirectSky(const SessionConfig& config, std::shared_ptr<const detail::SkyImage> image)
+        : config_(config),
+          image_(std::move(image)),
+          stencil_(config.samples_per_pixel, config.lens_type != core::LensType::ThinLens),
+          sky_(config.sky),
+          opposite_sky_(config.opposite_sky),
+          roll_(config.camera_roll_degrees),
+          metric_(detail::CreateSessionMetric(config)) {
+        escape_radius_ =
+            BuildTraceDomainParameters({
+                                           .metric_id = config.metric_id,
+                                           .metric_mass = config.black_hole_mass,
+                                           .cosmological_constant = config.cosmological_constant,
+                                           .observer_radius = config.observer_distance,
+                                           .throat_radius = config.throat_radius,
+                                           .bubble_radius = config.bubble_radius,
+                                           .bubble_sigma = config.bubble_sigma,
+                                       })
+                .escape_radius;
+        core::CameraConfig camera;
+        camera.r = config.observer_distance;
+        camera.theta = config.observer_inclination;
+        camera.phi = config.observer_azimuth;
+        camera.fov = config.camera_fov;
+        camera.width = config.width;
+        camera.height = config.height;
+        camera.beta_x = config.camera_beta_forward;
+        camera.beta_y = config.camera_beta_up;
+        camera.beta_z = config.camera_beta_right;
+        camera.focal_length = config.camera_focal_length;
+        camera.aperture = config.camera_aperture;
+        camera.focus_distance = config.camera_focus_distance;
+        camera_ = core::CreateCamera(config.lens_type, camera);
+        ForEachCameraSample(config.samples_per_pixel,
+                            [&](const CameraSample& sample) { film_.push_back(sample); });
+        // Ellis probes have a closed form. A warp bubble needs traced ones. They
+        // go first, so the kernel's running mean starts at the real samples.
+        if (stencil_.NeedsProbes() && config.metric_id != core::MetricId::MorrisThorne)
+            for (const auto& sample : film_)
+                for (const auto& [du, dv] : stencil_.ProbeOffsets()) {
+                    auto probe = sample;
+                    probe.image_u += static_cast<float>(du);
+                    probe.image_v += static_cast<float>(dv);
+                    rays_.push_back(probe);
+                }
+        probes_ = rays_.size();
+        rays_.insert(rays_.end(), film_.begin(), film_.end());
+    }
+
+    std::span<const CameraSample> Rays() const { return rays_; }
+    std::size_t Probes() const { return probes_; }
+
+    template <class Real>
+    void Store(std::int64_t pixel, std::size_t ray, const TraceContinuationRecord<Real>& record) {
+        const auto index = static_cast<std::size_t>(pixel) * rays_.size() + ray;
+        if (ends_.size() <= index) ends_.resize(index + 1);
+        auto& end = ends_[index];
+        for (int i = 0; i < 4; ++i) {
+            end.position(i) = record.physical[0][static_cast<std::size_t>(i)];
+            end.tangent(i) = record.physical[1][static_cast<std::size_t>(i)];
+        }
+        end.termination = static_cast<TraceTermination>(record.control[1]);
+    }
+
+    // Replace RGB and keep the beam expansion in alpha.
+    Expected<void> Shade(const DispatchRegion& region, std::span<float> rgba) {
+        const auto rays = region.Pixels() * static_cast<std::int64_t>(rays_.size());
+        const int workers = static_cast<int>(std::clamp<std::int64_t>(
+            std::min<std::int64_t>(DisplayWorkers(config_), rays / 1024), 1, region.height));
+        std::atomic<int> next{0};
+        std::atomic<bool> valid{true};
+        const auto run = [&] {
+            for (int row = next++; row < region.height && valid; row = next++)
+                for (int column = 0; column < region.width; ++column) {
+                    const auto pixel =
+                        static_cast<std::size_t>(row) * static_cast<std::size_t>(region.width) +
+                        static_cast<std::size_t>(column);
+                    const auto rgb =
+                        ShadePixel(region.x + column, region.y + row, &ends_[pixel * rays_.size()]);
+                    if (!rgb) {
+                        valid = false;
+                        return;
+                    }
+                    std::copy(rgb->begin(), rgb->end(),
+                              rgba.begin() + static_cast<std::ptrdiff_t>(4 * pixel));
+                }
+        };
+        {
+            std::vector<std::jthread> threads;
+            for (int i = 1; i < workers; ++i) threads.emplace_back(run);
+            run();
+        }
+        if (!valid)
+            return Fail(ErrorDomain::kPhysics, "shade Vulkan sky",
+                        "an escaped ray has no represented sky event");
+        return {};
+    }
+
+  private:
+    struct End {
+        core::Vec4 position{}, tangent{};
+        TraceTermination termination = TraceTermination::Running;
+        bool Escaped() const {
+            return termination == TraceTermination::ObserverEscape ||
+                   termination == TraceTermination::OppositeEscape;
+        }
+    };
+
+    std::optional<detail::SkyArrival> Arrive(const End& end) const {
+        auto direction =
+            backend::GeodesicTracer::ProjectTerminalSky(*metric_, end.position, end.tangent);
+        const bool opposite = end.termination == TraceTermination::OppositeEscape;
+        if (direction && opposite)
+            direction = core::MapEllisSecondSheetSkyDirection(end.position, *direction);
+        const auto ratio = detail::SkyFrequencyRatio(*metric_, config_, end.position, end.tangent);
+        if (!direction || !ratio) return std::nullopt;
+        const auto unit = detail::UnitSkyDirection(*direction);
+        if (!unit) return std::nullopt;
+        return detail::SkyArrival{*unit, *ratio, opposite};
+    }
+
+    std::optional<detail::SkyVector> ProbeClosedForm(double x, double y, const CameraSample& film,
+                                                     bool opposite) const {
+        const auto projection =
+            camera_->ProjectFilmForObserver(x, y, film.pupil_u, film.pupil_v, roll_);
+        if (!projection || !projection->ray.active) return std::nullopt;
+        const auto launch = core::LaunchCameraRay(*metric_, 0, projection->ray);
+        if (!launch) return std::nullopt;
+        const auto sky = detail::ClosedFormSky(*metric_, config_, escape_radius_, launch->position,
+                                               launch->tangent);
+        if (!sky || !*sky || (*sky)->opposite != opposite) return std::nullopt;
+        return (*sky)->direction;
+    }
+
+    std::optional<std::array<float, 3>> ShadePixel(int x, int y, const End* ends) const {
+        const auto count = film_.size();
+        std::vector<std::optional<detail::SkyArrival>> arrivals(count);
+        for (std::size_t j = 0; j < count; ++j) {
+            const auto& end = ends[probes_ + j];
+            if (!end.Escaped()) continue;
+            arrivals[j] = Arrive(end);
+            if (!arrivals[j]) return std::nullopt;
+        }
+        std::array<float, 3> sum{};
+        for (std::size_t j = 0; j < count; ++j) {
+            if (!arrivals[j]) continue;
+            const auto& arrival = *arrivals[j];
+            const auto find = [&](std::size_t k) -> const detail::SkyVector* {
+                const auto& other = arrivals[k];
+                return other && other->opposite == arrival.opposite ? &other->direction : nullptr;
+            };
+            const auto probe = [&](double du, double dv) -> std::optional<detail::SkyVector> {
+                if (probes_ == 0)
+                    return ProbeClosedForm(x + double(film_[j].image_u) + du,
+                                           y + double(film_[j].image_v) + dv, film_[j],
+                                           arrival.opposite);
+                const auto offsets = stencil_.ProbeOffsets();
+                const auto at = static_cast<std::size_t>(
+                    std::ranges::find(offsets, std::array{du, dv}) - offsets.begin());
+                const auto& end = ends[j * offsets.size() + at];
+                if (!end.Escaped()) return std::nullopt;
+                const auto side = Arrive(end);
+                if (!side || side->opposite != arrival.opposite) return std::nullopt;
+                return side->direction;
+            };
+            const auto footprint = stencil_.Footprint(j, arrival.direction, find, probe);
+            // Round as saved records do, so both backends filter alike.
+            const auto packed =
+                detail::PackedSkyFootprint::Pack(arrival.direction, footprint, arrival.opposite);
+            const auto rgb =
+                detail::ShadeSky(*image_, arrival.opposite ? opposite_sky_ : sky_,
+                                 arrival.direction, arrival.frequency_ratio,
+                                 detail::PackedSkyFootprint::Unpack(arrival.direction, packed));
+            for (std::size_t c = 0; c < 3; ++c) sum[c] += rgb[c];
+        }
+        for (auto& channel : sum) channel *= 1.0f / static_cast<float>(count);
+        return sum;
+    }
+
+    const SessionConfig& config_;
+    std::shared_ptr<const detail::SkyImage> image_;
+    detail::SkyStencil stencil_;
+    core::SkyOrientation sky_, opposite_sky_;
+    core::FilmRoll roll_;
+    std::unique_ptr<core::IMetric> metric_;
+    std::unique_ptr<core::ICamera> camera_;
+    double escape_radius_ = 0;
+    std::vector<CameraSample> film_, rays_;
+    std::size_t probes_ = 0;
+    std::vector<End> ends_;
+};
 
 bool UniqueDevice(std::span<const backend::DeviceInfo> inventory, std::size_t index) {
     const auto& selected = inventory[index];
@@ -407,7 +594,18 @@ Expected<std::unique_ptr<backend::ComputeDevice>> OpenSelectedDevice(
     if (actual != selected)
         return Fail(ErrorDomain::kDevice, "open render device",
                     "selected device inventory changed while opening it");
+    // Without a usable counter the submission limit keeps judging host time.
+    (void)(*opened)->EnableDeviceTiming();
     return opened;
+}
+
+void LogHostStalls(const VulkanRenderStats& stats) {
+    if (stats.host_stalls)
+        std::clog << std::format(
+                         "[Vulkan] Host stalls: {} wait(s) over {} ms, longest {:.1f} ms, with "
+                         "device time within the limit\n",
+                         stats.host_stalls, kDispatchStopMs, stats.maximum_host_stall_ms)
+                  << std::flush;
 }
 
 #ifdef SIRIUS_HAS_RETAINED_COMPUTE
@@ -671,7 +869,7 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
     // The tracer admits only certified vacuum segments from a matching
     // committed phase and retains its normal stepping path when they fail.
     backend::RetainedTraceExecutor executor(
-        *compute, [&] { return cancelled.load(); }, kDispatchStopMs, ray_capacity,
+        *compute, [&] { return cancelled.load(); }, detail::dispatch_stop_ms.load(), ray_capacity,
         certified_escape ? backend::RetainedTraceExecutor::SphericalEscape::Certified
                          : backend::RetainedTraceExecutor::SphericalEscape::Disabled);
     // Host work items are screen blocks or pixels, independent of device residency.
@@ -861,6 +1059,8 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
     stats.explicit_buffer_allocation_bytes = device.BufferAllocationBytes();
     stats.continuation_capacity = ray_capacity;
     stats.retained_intervals = true;
+    stats.failed_samples = session.GetFailedSamples();
+    stats.lost_pixels = session.GetLostPixels();
     stats.camera_batches = execution.camera_batches;
     stats.accepted_intervals = execution.accepted_intervals;
     stats.certified_spherical_escapes = execution.certified_spherical_escapes;
@@ -907,6 +1107,9 @@ Expected<VulkanRenderStats> RenderRetained(const SessionConfig& config, DisplayB
     timing.acceleration_calls = execution.acceleration_calls;
     timing.acceleration_ms = execution.acceleration_ms;
     stats.dispatch_fallbacks = static_cast<int>(execution.safety_fallbacks);
+    stats.host_stalls = execution.host_stalls;
+    stats.maximum_host_stall_ms = execution.maximum_host_stall_ms;
+    LogHostStalls(stats);
     stats.dispatch_subdivisions = static_cast<std::int64_t>(execution.batch_subdivisions);
     stats.tiles_rendered = session.GetTileScheduler().GetCompletedCount();
     stats.work_tile_edge = work_edge;
@@ -1169,23 +1372,22 @@ Expected<VulkanRenderStats> detail::RenderVulkanRows(
                 "(set SIRIUS_RESOURCE_DIR to an installed share/sirius directory)");
 #endif
     }
-    // Exactly one escaped-ray scene source is active. Texture mode requires the
-    // packaged equirectangular asset; point mode owns its generated catalogue and
-    // must not load or require an unused texture.
-    int sf_w = 0;
-    int sf_h = 0;
+    // Exactly one escaped-ray scene source is active. A texture sky stays on the
+    // host. Point mode owns its generated catalogue and must not load a texture.
     if (!texture) texture = std::make_shared<StarfieldTexture>();
-    std::span<const unsigned char> starfield;
-    const bool use_starfield = !config.point_starfield;
-    if (use_starfield) {
-        starfield = DirectRenderOwner::Sky(*texture, sf_w, sf_h);
-        if (starfield.empty()) {
-            return Fail(ErrorDomain::kIo, "load Vulkan starfield",
-                        "required runtime resource assets/Starfield.png is missing or unreadable");
-        }
+    std::optional<DirectSky> direct_sky;
+    std::vector<CameraSample> film_samples;
+    if (!config.point_starfield) {
+        auto image = DirectRenderOwner::Sky(*texture, config);
+        if (!image) return std::unexpected(image.error());
+        direct_sky.emplace(config, std::move(*image));
+    } else {
+        ForEachCameraSample(config.samples_per_pixel,
+                            [&](const CameraSample& sample) { film_samples.push_back(sample); });
     }
+    const std::span<const CameraSample> dispatched_samples =
+        direct_sky ? direct_sky->Rays() : std::span<const CameraSample>(film_samples);
     const std::uint64_t params_overhead = kParamCount * sizeof(float);
-    const std::uint64_t starfield_bytes = starfield.size_bytes();
     std::optional<core::PointStarfieldConfig> catalogue_key;
     std::shared_ptr<const core::StarfieldSpatialIndex> point_index;
     if (config.point_starfield) {
@@ -1211,12 +1413,17 @@ Expected<VulkanRenderStats> detail::RenderVulkanRows(
 
     auto dispatch_limits =
         ResolveVulkanDispatchLimits(*rung, config.ray_bundles, config.point_starfield);
+    if (direct_sky)
+        dispatch_limits.max_pixels = std::min(
+            dispatch_limits.max_pixels,
+            std::max<std::int64_t>(
+                1, DirectSky::kMaximumRays / static_cast<std::int64_t>(dispatched_samples.size())));
     const std::uint64_t record_stride = *rung == PrecisionRung::Fp64
                                             ? sizeof(DoubleTraceContinuation)
                                             : sizeof(FloatTraceContinuation);
     // Include every allocated dummy binding as well as the selected source.
     const std::uint64_t fixed_bytes =
-        params_overhead + (use_starfield ? starfield_bytes : sizeof(std::uint32_t)) +
+        params_overhead + sizeof(std::uint32_t) +
         (point_index ? point_bytes : sizeof(float) * 8 + sizeof(std::uint32_t) * 3);
     const auto usable_bytes =
         static_cast<std::uint64_t>(static_cast<double>(budget) * kResidencyFraction);
@@ -1277,8 +1484,8 @@ Expected<VulkanRenderStats> detail::RenderVulkanRows(
     const std::uint64_t radiance_capacity =
         static_cast<std::uint64_t>(edge) * edge * 4 * sizeof(float);
 
+    // The kernel declares a texture binding that no route samples.
     const std::array<unsigned char, 4> dummy_star{};
-    const auto star_span = use_starfield ? starfield : std::span<const unsigned char>(dummy_star);
     const std::array<float, 8> dummy_point_star{};
     const std::array<std::uint32_t, 2> dummy_offsets{};
     const std::array<std::uint32_t, 1> dummy_indices{};
@@ -1291,7 +1498,7 @@ Expected<VulkanRenderStats> detail::RenderVulkanRows(
     const std::array<std::uint64_t, 7> sizes{
         radiance_capacity,
         kParamCount * sizeof(float),
-        star_span.size_bytes(),
+        sizeof(dummy_star),
         point_star_span.empty() ? sizeof(dummy_point_star) : point_star_span.size_bytes(),
         point_offset_span.size_bytes(),
         point_index_span.size_bytes(),
@@ -1331,18 +1538,7 @@ Expected<VulkanRenderStats> detail::RenderVulkanRows(
                  point_index_buf, continuation_buf] = bindings;
     const bool upload_source = !reused || owner->uploaded_catalogue != catalogue_key;
     if (upload_source) {
-        // The shader reads R in the least-significant byte. On little-endian
-        // hosts the decoder output already has the required packed layout.
-        std::vector<std::uint32_t> packed;
-        auto sky_bytes = std::as_bytes(star_span);
-        if constexpr (std::endian::native != std::endian::little) {
-            packed.resize(star_span.size() / 4);
-            for (std::size_t i = 0; i < packed.size(); ++i)
-                for (unsigned c = 0; c < 4; ++c)
-                    packed[i] |= static_cast<std::uint32_t>(star_span[4 * i + c]) << (8 * c);
-            sky_bytes = std::as_bytes(std::span(packed));
-        }
-        if (auto w = device.WriteBuffer(star_buf, sky_bytes); !w) {
+        if (auto w = device.WriteBuffer(star_buf, std::as_bytes(std::span(dummy_star))); !w) {
             return std::unexpected(w.error());
         }
         const auto raw_point_stars = point_star_span.empty()
@@ -1381,24 +1577,25 @@ Expected<VulkanRenderStats> detail::RenderVulkanRows(
     const auto film_offset = *rung == PrecisionRung::Fp64
                                  ? offsetof(DoubleTraceContinuation, source)
                                  : offsetof(FloatTraceContinuation, source);
-    const auto prepare_film = [&](const DispatchRegion& region,
-                                  const CameraSample& sample) -> Expected<void> {
+    const auto prepare_film = [&](const DispatchRegion& region, const CameraSample& sample,
+                                  bool probe) -> Expected<void> {
         for (int y = 0; y < region.height; ++y) {
             for (int x = 0; x < region.width; ++x) {
                 const auto projection = host_camera->ProjectFilmForObserver(
                     static_cast<double>(region.x + x) + sample.image_u,
                     static_cast<double>(region.y + y) + sample.image_v, sample.pupil_u,
                     sample.pupil_v, film_roll);
-                if (!projection)
+                if (!projection && !probe)
                     return Fail(ErrorDomain::kPhysics, "project Vulkan film",
                                 "invalid film sample");
-                const auto& ray = projection->ray;
-                const auto& n = ray.direction;
-                // CPU spherical components are outward, south, east.
+                // CPU spherical components are outward, south, east. A probe
+                // beyond the film is masked like any other dark sample.
                 std::array<float, 4> packet{};
-                if (ray.active)
+                if (projection && projection->ray.active) {
+                    const auto& n = projection->ray.direction;
                     packet = {static_cast<float>(-n(1)), static_cast<float>(-n(2)),
                               static_cast<float>(n(3)), 1.0f};
+                }
                 const auto offset = static_cast<std::size_t>(y * region.width + x) * record_stride;
                 std::memcpy(previous_states.data() + offset + film_offset, packet.data(),
                             sizeof(packet));
@@ -1412,7 +1609,7 @@ Expected<VulkanRenderStats> detail::RenderVulkanRows(
     std::uint32_t epoch = 0;
     TraceAction next_action = TraceAction::Initialise;
     std::vector<float> params(kParamCount, 0.0f);
-    FillSceneParams(params, config, *scene, use_starfield, sf_w, sf_h);
+    FillSceneParams(params, config, *scene);
 
     const int tiles_x = (config.width + edge - 1) / edge;
     const int tiles_y = (row_count + edge - 1) / edge;
@@ -1431,6 +1628,8 @@ Expected<VulkanRenderStats> detail::RenderVulkanRows(
     double maximum_dispatch_ms = 0.0;
     std::int64_t maximum_dispatch_rays = 0;
     std::int64_t dispatch_target_overshoots = 0;
+    std::uint64_t host_stalls = 0;
+    double maximum_host_stall_ms = 0.0;
     int dispatch_fallbacks = 0;
     int initialization_dispatches = 0;
     double initialization_seconds = 0.0;
@@ -1497,11 +1696,14 @@ Expected<VulkanRenderStats> detail::RenderVulkanRows(
                     const int bh = bands.NextRows(th - by, bw);
                     const bool was_fallback = bands.SafetyFallback();
                     auto dispatched = ExecuteDispatchRegions(
-                        {ox + bx, first_row + oy + by, bw, bh}, config.samples_per_pixel, bands,
+                        {ox + bx, first_row + oy + by, bw, bh}, dispatched_samples, bands,
                         kRenderTraceMaximumAttempts + 2,
-                        [&](const DispatchRegion& region, const CameraSample& sample,
-                            int sample_index,
+                        [&](const DispatchRegion& region, const CameraSample& sample, int ray_index,
                             std::uint32_t ordinal) -> Expected<DispatchContinuationResult> {
+                            // Footprint probes precede the samples that form the mean.
+                            const int probes =
+                                direct_sky ? static_cast<int>(direct_sky->Probes()) : 0;
+                            const int sample_index = std::max(0, ray_index - probes);
                             if (ordinal == 0) {
                                 if (epoch == std::numeric_limits<std::uint32_t>::max()) {
                                     return Fail(ErrorDomain::kKernel, "initialize trace batch",
@@ -1509,7 +1711,9 @@ Expected<VulkanRenderStats> detail::RenderVulkanRows(
                                 }
                                 ++epoch;
                                 if (host_camera) {
-                                    if (auto prepared = prepare_film(region, sample); !prepared)
+                                    if (auto prepared =
+                                            prepare_film(region, sample, ray_index < probes);
+                                        !prepared)
                                         return std::unexpected(prepared.error());
                                 }
                                 next_action = TraceAction::Initialise;
@@ -1547,6 +1751,17 @@ Expected<VulkanRenderStats> detail::RenderVulkanRows(
                             if (*target_ms > 0.0 && timing.submit_wait_ms > *target_ms) {
                                 ++dispatch_target_overshoots;
                             }
+                            // Band sizes follow host time, as measured, except
+                            // for a wait the device spent idle.
+                            double governed_ms = timing.submit_wait_ms;
+                            if (governed_ms > kDispatchStopMs) {
+                                governed_ms = backend::GovernedSubmissionMs(timing);
+                                if (governed_ms <= kDispatchStopMs) {
+                                    ++host_stalls;
+                                    maximum_host_stall_ms =
+                                        std::max(maximum_host_stall_ms, timing.submit_wait_ms);
+                                }
+                            }
                             ++band_dispatches;
                             const auto action_index = static_cast<std::size_t>(action);
                             ++continuation_dispatches[action_index];
@@ -1561,7 +1776,7 @@ Expected<VulkanRenderStats> detail::RenderVulkanRows(
                                 // The outer governor sees only successful callback results.
                                 // Account for this completed submission before its readback
                                 // error aborts the transaction; no later work is submitted.
-                                bands.Record(region.Pixels(), timing.submit_wait_ms);
+                                bands.Record(region.Pixels(), governed_ms);
                                 return std::unexpected(read.error());
                             }
                             bool all_terminal = true;
@@ -1588,17 +1803,24 @@ Expected<VulkanRenderStats> detail::RenderVulkanRows(
                                                         previous_states.data() + offset +
                                                             film_offset + 3 * sizeof(float),
                                                         sizeof(float));
-                                        return ValidateTraceContinuation(
+                                        auto accepted = ValidateTraceContinuation(
                                             current,
                                             action == TraceAction::Initialise ? nullptr : &previous,
                                             action, identity, kRenderTraceMaximumAttempts,
                                             active == 0.0f);
+                                        if (accepted && direct_sky &&
+                                            action == TraceAction::Finalize)
+                                            direct_sky->Store(
+                                                static_cast<std::int64_t>(row) * region.width +
+                                                    column,
+                                                static_cast<std::size_t>(ray_index), current);
+                                        return accepted;
                                     };
                                     const auto valid = *rung == PrecisionRung::Fp64
                                                            ? validate.template operator()<double>()
                                                            : validate.template operator()<float>();
                                     if (!valid) {
-                                        bands.Record(region.Pixels(), timing.submit_wait_ms);
+                                        bands.Record(region.Pixels(), governed_ms);
                                         return std::unexpected(valid.error());
                                     }
                                     all_terminal = all_terminal && *valid;
@@ -1608,7 +1830,7 @@ Expected<VulkanRenderStats> detail::RenderVulkanRows(
                             const bool complete = action == TraceAction::Finalize;
                             next_action =
                                 all_terminal ? TraceAction::Finalize : TraceAction::Advance;
-                            return DispatchContinuationResult{timing.submit_wait_ms, complete};
+                            return DispatchContinuationResult{governed_ms, complete};
                         },
                         [&](const DispatchRegion& region) -> Expected<void> {
                             const std::size_t region_floats =
@@ -1619,6 +1841,11 @@ Expected<VulkanRenderStats> detail::RenderVulkanRows(
                                 !rd) {
                                 return std::unexpected(rd.error());
                             }
+                            if (direct_sky)
+                                if (auto shaded = direct_sky->Shade(
+                                        region, std::span(tile_pixels).first(region_floats));
+                                    !shaded)
+                                    return shaded;
                             for (int row = 0; row < region.height; ++row) {
                                 const auto source =
                                     tile_pixels.begin() +
@@ -1687,7 +1914,6 @@ Expected<VulkanRenderStats> detail::RenderVulkanRows(
     stats.explicit_buffer_allocation_bytes = device.BufferAllocationBytes();
     stats.continuation_capacity = state_capacity;
     stats.precision = *rung;
-    stats.starfield_uploaded = upload_source && use_starfield;
     stats.point_catalogue_uploaded = upload_source && config.point_starfield;
     stats.tiles_rendered = tiles_total;
     stats.work_tile_edge = plan->tile_edge;
@@ -1699,6 +1925,9 @@ Expected<VulkanRenderStats> detail::RenderVulkanRows(
     stats.maximum_dispatch_rays = maximum_dispatch_rays;
     stats.dispatch_target_overshoots = dispatch_target_overshoots;
     stats.dispatch_fallbacks = dispatch_fallbacks;
+    stats.host_stalls = host_stalls;
+    stats.maximum_host_stall_ms = maximum_host_stall_ms;
+    LogHostStalls(stats);
     stats.initialization_dispatches = initialization_dispatches;
     stats.initialization_seconds = initialization_seconds;
     stats.initialization_submit_wait_ms = initialization_submit_wait_ms;

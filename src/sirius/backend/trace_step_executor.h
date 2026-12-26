@@ -69,6 +69,9 @@ class TraceStepExecutor {
     virtual void BeginTrace() {}
     virtual void EndTrace() {}
     virtual void RejectLastInterval() {}
+    // True once the executor refuses work for a device error or a cancellation.
+    // A ray refused for that reason says nothing about its numerics.
+    virtual bool Aborted() const { return false; }
     virtual std::optional<core::CameraLaunch> Launch(core::IMetric& metric, double absolute_spin,
                                                      const core::CameraRay& camera) = 0;
     virtual bool Step(core::Lightray& ray, core::IMetric& metric,

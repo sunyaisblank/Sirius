@@ -958,6 +958,7 @@ TEST(VulkanBackend, IndependentPairCompletesDistinctKernelsAndRejectsSharedBuffe
                                      const sirius::backend::DispatchTiming& host, bool enabled) {
         const auto observation = vulkan->LastDispatchTimestamp();
         if (!enabled) {
+            EXPECT_FALSE(host.device_ms);
             EXPECT_FALSE(observation);
             return;
         }
@@ -968,6 +969,7 @@ TEST(VulkanBackend, IndependentPairCompletesDistinctKernelsAndRejectsSharedBuffe
         ASSERT_TRUE(observation->device_span_ms);
         EXPECT_TRUE(std::isfinite(*observation->device_span_ms));
         EXPECT_GE(*observation->device_span_ms, 0);
+        EXPECT_EQ(host.device_ms, observation->device_span_ms);
         EXPECT_NEAR(observation->host_submit_ms + observation->host_wait_ms, host.submit_wait_ms,
                     1e-9 * std::max(1., host.submit_wait_ms));
         RecordProperty(prefix + "_device_span_ms",

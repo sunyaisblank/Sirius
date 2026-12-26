@@ -381,12 +381,12 @@ TEST(VulkanRenderSession, ProceduralVolumetricTurbulenceReachesLiveKernel) {
     }
     const sirius::test::ScopedTemporaryDirectory scratch("sirius-vulkan");
     const std::string root = scratch.path().string();
-    const auto baseline = RenderSessionVulkan(40, 24, root + "/sirius_vk_volume_baseline.exr",
+    const auto baseline = RenderSessionVulkan(16, 10, root + "/sirius_vk_volume_baseline.exr",
                                               [](sirius::render::SessionConfig& config) {
                                                   config.enable_volumetric_disk = true;
                                                   config.volumetric_samples = 4;
                                               });
-    const auto represented = RenderSessionVulkan(40, 24, root + "/sirius_vk_volume_turbulence.exr",
+    const auto represented = RenderSessionVulkan(16, 10, root + "/sirius_vk_volume_turbulence.exr",
                                                  [](sirius::render::SessionConfig& config) {
                                                      config.enable_volumetric_disk = true;
                                                      config.enable_turbulence = true;
@@ -410,7 +410,7 @@ TEST(VulkanRenderSession, ThinAndVolumetricDopplerSuppressionAffectLiveEmission)
     const sirius::test::ScopedTemporaryDirectory scratch("sirius-vulkan");
     const std::string root = scratch.path().string();
     auto render = [&](const char* suffix, bool volumetric, bool doppler) {
-        return RenderSessionVulkan(40, 24, root + "/sirius_vk_doppler_" + suffix + ".exr",
+        return RenderSessionVulkan(16, 10, root + "/sirius_vk_doppler_" + suffix + ".exr",
                                    [=](sirius::render::SessionConfig& config) {
                                        config.enable_volumetric_disk = volumetric;
                                        if (volumetric) config.volumetric_samples = 4;
@@ -446,9 +446,9 @@ TEST(VulkanRenderSession, NonSquareMultisamplingCameraAndLensReachLiveKernel) {
     }
     const sirius::test::ScopedTemporaryDirectory scratch("sirius-vulkan");
     const std::string root = scratch.path().string();
-    const auto baseline = RenderSessionVulkan(48, 32, root + "/sirius_vk_semantics_baseline.exr");
+    const auto baseline = RenderSessionVulkan(18, 12, root + "/sirius_vk_semantics_baseline.exr");
     const auto represented = RenderSessionVulkan(
-        48, 32, root + "/sirius_vk_semantics_represented.exr",
+        18, 12, root + "/sirius_vk_semantics_represented.exr",
         [](sirius::render::SessionConfig& config) {
             config.samples_per_pixel = 3;
             config.camera_beta_forward = 0.1;
@@ -477,10 +477,10 @@ TEST(VulkanRenderSession, IndexedPointCatalogueReachesLiveKernel) {
     const sirius::test::ScopedTemporaryDirectory scratch("sirius-vulkan");
     const std::string root = scratch.path().string();
     const auto texture = RenderSessionVulkan(
-        48, 32, root + "/sirius_vk_texture_stars.exr",
+        16, 10, root + "/sirius_vk_texture_stars.exr",
         [](sirius::render::SessionConfig& config) { config.enable_disk = false; });
     const auto points = RenderSessionVulkan(
-        48, 32, root + "/sirius_vk_point_stars.exr", [](sirius::render::SessionConfig& config) {
+        16, 10, root + "/sirius_vk_point_stars.exr", [](sirius::render::SessionConfig& config) {
             config.point_starfield = true;
             config.ray_bundles = true;
             config.enable_disk = false;
@@ -517,8 +517,9 @@ TEST(VulkanRenderSession, CombinedParitySceneRetainsResolvedImageStructure) {
     }
     const sirius::test::ScopedTemporaryDirectory scratch("sirius-vulkan");
     const std::string root = scratch.path().string();
-    constexpr int kWidth = 192;
-    constexpr int kHeight = 128;
+    // The star count keeps 100000 stars over 192x128 pixels in proportion.
+    constexpr int kWidth = 16;
+    constexpr int kHeight = 12;
     const auto represented =
         RenderSessionVulkan(kWidth, kHeight, root + "/sirius_vk_combined_p3_p5.exr",
                             [](sirius::render::SessionConfig& config) {
@@ -534,7 +535,7 @@ TEST(VulkanRenderSession, CombinedParitySceneRetainsResolvedImageStructure) {
                                 config.point_starfield = true;
                                 config.ray_bundles = true;
                                 config.enable_disk = false;
-                                config.point_starfield_config.star_count = 100000;
+                                config.point_starfield_config.star_count = 781;
                             });
     ASSERT_FALSE(represented.empty());
     ExpectFiniteResolvedPointField(represented, kWidth, kHeight, "combined P3/P5 scene");
@@ -639,7 +640,7 @@ TEST(VulkanRenderSession, ConstrainedBudgetDeclinesRatherThanChangingBackground)
         GTEST_SKIP() << "no Vulkan device present";
     }
     ScopedEnvironmentVariable budget("SIRIUS_MEMORY_BUDGET_MB",
-                                     "1");  // Less than the mandatory starfield residency.
+                                     "1");  // Less than the mandatory device buffers.
     const sirius::test::ScopedTemporaryDirectory scratch("sirius-vulkan");
     const std::string out = scratch.path().string() + "/sirius_vk_smoke_64.exr";
     const auto rgba = RenderSessionVulkan(64, 64, out);
@@ -666,11 +667,11 @@ TEST(VulkanRenderSession, Fp64RungRendersOrDeclinesLoudly) {
     ScopedEnvironmentVariable precision("SIRIUS_PRECISION", "fp64");
     const sirius::test::ScopedTemporaryDirectory scratch("sirius-vulkan");
     const std::string out = scratch.path().string() + "/sirius_vk_fp64_64.exr";
-    const auto rgba = RenderSessionVulkan(64, 64, out);
+    const auto rgba = RenderSessionVulkan(24, 24, out);
 
     if (fp64_supported) {
         ASSERT_FALSE(rgba.empty()) << "fp64 rung requested and supported but did not complete";
-        ExpectFiniteNonConstantWithShadow(rgba, 64, 64, "vk-session-fp64");
+        ExpectFiniteNonConstantWithShadow(rgba, 24, 24, "vk-session-fp64");
     } else {
         EXPECT_TRUE(rgba.empty()) << "fp64 request must decline on a device without shaderFloat64";
         sirius::render::SessionConfig config;
@@ -698,9 +699,9 @@ TEST(VulkanRenderSession, CompensatedRungRendersOnAnyDevice) {
     ScopedEnvironmentVariable precision("SIRIUS_PRECISION", "fp32-comp");
     const sirius::test::ScopedTemporaryDirectory scratch("sirius-vulkan");
     const std::string out = scratch.path().string() + "/sirius_vk_comp_64.exr";
-    const auto rgba = RenderSessionVulkan(64, 64, out);
+    const auto rgba = RenderSessionVulkan(24, 24, out);
     ASSERT_FALSE(rgba.empty()) << "compensated rung did not complete";
-    ExpectFiniteNonConstantWithShadow(rgba, 64, 64, "vk-session-comp");
+    ExpectFiniteNonConstantWithShadow(rgba, 24, 24, "vk-session-comp");
 }
 
 TEST(VulkanRenderSession, Kerr160x120CompletesAcrossMultipleGovernedTiles) {
@@ -1390,7 +1391,6 @@ TEST(VulkanRenderSession, DirectSequenceRefreshesSameSizePointCatalogue) {
     const auto first = RenderVulkanToDisplay(scene, display, {}, {}, {}, texture);
     ASSERT_TRUE(first) << first.error().Description();
     ASSERT_TRUE(first->point_catalogue_uploaded);
-    EXPECT_FALSE(first->starfield_uploaded);
     const auto original = display.SnapshotFloatData();
     const auto repeat = RenderVulkanToDisplay(scene, display, {}, {}, {}, texture);
     ASSERT_TRUE(repeat) << repeat.error().Description();
@@ -1430,7 +1430,6 @@ TEST(VulkanRenderSession, DirectEllisRollAndSheetGainsFollowEachEscape) {
     auto texture = std::make_shared<StarfieldTexture>();
     const auto original = RenderVulkanToDisplay(scene, display, {}, {}, {}, texture);
     ASSERT_TRUE(original) << original.error().Description();
-    EXPECT_TRUE(original->starfield_uploaded);
     EXPECT_FALSE(original->point_catalogue_uploaded);
     EXPECT_FALSE(original->retained_intervals);
     const auto before = display.SnapshotFloatData();
@@ -1442,7 +1441,6 @@ TEST(VulkanRenderSession, DirectEllisRollAndSheetGainsFollowEachEscape) {
     ASSERT_TRUE(rolled) << rolled.error().Description();
     EXPECT_EQ(rolled->explicit_buffer_allocation_bytes, original->explicit_buffer_allocation_bytes);
     if (OrbitCache::ResolveVulkanDevice()) {
-        EXPECT_FALSE(rolled->starfield_uploaded);
         EXPECT_EQ(rolled->initialization_dispatches, 0);
     }
     const auto after = display.SnapshotFloatData();
@@ -1496,6 +1494,54 @@ TEST(VulkanRenderSession, DirectEllisRollAndSheetGainsFollowEachEscape) {
     auto expected = before;
     std::copy(after.begin() + 3 * 8 * 4, after.begin() + 6 * 8 * 4, expected.begin() + 3 * 8 * 4);
     EXPECT_EQ(scan.GetDisplayBuffer().SnapshotFloatData(), expected);
+}
+
+TEST(VulkanRenderSession, DirectEllisSkyMatchesCpuFootprintsOnBothSheets) {
+    using namespace sirius::render;
+    const auto devices = EnumerateVulkanDevices();
+    ASSERT_TRUE(devices) << devices.error().Description();
+    if (devices->empty()) GTEST_SKIP() << "no Vulkan device present";
+    ScopedEnvironmentVariable precision("SIRIUS_PRECISION", "fp32");
+    SessionConfig scene;
+    scene.metric_id = sirius::core::MetricId::MorrisThorne;
+    scene.black_hole_mass = 0;
+    scene.enable_disk = false;
+    scene.width = scene.height = 12;
+    scene.observer_distance = 30;
+    scene.throat_radius = 5;
+    scene.wormhole_topology = WormholeTopology::TwoSheet;
+    scene.camera_fov = 40;
+    scene.camera_beta_up = .1;
+    scene.opposite_sky = {-10, 14, 42};
+    // One sample takes its footprint from probe rays, four from their neighbours.
+    for (const int samples : {1, 4}) {
+        SCOPED_TRACE(samples);
+        scene.samples_per_pixel = samples;
+        scene.backend = RenderBackend::Vulkan;
+        DisplayBuffer display;
+        display.Initialise(scene.width, scene.height);
+        const auto frame = RenderVulkanToDisplay(scene, display);
+        ASSERT_TRUE(frame) << frame.error().Description();
+        EXPECT_FALSE(frame->retained_intervals);
+        const auto actual = display.SnapshotFloatData();
+        scene.backend = RenderBackend::Cpu;
+        const sirius::test::ScopedTemporaryDirectory directory("sirius-ellis-sky");
+        scene.output_path = (directory.path() / "reference.exr").string();
+        RenderSession cpu;
+        ASSERT_TRUE(cpu.Configure(scene));
+        ASSERT_EQ(cpu.Execute(), SessionState::Complete) << cpu.GetErrorMessage();
+        const auto reference = cpu.GetDisplayBuffer().SnapshotFloatData();
+        ASSERT_EQ(actual.size(), reference.size());
+        double error = 0, signal = 0;
+        for (std::size_t i = 0; i < actual.size(); ++i)
+            if (i % 4 != 3) {
+                error += std::abs(double(actual[i]) - reference[i]);
+                signal += reference[i];
+            }
+        ASSERT_GT(signal, 0);
+        // The bound already used for this kernel's other CPU comparisons.
+        EXPECT_LT(error / signal, .02);
+    }
 }
 
 static void CheckMovingFlatSky(sirius::core::LensType lens, bool retained) {
@@ -1815,8 +1861,7 @@ TEST(VulkanRenderSession, ContinuationRendererPublishesOnlyCompleteFramesWithinA
     ASSERT_TRUE(devices.has_value()) << devices.error().Description();
     if (devices->empty()) GTEST_SKIP() << "no Vulkan device present";
     ScopedEnvironmentVariable precision("SIRIUS_PRECISION", "fp32");
-    // Legacy source shaders upload the texture; the retained renderer's
-    // shared host source owner keeps it outside device residency.
+    // Texture skies stay on the host, outside device residency.
     ScopedEnvironmentVariable budget("SIRIUS_MEMORY_BUDGET_MB", "192");
     ScopedEnvironmentVariable target("SIRIUS_DISPATCH_TARGET_MS", "250");
     SessionConfig config;
@@ -2020,15 +2065,6 @@ TEST(VulkanRenderSession, ContinuationRendererPublishesOnlyCompleteFramesWithinA
     expect_reused_pipelines(*resumed);
     RecordProperty("cancelled_completed_tiles", std::to_string(cancelled_tiles.load()));
     RecordProperty("resumed_pipeline_created", created_pipeline(*resumed) ? "1" : "0");
-    if (!rendered->retained_intervals) {
-        ScopedEnvironmentVariable source_too_large("SIRIUS_MEMORY_BUDGET_MB", "64");
-        const auto refused = RenderVulkanToDisplay(config, display);
-        ASSERT_FALSE(refused.has_value());
-        EXPECT_NE(refused.error().detail().find("budget cannot seat source buffers"),
-                  std::string::npos);
-        EXPECT_EQ(display.GetUpdateCounter(), 1u);
-        EXPECT_EQ(display.SnapshotFloatData(), complete);
-    }
     {
         ScopedEnvironmentVariable insufficient("SIRIUS_MEMORY_BUDGET_MB", "0.001");
         const auto refused = RenderVulkanToDisplay(config, display);

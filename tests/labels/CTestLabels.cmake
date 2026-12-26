@@ -278,6 +278,7 @@ set_tests_properties(
 )
 
 set_tests_properties(
+    ConfigSchema.SkyFileIsWrittenOnlyWhenChosen
     ConfigSchema.DefaultsRoundTripThroughJson
     ConfigSchema.LegacyFieldSpellingsParse
     ConfigSchema.PartialPointCatalogueKeepsCanonicalDefaults
@@ -1106,6 +1107,7 @@ set_tests_properties(
 set_tests_properties(
     RenderCommandParse.UsageNamesTheFitWithoutAdvertisingAnAcesTransform
     RenderCommandParse.UsageDeclaresTemporalTransferFailClosed
+    RenderCommandParse.SkyFileReachesTheSessionAndExcludesPointStars
     RenderCommandParse.BasicFlagsMapToConfig
     RenderCommandParse.RepresentedVolumetricAndFilmFlagsSetEnables
     RenderCommandParse.FeatureParametersSelectTheirOwningModels
@@ -1188,6 +1190,7 @@ set_tests_properties(
     RetainedComputeAdmission.StageSevenRequestKeepsStockUnsupportedArithmetic
     RetainedComputeAdmission.FmaSelectsOnlyNativeWideProductsAndPreservesAllocation
     RetainedComputeAdmission.CameraCancellationPrecedesNumericalRefusal
+    RetainedComputeAdmission.SafetyLimitJudgesDeviceTimeAndCountsHostStalls
     RetainedComputeAdmission.SoftwareRendererPreparationPreservesPhysicalAccounting
     PROPERTIES LABELS "Mandatory;Correctness"
 )
@@ -1235,6 +1238,7 @@ set_tests_properties(
     SceneFile.ErrorsNameTheFieldTheProblemAndAnExample
     SceneFile.CommentsAreAccepted
     SceneFile.PathsStayInsideAllowedFolders
+    SceneFile.SkyFileIsRelativeToTheSceneAndSurvivesConversion
     SceneFile.FrameRateDoesNotChangeTheSceneClock
     SceneFile.RealTimeUsesTheSolarMass
     SceneFile.StillWithRingsBecomesOneFrame
@@ -1710,10 +1714,24 @@ set_tests_properties(
     SchwarzschildFirstDisk.DeclinesCoplanarAmbiguousEdgeAndNonNullSamples
     SchwarzschildFirstDisk.FollowsHolesAndTurnsWithRetardedIngoingTime
     SchwarzschildFirstDisk.MovingPupilMatchesCartesianFirstEventsAndFrequencyTransfer
+    SessionSky.ChosenImageAppearsTheRightWayRound
+    SessionSky.OneLostRayIsCountedAndASecondStopsTheFrame
+    SessionSky.RefusedDeviceWorkIsNeverALostRay
+    SessionSky.UnusableImagesAreRefusedByName
     ShadowBoundary.KerrNearExtremalMatchesBardeenWithinOnePixelAt1080p
     ShadowBoundary.RetainedFp32ProductsKerrNearExtremalBardeenBoundaryAt1080p
     ShadowBoundary.RetainedFp64ProductsKerrNearExtremalBardeenBoundaryAt1080p
     ShadowBoundary.SchwarzschildCriticalImpactParameterMatchesAnalyticAt1080p
+    SkyFootprint.NeighboursAndProbesMeasureTheSameLinearMap
+    SkyFootprint.SavedFormKeepsWidthsAxisAndSheet
+    SkyFootprint.WidthsAreTheSingularValuesOfTheCell
+    SkyFrequency.RatioMatchesStaticAndMovingObservers
+    SkyFrequency.ShiftFollowsPlanckRadianceAndLeavesUnityAlone
+    SkyImage.BytesDecodeFromSrgbToLinearLight
+    SkyImage.FilteringKeepsAUniformSkyAndTheSphericalMean
+    SkyImage.LongitudeGrowsToTheLeftAsSeenFromInside
+    SkyImage.SeamAndPolesAreContinuous
+    SkyImage.WideFootprintsNeitherMissNorOverstateAStar
     SpectralEmissionTest.BlackbodyColourDirection
     SpectralEmissionTest.BolometricDiskAuthorityAppliesExactlyOneGFourthFactor
     SpectralEmissionTest.BolometricModeAppliesExactlyOneGFourthIntensityFactor
@@ -1739,6 +1757,7 @@ set_tests_properties(
     DispatchGovernor.FilmMaskRequiresInactiveCameraAndZeroAttempts
     DispatchGovernor.FirstBandUsesTheMinimumFullWidthRowBeforeMeasurement
     DispatchGovernor.GrowthPerStepIsBoundedByTheCap
+    DispatchGovernor.HostTimeDecidesWithoutAPossibleDeviceTime
     DispatchGovernor.InvalidTimingAndIrreducibleOvershootDecline
     DispatchGovernor.LateContinuationOvershootReplaysChildrenFromBothZeroOrdinals
     DispatchGovernor.LearnedAreaNormalisesAcrossBandWidths
@@ -1817,7 +1836,6 @@ set_tests_properties(
     PixelSampling.NonPositiveInputFailsClosed
     PixelSampling.NonSquareCountsCoverBothAxesWithoutRemainderBias
     PixelSampling.PatternIsDeterministic
-    PixelSampling.UnalignedSkyTexelsMatchScalarDivisionForEveryByteAndChannel
     ProgressTrackerTest.QuietWorkerWaveUpdatesEtaAndRestartClearsItsHistory
     ProgressTrackerTest.WorkerCompletionBurstRetainsItsTracingTime
     RenderCommandParse.BackendVulkanDeclinesMetricOffTheRenderPath
@@ -1825,6 +1843,7 @@ set_tests_properties(
     RenderCommandParse.DevelopGrainUsesAbsoluteFrameEvenWhenExtracted
     RenderCommandParse.DevelopMatchesShutterAndStillAndPreflightsTheRange
     RenderCommandParse.DevelopRestoresPanoramaBoundaryFromLinearSource
+    RenderCommandParse.DeviceStopEndsEveryCommandWithAnError
     RenderCommandParse.ExplicitGpuRequestRunsVulkanWhenDevicePresent
     RenderCommandParse.ReusedCommandDoesNotRetainAnEarlierGpuRequest
     RenderCommandParse.SequenceNamedShotMatchesCrossCutRangeWithoutBleed
@@ -1911,6 +1930,7 @@ set_tests_properties(
     VulkanRenderSession.CpuVulkanAgreeOnMorrisThorneGeometryWithinStatisticalBounds
     VulkanRenderSession.CpuVulkanPointCatalogueAgreeOnFlatScene
     VulkanRenderSession.DirectEllisRollAndSheetGainsFollowEachEscape
+    VulkanRenderSession.DirectEllisSkyMatchesCpuFootprintsOnBothSheets
     VulkanRenderSession.DirectSequenceRefreshesSameSizePointCatalogue
     VulkanRenderSession.DirectWarpFullFisheyeMatchesRotatedFlatSky
     VulkanRenderSession.DirectWarpMovingThinLensMatchesRotatedFlatSky

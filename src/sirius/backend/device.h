@@ -124,7 +124,20 @@ struct DispatchTiming {
     double cleanup_ms = 0.0;         // Command/descriptor release after completion.
     double total_ms = 0.0;           // Pipeline lookup through command/descriptor release.
     bool pipeline_created = false;
+    // Device time between markers around the commands, when the queue reports
+    // one. It leaves out the wait before the device starts and after it ends,
+    // but includes any pre-emption between the markers.
+    std::optional<double> device_ms;
 };
+
+// The time to hold against a watchdog limit. Host time also grows when the
+// calling thread is descheduled, which no smaller submission can prevent.
+// Without a device time that fits inside the host interval, host time decides.
+[[nodiscard]] inline double GovernedSubmissionMs(const DispatchTiming& timing) {
+    const bool usable =
+        timing.device_ms && *timing.device_ms > 0 && *timing.device_ms <= timing.submit_wait_ms;
+    return usable ? *timing.device_ms : timing.submit_wait_ms;
+}
 
 struct ComputeDispatch {
     KernelHandle kernel;
@@ -183,6 +196,10 @@ class ComputeDevice {
     [[nodiscard]] virtual base::Expected<void> Dispatch(
         KernelHandle kernel, std::span<const BufferHandle> buffers, std::uint32_t groups_x,
         std::uint32_t groups_y, std::uint32_t groups_z, DispatchTiming* timing = nullptr) = 0;
+
+    // Ask for DispatchTiming::device_ms from now on. False if the device has no
+    // usable counter; dispatches then carry host time only.
+    virtual bool EnableDeviceTiming() { return false; }
 
     [[nodiscard]] virtual bool SupportsIndependentPair() const noexcept { return false; }
     // All bound buffers must be disjoint. Both results are readable on success;

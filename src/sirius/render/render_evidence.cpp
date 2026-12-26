@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <filesystem>
 #include <iomanip>
 #include <limits>
 #include <locale>
@@ -27,6 +28,15 @@ void ReportTilePreviewFailure(TilePreviewFailure failure) {
                  "\"component\":\"%s\",\"event\":\"tile_preview_degraded\",\"stage\":\"%s\","
                  "\"radiance_retained\":true}\n",
                  component, stage);
+}
+
+void ReportFailedSamples(std::uint64_t samples, std::uint64_t lost_pixels) {
+    std::fprintf(stderr,
+                 "SIRIUS_EVENT {\"schema\":\"sirius-runtime-event-v1\",\"severity\":\"warning\","
+                 "\"component\":\"render_session\",\"event\":\"failed_rays_left_out\","
+                 "\"failed_samples\":%llu,\"magenta_pixels\":%llu}\n",
+                 static_cast<unsigned long long>(samples),
+                 static_cast<unsigned long long>(lost_pixels));
 }
 
 static void RecordCameraControls(nlohmann::json& json, const SessionCamera& camera) {
@@ -101,10 +111,18 @@ std::string SessionSceneEvidenceJson(const SessionConfig& config, std::size_t po
              << ",\"focal_length\":" << static_cast<double>(config.camera_focal_length)
              << ",\"aperture\":" << static_cast<double>(config.camera_aperture)
              << ",\"focus_distance\":" << static_cast<double>(config.camera_focus_distance) << '}';
-    if (config.camera_roll_degrees != 0 || config.HasDiskClock() || config.sky.Active() ||
-        config.opposite_sky.Active()) {
+    if (config.camera_roll_degrees != 0 || !config.sky_path.empty() || config.HasDiskClock() ||
+        config.sky.Active() || config.opposite_sky.Active()) {
         auto scene = nlohmann::json::parse(evidence.str());
         RecordCameraControls(scene, config);
+        if (!config.sky_path.empty()) {
+            // The name and size identify the image. The folder may be private.
+            const std::filesystem::path sky(config.sky_path);
+            std::error_code ignored;
+            const auto bytes = std::filesystem::file_size(sky, ignored);
+            scene["sky_image"] = {{"file", sky.filename().string()},
+                                  {"bytes", ignored ? 0 : bytes}};
+        }
         const auto keys = [](const std::vector<core::EmissionCurve::Key>& envelope) {
             auto values = nlohmann::json::array();
             for (const auto& key : envelope) {
@@ -274,7 +292,9 @@ std::string VulkanRenderEvidenceJson(const SessionConfig& config, const VulkanRe
     nlohmann::ordered_json evidence = {
         {"schema", "sirius-vulkan-render-v1"},
         {"route", stats.retained_intervals ? "retained" : "legacy"},
-        {"source_owner", stats.retained_intervals ? "host" : "device"},
+        // Texture skies are always filtered on the host. Only point stars are
+        // still shaded by the direct kernel.
+        {"source_owner", stats.retained_intervals || !config.point_starfield ? "host" : "device"},
         {"device_name", stats.device_name},
         {"device_index", stats.device_index},
         {"metric", stats.metric_name},
@@ -301,6 +321,10 @@ std::string VulkanRenderEvidenceJson(const SessionConfig& config, const VulkanRe
         {"initialization_dispatches", stats.initialization_dispatches},
         {"initialization_seconds", stats.initialization_seconds},
         {"initialization_submit_wait_ms", stats.initialization_submit_wait_ms}};
+    if (stats.failed_samples > 0) {
+        evidence["failed_samples"] = stats.failed_samples;
+        evidence["magenta_pixels"] = stats.lost_pixels;
+    }
     if (stats.retained_intervals) {
         nlohmann::ordered_json stage_rows = nlohmann::ordered_json::array();
         for (std::size_t i = 0; i < stats.retained_stages.size(); ++i) {

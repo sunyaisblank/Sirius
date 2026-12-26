@@ -165,6 +165,7 @@ struct SiriusConfig {
     bool doppler_beaming = true;
     bool point_starfield = false;
     core::PointStarfieldConfig point_starfield_config;
+    std::string sky_file;  // Texture sky image; empty is the bundled Milky Way.
     bool ray_bundles = false;
     std::string color_mode = "TrueColor";
 
@@ -480,6 +481,7 @@ inline void to_json(nlohmann::json& json, const SiriusConfig& config) {
     // Saved configurations stay unchanged until the section is used.
     if (config.disk_appearance != DiskAppearanceConfig{})
         json["diskAppearance"] = config.disk_appearance;
+    if (!config.sky_file.empty()) json["skyFile"] = config.sky_file;
 }
 
 inline void from_json(const nlohmann::json& json, SiriusConfig& config) {
@@ -498,6 +500,7 @@ inline void from_json(const nlohmann::json& json, SiriusConfig& config) {
     detail::Read(json, "pointStarfield", config.point_starfield);
     if (const auto point = json.find("pointStarfieldConfig"); point != json.end())
         detail::ReadPointStarfield(*point, config.point_starfield_config);
+    detail::Read(json, "skyFile", config.sky_file);
     detail::Read(json, "rayBundles", config.ray_bundles);
     detail::Read(json, "colorMode", config.color_mode);
 }

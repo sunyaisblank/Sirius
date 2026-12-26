@@ -5,6 +5,7 @@
 // End-to-end CPU render-session checks, including a full Kerr EXR and
 // small moving-Kerr frames through the PNG and PPM output paths.
 
+#include "sirius/core/camera_launch.h"
 #include "sirius/core/camera_sampling.h"
 #include "sirius/core/metrics/kerr_schild_family.h"
 #include "sirius/render/render_evidence.h"
@@ -30,6 +31,7 @@
 #include <filesystem>
 #include <format>
 #include <fstream>
+#include <functional>
 #include <future>
 #include <iostream>
 #include <limits>
@@ -1326,11 +1328,17 @@ TEST(RenderSessionProbe, CancellationInterruptsAnActivePrivateRayBeforePublicati
     session.SetCompletedTileCallback(
         [&](int, int, int, int, std::span<const float>) { ++tile_deliveries; });
     ASSERT_TRUE(session.Start());
-    const bool active = entered.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+    // Wait for the ray or for the session to end without one. Loading the sky
+    // takes an arbitrary time on a busy machine; CTest bounds a true hang.
+    while (entered.wait_for(std::chrono::milliseconds(10)) != std::future_status::ready &&
+           !sirius::render::IsTerminal(session.GetState())) {
+    }
+    const bool active = entered.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
     const bool cancelled = session.Cancel();
     executor.resume.set_value();
     session.WaitForCompletion();
-    ASSERT_TRUE(active) << "the private ray did not start";
+    ASSERT_TRUE(active) << "the session ended before the private ray started: "
+                        << session.GetErrorMessage();
     EXPECT_TRUE(cancelled);
     EXPECT_EQ(session.GetState(), SessionState::Cancelled);
     EXPECT_EQ(tile_deliveries.load(), 0U);
@@ -2097,6 +2105,251 @@ TEST(RenderSessionProbe, FlatTextureRefusesFailedDeviceLaunchWithoutPublishing) 
               std::string::npos);
 }
 
+// Write a linear RGB sky.
+template <class Value>
+void WriteSky(const std::string& path, int width, int height, Value&& value) {
+    std::vector<float> rgb;
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+            for (int c = 0; c < 3; ++c) rgb.push_back(static_cast<float>(value(x, y, c)));
+    const char* reason = nullptr;
+    ASSERT_EQ(SaveEXR(rgb.data(), width, height, 3, 0, path.c_str(), &reason), TINYEXR_SUCCESS);
+}
+
+SessionConfig FlatSkyConfig() {
+    SessionConfig config;
+    config.metric_id = sirius::core::MetricId::Minkowski;
+    config.black_hole_mass = config.black_hole_spin = 0;
+    config.enable_disk = false;
+    config.write_output = false;
+    config.observer_inclination = std::numbers::pi / 2;
+    config.samples_per_pixel = 1;
+    config.width = config.height = 4;
+    config.camera_fov = 40;
+    return config;
+}
+
+TEST(SessionSky, ChosenImageAppearsTheRightWayRound) {
+    const ScopedTemporaryDirectory directory("sirius-chosen-sky");
+    auto config = FlatSkyConfig();
+    config.width = config.height = 8;
+    config.sky_path = (directory.path() / "quadrants.exr").string();
+    config.write_output = true;  // EXR keeps the frame linear.
+    config.output_path = (directory.path() / "frame.exr").string();
+    // Red on the left, blue on the right, green added to the upper half. The
+    // camera on +X looks along -X, at the centre of the image.
+    ASSERT_NO_FATAL_FAILURE(WriteSky(config.sky_path, 256, 128, [](int x, int y, int c) {
+        return c == 0 ? (x < 128 ? 3. : 0.) : c == 1 ? (y < 64 ? 5. : 0.) : (x < 128 ? 0. : 7.);
+    }));
+    RenderSession session;
+    ASSERT_TRUE(session.Configure(config));
+    ASSERT_EQ(session.Execute(), SessionState::Complete) << session.GetErrorMessage();
+    const auto pixels = session.GetDisplayBuffer().SnapshotFloatData();
+    ASSERT_EQ(pixels.size(), 256u);
+    // Outer pixels lie over 16 degrees from the edges between quadrants.
+    for (int y : {0, 7})
+        for (int x : {0, 7}) {
+            const auto* rgb = &pixels[static_cast<std::size_t>(4 * (8 * y + x))];
+            EXPECT_NEAR(rgb[0], x == 0 ? 3 : 0, 1e-5) << x << ' ' << y;
+            EXPECT_NEAR(rgb[1], y == 0 ? 5 : 0, 1e-5) << x << ' ' << y;
+            EXPECT_NEAR(rgb[2], x == 0 ? 0 : 7, 1e-5) << x << ' ' << y;
+        }
+    EXPECT_EQ(session.GetFailedSamples(), 0u);
+
+    const auto scene = nlohmann::json::parse(sirius::render::SessionSceneEvidenceJson(config, 0));
+    EXPECT_EQ(scene.at("sky_image").at("file"), "quadrants.exr");
+}
+
+TEST(SessionSky, UnusableImagesAreRefusedByName) {
+    const ScopedTemporaryDirectory directory("sirius-bad-sky");
+    auto config = FlatSkyConfig();
+    const auto refused = [&](const std::string& name, const std::string& reason) {
+        config.sky_path = (directory.path() / name).string();
+        RenderSession session;
+        ASSERT_TRUE(session.Configure(config));
+        EXPECT_EQ(session.Execute(), SessionState::Failed);
+        EXPECT_NE(session.GetErrorMessage().find(name), std::string::npos);
+        EXPECT_NE(session.GetErrorMessage().find(reason), std::string::npos)
+            << session.GetErrorMessage();
+    };
+    refused("missing.exr", "missing or unreadable");
+    std::ofstream(directory.path() / "text.png") << "not an image";
+    refused("text.png", "not a PNG, JPEG, HDR or EXR image");
+    const auto write = [&](const char* name, int width, float value) {
+        ASSERT_NO_FATAL_FAILURE(WriteSky((directory.path() / name).string(), width, 32,
+                                         [&](int, int, int) { return value; }));
+    };
+    write("square.exr", 32, 1);
+    refused("square.exr", "twice as wide");
+    write("negative.exr", 64, -1);
+    refused("negative.exr", "negative or non-finite");
+    config.point_starfield = true;
+    EXPECT_TRUE(sirius::render::SessionConfigIssue(config));
+}
+
+TEST(SessionSky, OneLostRayIsCountedAndASecondStopsTheFrame) {
+    // 10240 samples allow one failure at one in ten thousand.
+    struct LosingExecutor final : sirius::backend::TraceStepExecutor {
+        int launches = 0, first = 0, last = 0;
+        std::optional<sirius::core::CameraLaunch> Launch(
+            sirius::core::IMetric& metric, double spin,
+            const sirius::core::CameraRay& camera) override {
+            if (++launches >= first && launches <= last) return std::nullopt;
+            return sirius::core::LaunchCameraRay(metric, spin, camera);
+        }
+        bool Step(sirius::core::Lightray& ray, sirius::core::IMetric& metric,
+                  const sirius::core::IntegratorConfig& config,
+                  sirius::core::Rk45CoupledState& coupled,
+                  sirius::core::Rk45CoupledComparison& comparison) override {
+            return sirius::core::Geodesic::IntegrateStepRk45(ray, &metric, config, &coupled,
+                                                             &comparison);
+        }
+    };
+    const ScopedTemporaryDirectory directory("sirius-lost-ray");
+    auto config = FlatSkyConfig();
+    config.backend = sirius::render::RenderBackend::Vulkan;
+    config.ray_bundles = true;  // Integrate each ray instead of the flat shortcut.
+    config.sky_path = (directory.path() / "uniform.exr").string();
+    ASSERT_NO_FATAL_FAILURE(
+        WriteSky(config.sky_path, 64, 32, [](int, int, int c) { return .25 * (c + 1); }));
+    for (const int samples : {1, 4}) {
+        SCOPED_TRACE(samples);
+        config.samples_per_pixel = samples;
+        config.width = samples == 1 ? 128 : 64;
+        config.height = samples == 1 ? 80 : 40;
+        LosingExecutor one;
+        one.first = one.last = 77;
+        RenderSession session(one, 1, 64);
+        ASSERT_TRUE(session.Configure(config));
+        ASSERT_EQ(session.Execute(), SessionState::Complete) << session.GetErrorMessage();
+        EXPECT_EQ(session.GetFailedSamples(), 1u);
+        EXPECT_EQ(session.GetLostPixels(), samples == 1 ? 1u : 0u);
+        // Losing a ray neither ends its pixel early nor traces it again.
+        EXPECT_EQ(one.launches, config.width * config.height * samples);
+        EXPECT_TRUE(session.GetTileScheduler().AllComplete());
+        const auto pixels = session.GetDisplayBuffer().SnapshotFloatData();
+        int magenta = 0;
+        for (std::size_t i = 0; i < pixels.size(); i += 4) {
+            if (pixels[i] == 1 && pixels[i + 1] == 0 && pixels[i + 2] == 1) {
+                ++magenta;
+                continue;
+            }
+            // Leaving a ray out must not darken the mean of the others.
+            for (std::size_t c = 0; c < 3; ++c)
+                ASSERT_NEAR(pixels[i + c], .25 * (static_cast<double>(c) + 1), 1e-6) << i;
+        }
+        EXPECT_EQ(magenta, samples == 1 ? 1 : 0);
+
+        LosingExecutor two;
+        two.first = 77;
+        two.last = 78;
+        RenderSession stopped(two, 1, 64);
+        ASSERT_TRUE(stopped.Configure(config));
+        EXPECT_EQ(stopped.Execute(), SessionState::Failed);
+        EXPECT_NE(stopped.GetErrorMessage().find("numerical ray failure"), std::string::npos)
+            << stopped.GetErrorMessage();
+        EXPECT_EQ(two.launches, two.last);
+    }
+}
+
+TEST(SessionSky, RefusedDeviceWorkIsNeverALostRay) {
+    // 10240 samples would tolerate one numerical failure.
+    struct StoppingExecutor final : sirius::backend::TraceStepExecutor {
+        std::function<void()> stop;
+        bool aborted = false;
+        int launches = 0;
+        bool Aborted() const override { return aborted; }
+        std::optional<sirius::core::CameraLaunch> Launch(
+            sirius::core::IMetric& metric, double spin,
+            const sirius::core::CameraRay& camera) override {
+            if (++launches >= 77) {
+                stop();
+                return std::nullopt;
+            }
+            return sirius::core::LaunchCameraRay(metric, spin, camera);
+        }
+        bool Step(sirius::core::Lightray& ray, sirius::core::IMetric& metric,
+                  const sirius::core::IntegratorConfig& config,
+                  sirius::core::Rk45CoupledState& coupled,
+                  sirius::core::Rk45CoupledComparison& comparison) override {
+            return sirius::core::Geodesic::IntegrateStepRk45(ray, &metric, config, &coupled,
+                                                             &comparison);
+        }
+    };
+    const ScopedTemporaryDirectory directory("sirius-refused-ray");
+    auto config = FlatSkyConfig();
+    config.backend = sirius::render::RenderBackend::Vulkan;
+    config.ray_bundles = true;  // Integrate each ray instead of the flat shortcut.
+    config.width = 128;
+    config.height = 80;
+    config.sky_path = (directory.path() / "uniform.exr").string();
+    ASSERT_NO_FATAL_FAILURE(WriteSky(config.sky_path, 64, 32, [](int, int, int) { return .5; }));
+    for (const bool cancel : {false, true}) {
+        SCOPED_TRACE(cancel);
+        StoppingExecutor executor;
+        RenderSession session(executor, 1, 64);
+        executor.stop = [&] {
+            if (cancel)
+                session.Cancel();
+            else
+                executor.aborted = true;
+        };
+        ASSERT_TRUE(session.Configure(config));
+        testing::internal::CaptureStderr();
+        const auto state = session.Execute();
+        const auto log = testing::internal::GetCapturedStderr();
+        EXPECT_EQ(state, cancel ? SessionState::Cancelled : SessionState::Failed);
+        EXPECT_EQ(executor.launches, 77);
+        EXPECT_EQ(session.GetFailedSamples(), 0u);
+        EXPECT_EQ(session.GetLostPixels(), 0u);
+        EXPECT_EQ(log.find("Left out a failed ray"), std::string::npos) << log;
+        if (!cancel) {
+            EXPECT_NE(session.GetErrorMessage().find("device work stopped"), std::string::npos)
+                << session.GetErrorMessage();
+        }
+    }
+}
+
+TEST(SkyFrequency, RatioMatchesStaticAndMovingObservers) {
+    using namespace sirius::core;
+    const auto ratio = [](SessionConfig config, double u) {
+        CameraConfig camera;
+        camera.r = config.observer_distance;
+        camera.theta = config.observer_inclination;
+        camera.fov = config.camera_fov;
+        camera.width = camera.height = 4;
+        camera.beta_x = config.camera_beta_forward;
+        const PinholeCamera pinhole(camera);
+        const auto film = pinhole.ProjectFilmForObserver(u, 2);
+        const auto metric = sirius::render::detail::CreateSessionMetric(config);
+        const auto launch = film ? LaunchCameraRay(*metric, 0, film->ray) : std::nullopt;
+        if (!launch) return 0.;
+        return sirius::render::detail::SkyFrequencyRatio(*metric, config, launch->position,
+                                                         launch->tangent)
+            .value_or(0);
+    };
+    auto config = FlatSkyConfig();
+    EXPECT_NEAR(ratio(config, .3), 1, 1e-6);
+    // Motion along the line of sight: sqrt((1 + beta) / (1 - beta)).
+    config.camera_beta_forward = .6;
+    EXPECT_NEAR(ratio(config, 2), 2, 1e-6);
+    config.camera_beta_forward = -.6;
+    EXPECT_NEAR(ratio(config, 2), .5, 1e-6);
+    // An unboosted camera is the Eulerian observer of the horizon-penetrating
+    // chart, which falls inward past the static observer at speed 2M / r. Along
+    // the radial line of sight the static shift 1 / sqrt(1 - 2M / r) gains the
+    // Doppler factor sqrt((1 + 2M / r) / (1 - 2M / r)).
+    config.camera_beta_forward = 0;
+    config.metric_id = MetricId::Schwarzschild;
+    config.black_hole_mass = 1;
+    config.observer_distance = 10;
+    EXPECT_NEAR(ratio(config, 2), std::sqrt(1.2) / .8, 1e-6);
+    // Moving outward at that speed makes the camera static. It then sees
+    // infinity shifted by the same factor in every direction.
+    config.camera_beta_forward = -.2;
+    for (double u : {.4, 2., 3.7}) EXPECT_NEAR(ratio(config, u), 1 / std::sqrt(.8), 1e-6);
+}
+
 TEST(RenderSessionProbe, FullFisheyeMatchesIntegratedRaysAndMasksOnlyBeyondAntipode) {
     const ScopedTemporaryDirectory directory("sirius-fisheye");
     SessionConfig config;
@@ -2280,12 +2533,8 @@ TEST(RenderSessionProbe, CameraShutterResolvesLinearStillsBeforeDisplayAndCancel
 
 TEST(RenderSessionProbe, OrbitCacheSkyFrameMatchesFullEulerianProjection) {
     using namespace sirius::core;
-    using relativity::AxialSkyFrame;
     using sirius::backend::GeodesicTracer;
     EXPECT_EQ(sirius::render::OrbitCache::RequiredBytes(1, 1, 1), 40u);
-    Metric4d invalid{};
-    EXPECT_FALSE(AxialSkyFrame::FromMetric(invalid));
-    EXPECT_FALSE(AxialSkyFrame{}.Rotate({1, 0, 0}, 1, 0));
     std::array<Vec4, 3> seeds{};
     for (int i = 0; i < 3; ++i) seeds[i](i + 1) = 1;
     for (double spin : {-0.999, 0.0, 0.9}) {
@@ -2300,8 +2549,6 @@ TEST(RenderSessionProbe, OrbitCacheSkyFrameMatchesFullEulerianProjection) {
             ASSERT_TRUE(metric.InverseMetric(position, inverse));
             const auto observer = relativity::EulerianObserverFrame(g, inverse, seeds);
             ASSERT_TRUE(observer);
-            const auto frame = AxialSkyFrame::FromMetric(g);
-            ASSERT_TRUE(frame);
             for (const auto& direction :
                  {std::array{0.7, -0.4, 0.1}, std::array{0., 0., -1.}, std::array{-1., 0., 0.}}) {
                 const auto k = relativity::PastDirectedCameraRay(*observer, direction);
@@ -2320,10 +2567,12 @@ TEST(RenderSessionProbe, OrbitCacheSkyFrameMatchesFullEulerianProjection) {
                     const auto reference =
                         GeodesicTracer::ProjectTerminalSky(metric, rotate(position), rotate(*k));
                     ASSERT_TRUE(reference);
-                    const auto sky = frame->Rotate({(*d)(1), (*d)(2), (*d)(3)}, c, s);
-                    ASSERT_TRUE(sky);
+                    // The sky axes share the metric's axial symmetry.
+                    const auto sky = relativity::SphericalSkyFrame::RotateVector(
+                        {(*d)(1), (*d)(2), (*d)(3)}, 1, 0, c, s);
                     for (int i = 1; i <= 3; ++i)
-                        EXPECT_NEAR((*reference)(i), (*sky)(i), 2e-14) << spin << " " << step;
+                        EXPECT_NEAR((*reference)(i), sky[static_cast<std::size_t>(i - 1)], 2e-14)
+                            << spin << " " << step;
                 }
             }
         }
@@ -2356,8 +2605,6 @@ TEST(RenderSessionProbe, OrbitCacheSphericalFrameMatchesRotatedEulerianRays) {
                 ASSERT_TRUE(k);
                 const auto local = GeodesicTracer::ProjectTerminalSky(metric, x, *k);
                 ASSERT_TRUE(local);
-                const auto frame = SphericalSkyFrame::FromEscape(x, *local, metric);
-                ASSERT_TRUE(frame);
                 for (double tilt : {-1.56, -.4, 0., 1.2, 1.56})
                     for (double phi : {-3.1, -.4, 0., .7, 2.4}) {
                         double c = std::cos(tilt), s = std::sin(tilt), u = std::cos(phi),
@@ -2371,11 +2618,12 @@ TEST(RenderSessionProbe, OrbitCacheSphericalFrameMatchesRotatedEulerianRays) {
                         };
                         const auto expected =
                             GeodesicTracer::ProjectTerminalSky(metric, rotate(x), rotate(*k));
-                        const auto actual = frame->Rotate(c, s, u, v);
-                        ASSERT_TRUE(expected && actual);
-                        const auto scale = std::hypot((*actual)(1), (*actual)(2), (*actual)(3));
+                        ASSERT_TRUE(expected);
+                        const auto actual = SphericalSkyFrame::RotateVector(
+                            {(*local)(1), (*local)(2), (*local)(3)}, c, s, u, v);
                         for (int j = 1; j < 4; ++j)
-                            EXPECT_NEAR((*expected)(j), (*actual)(j) / scale, 2e-14);
+                            EXPECT_NEAR((*expected)(j), actual[static_cast<std::size_t>(j - 1)],
+                                        2e-14);
                     }
             }
         }

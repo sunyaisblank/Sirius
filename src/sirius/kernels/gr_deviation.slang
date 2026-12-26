@@ -222,12 +222,17 @@ public void AdvanceJacobiPairAcceptedSegment(
     Vec4Cart endPosition, Vec4Cart endTangent, Real dLambda,
     float M, float a, float Q, float Lambda,
     inout Real4 xiA, inout Real4 VA, inout Real4 xiB, inout Real4 VB) {
-    Real R[4][4][4][4];
-    Real Gamma[4][4][4];
-    Real4 k1XiA, k1VA, k2XiA, k2VA, k3XiA, k3VA, k4XiA, k4VA;
-    Real4 k1XiB, k1VB, k2XiB, k2VB, k3XiB, k3VB, k4XiB, k4VB;
+    // The step order writes every value before its first read. The compiler cannot
+    // see that through the loop, so the zeros keep undefined values out of it.
+    Real R[4][4][4][4] = {};
+    Real Gamma[4][4][4] = {};
+    const Real4 zero = Real4(Real(0.0));
+    Real4 k1XiA = zero, k1VA = zero, k2XiA = zero, k2VA = zero;
+    Real4 k3XiA = zero, k3VA = zero, k4XiA = zero, k4VA = zero;
+    Real4 k1XiB = zero, k1VB = zero, k2XiB = zero, k2VB = zero;
+    Real4 k3XiB = zero, k3VB = zero, k4XiB = zero, k4VB = zero;
 
-    Vec4Cart phaseTangent;
+    Vec4Cart phaseTangent = startTangent;
     [loop] for (int step = 0; step < 8; ++step) {
         if (step == 0 || step == 2 || step == 6) {
             Vec4Cart phasePosition;

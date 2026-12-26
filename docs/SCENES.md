@@ -63,7 +63,7 @@ sirius render --scene scripts/scenes/kerr-hotspot.sirius.json -o 'renders/spot-{
 | `sky.gain`, `sky.rotation_deg` | Brightness and `yaw`, `pitch`, `roll` |
 | `sky.opposite` | `gain`, `rotation_deg` for a two-sheet wormhole |
 | `sky.stars` | Synthetic point catalogue: `count`, `seed`, `min_distance_pc`, `max_distance_pc`, `brightness_scale` |
-| `sky.file` | Reserved. Refused until Sirius can load a chosen sky |
+| `sky.file` | Equirectangular image, twice as wide as high: PNG, JPEG, HDR or EXR. Excludes `sky.stars` |
 | `camera.position` | `radius_M` (50), `inclination_deg` (80), `azimuth_deg` (0) |
 | `camera.roll_deg`, `camera.velocity_c` | Film roll; `right`, `up`, `forward` speeds |
 | `camera.lens` | `type`, `fov_deg`, and for `ThinLens` `focal_length_mm`, `f_number`, `focus_distance_M` |

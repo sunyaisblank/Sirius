@@ -12,6 +12,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <span>
 
 namespace sirius::render {
 
@@ -126,6 +127,15 @@ struct DispatchContinuationResult {
 // Only sample_complete advances the camera sample; exhaustion of the caller's
 // positive per-sample submission bound fails without publishing the region.
 // No device timing is synthesized.
+[[nodiscard]] base::Expected<void> ExecuteDispatchRegions(
+    const DispatchRegion& region, std::span<const CameraSample> samples, BandController& bands,
+    std::uint32_t max_submissions_per_sample,
+    const std::function<base::Expected<DispatchContinuationResult>(
+        const DispatchRegion&, const CameraSample&, int, std::uint32_t)>& submit,
+    const std::function<base::Expected<void>(const DispatchRegion&)>& completed,
+    const std::function<bool()>& should_cancel = {});
+
+// The same with the standard samples of a pixel.
 [[nodiscard]] base::Expected<void> ExecuteDispatchRegions(
     const DispatchRegion& region, int samples_per_pixel, BandController& bands,
     std::uint32_t max_submissions_per_sample,

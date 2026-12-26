@@ -551,14 +551,11 @@ void ReadSky(const Json& value, SiriusConfig& config, const fs::path& directory,
                       {"rotation_deg", R"({"yaw": 30})"},
                       {"opposite", R"({"gain": 0.5})"}},
                      R"({"gain": 0.5})");
-    if (const Json* item = sky.Find("file")) {
+    if (sky.Find("file")) {
         std::string file;
         sky.Text("file", file);
-        Resolve(file, directory, options, "sky.file", sky.Example("file"));
-        // The field is reserved: the renderer still loads only its built-in image.
-        Reject("sky.file",
-               "custom sky images cannot be loaded yet; remove it to use the built-in sky",
-               R"("sky": {"gain": 1})");
+        config.sky_file =
+            Resolve(file, directory, options, "sky.file", sky.Example("file")).string();
     }
     sky.Number("gain", config.observer.sky.gain);
     ReadRotation(sky, config.observer.sky);
@@ -748,6 +745,7 @@ std::string Explain(const std::string& message) {
         {"color modes", "look.color_mode", R"("TrueColor")"},
         {"pointStarfieldConfig", "sky.stars", R"({"count": 20000})"},
         {"rayBundles", "output.ray_bundles", "false"},
+        {"skyFile", "sky.file", R"("sky/milky-way.exr")"},
         {"sky", "sky", R"({"gain": 1})"},
         {"diskOuterM", "disk.outer_radius_M", "20"},
         {"disk heating", "disk.spots", "[]"},
@@ -1218,6 +1216,14 @@ ConvertedScene Convert(const SiriusConfig& base, std::optional<std::string_view>
     }
 
     Ordered sky = {{"gain", observer.sky.gain}};
+    // A configuration's path starts at the working folder, not at the scene.
+    std::vector<fs::path> roots;
+    if (!base.sky_file.empty()) {
+        const auto file = fs::absolute(base.sky_file).lexically_normal();
+        roots.push_back(file.parent_path());
+        sky["file"] = file.string();
+        result.notes.push_back("sky.file must stay in the scene folder or an allowed folder");
+    }
     if (observer.sky.Rotated()) sky["rotation_deg"] = Rotation(observer.sky);
     if (observer.opposite_sky.Active())
         sky["opposite"] = {{"gain", observer.opposite_sky.gain},
@@ -1303,7 +1309,8 @@ ConvertedScene Convert(const SiriusConfig& base, std::optional<std::string_view>
     if (mass != 1) result.notes.push_back(std::format("lengths were divided by the mass {}", mass));
     result.text = scene.dump(2) + "\n";
     // A converted scene must load.
-    if (const auto loaded = ParseScene(result.text, fs::current_path()); !loaded)
+    if (const auto loaded = ParseScene(result.text, fs::current_path(), {std::move(roots)});
+        !loaded)
         throw std::invalid_argument("converted scene does not load: " + loaded.error());
     return result;
 }

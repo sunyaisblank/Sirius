@@ -332,7 +332,7 @@ std::uint64_t RequiredRenderBytes(const RenderDemand& demand) {
     if (demand.exposure) bytes += bounded(pixels) * 40;  // Sum and assembled frame.
     // Stack and tracer per worker, plus its per-sample orbit events.
     bytes += threads * (4 * kMiB + count(demand.samples) * 128);
-    bytes += bounded(demand.sky_texels) * 12;  // RGBA8 and the decoder's copies.
+    bytes += bounded(demand.sky_texels) * 12;  // RGBA8, its pyramid and the decoder's copies.
     bytes += bounded(demand.catalogue_stars) * 128;
     bytes += bounded(demand.orbit_cache_bytes);
     // Margin: a quarter again and 512 MiB for what is not counted.

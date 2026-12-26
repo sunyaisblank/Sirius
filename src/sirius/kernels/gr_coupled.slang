@@ -12,6 +12,9 @@ public static const uint kCoupledDerivativeDomain=2;
 public static const uint kCoupledProjection=3;
 public static const uint kCoupledAboveBudget=4;
 
+// The four-column loops are unrolled so that struct columns take constant
+// indices. AMD driver 26.12.1 returned the central position in X[2].t when the
+// coupled step indexed them dynamically (KernelParity.FourColumnRK4Map...).
 public struct CoupledState {
     public Real4 x;
     public Real4 k;
@@ -56,7 +59,7 @@ public GeodesicStateCart CoupledCentral(CoupledState state) {
 }
 public bool CoupledFinite(CoupledState state) {
     if(!all(isfinite(state.x))||!all(isfinite(state.k))) return false;
-    for(int i=0;i<4;++i) if(!all(isfinite(state.X[i]))||!all(isfinite(state.K[i]))) return false;
+    [ForceUnroll] for(int i=0;i<4;++i) if(!all(isfinite(state.X[i]))||!all(isfinite(state.K[i]))) return false;
     return true;
 }
 public bool CoupledControlRepresented(CoupledControl control) {
@@ -76,11 +79,11 @@ public bool TryCoupledDerivative(CoupledState state,float M,float a,float Q,floa
     if(!TryKerrSchildConnectionJet(CoupledVector(state.x),state.X,M,a,Q,Lambda,
                                   metric,connection)) return false;
     slope.x=state.k;
-    for(int i=0;i<4;++i) slope.X[i]=state.K[i];
+    [ForceUnroll] for(int i=0;i<4;++i) slope.X[i]=state.K[i];
     for(int mu=0;mu<4;++mu) for(int nu=0;nu<4;++nu) for(int rho=0;rho<4;++rho) {
         CoupledJet4 gamma=connection[mu][nu][rho];
         slope.k[mu]-=gamma.value*state.k[nu]*state.k[rho];
-        for(int i=0;i<4;++i) {
+        [ForceUnroll] for(int i=0;i<4;++i) {
             slope.K[i][mu]-=gamma.derivative[i]*state.k[nu]*state.k[rho]+
                 gamma.value*(state.K[i][nu]*state.k[rho]+state.k[nu]*state.K[i][rho]);
         }
@@ -90,7 +93,7 @@ public bool TryCoupledDerivative(CoupledState state,float M,float a,float Q,floa
 public CoupledState CoupledAdd(CoupledState state,CoupledState slope,Real step,Real weight) {
     CoupledState result;
     result.x=state.x+(slope.x*step)*weight;result.k=state.k+(slope.k*step)*weight;
-    for(int i=0;i<4;++i) {
+    [ForceUnroll] for(int i=0;i<4;++i) {
         result.X[i]=state.X[i]+(slope.X[i]*step)*weight;
         result.K[i]=state.K[i]+(slope.K[i]*step)*weight;
     }
@@ -137,7 +140,7 @@ public bool TryCoupledRK4(CoupledState start,Real h,float M,float a,float Q,floa
     increment.dx=CoupledRetainedProduct((s1.x*h+Real(2)*(s2.x*h))+(Real(2)*(s3.x*h)+s4.x*h),sixth);
     Real4 dk=((s1.k*h+Real(2)*(s2.k*h))+(Real(2)*(s3.k*h)+s4.k*h))*sixth;
     finish.x=CoupledAddRetainedIncrement(start.x,increment.dx);finish.k=start.k+dk;
-    for(int i=0;i<4;++i) {
+    [ForceUnroll] for(int i=0;i<4;++i) {
         increment.dX[i]=CoupledRetainedProduct((s1.X[i]*h+Real(2)*(s2.X[i]*h))+
                          (Real(2)*(s3.X[i]*h)+s4.X[i]*h),sixth);
         Real4 dK=((s1.K[i]*h+Real(2)*(s2.K[i]*h))+
@@ -153,7 +156,7 @@ public bool TryCoupledRK4(CoupledState start,Real h,float M,float a,float Q,floa
 public bool TryProjectCoupled(CoupledState input,float M,float a,float Q,float Lambda,
     out CoupledState projected,out Real4 covariantV[4],out int selectedComponent) {
     projected=input;selectedComponent=-1;
-    for(int i=0;i<4;++i) covariantV[i]=Real4(Real(0));
+    [ForceUnroll] for(int i=0;i<4;++i) covariantV[i]=Real4(Real(0));
     if(!CoupledFinite(input)) return false;
     CoupledJet4 metric[4][4];CoupledJet4 connection[4][4][4];
     if(!TryKerrSchildConnectionJet(CoupledVector(input.x),input.X,M,a,Q,Lambda,
@@ -176,7 +179,7 @@ public bool TryProjectCoupled(CoupledState input,float M,float a,float Q,float L
 #endif
     if(!isfinite(denominator)||!isfinite(scale)||!(scale>Real(0))||
        abs(denominator)<=Real(256)*epsilon*scale) return false;
-    for(int i=0;i<4;++i) {
+    [ForceUnroll] for(int i=0;i<4;++i) {
         Real numerator=Real(0);
         for(int mu=0;mu<4;++mu) for(int nu=0;nu<4;++nu) {
             numerator+=metric[mu][nu].derivative[i]*projected.k[mu]*projected.k[nu];
@@ -198,7 +201,7 @@ public bool TryCoupledEndpointError(CoupledState first,Real4 firstV[4],
     ratio=Real(0);
     if(!CoupledControlRepresented(control)||!CoupledFinite(first)||!CoupledFinite(second))
         return false;
-    for(int i=0;i<4;++i) for(int mu=0;mu<4;++mu) {
+    [ForceUnroll] for(int i=0;i<4;++i) for(int mu=0;mu<4;++mu) {
         Real sx=control.variationTolerance*(control.lengthScale+
             max(abs(first.X[i][mu]),abs(second.X[i][mu])));
         Real sv=control.variationTolerance*(control.frequencyScale+

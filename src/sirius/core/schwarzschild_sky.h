@@ -3,6 +3,9 @@
 #include "sirius/core/carlson.h"
 #include "sirius/core/spherical_sky_frame.h"
 
+#include <cmath>
+#include <optional>
+
 namespace sirius::core::relativity {
 
 // Spatial escape data only. No coordinate time or transported beam is implied.

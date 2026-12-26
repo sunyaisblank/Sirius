@@ -219,6 +219,10 @@ These are the defaults; omitted fields retain them. `starCount` admits 1 through
 truncates JSON numbers. Distances must be finite, with a minimum of at least
 0.1 parsec and a strictly greater maximum. Brightness must be finite and between
 0 and 1,000,000. Non-default catalogue controls require `pointStarfield: true`.
+
+`skyFile`, or `--sky <file>`, replaces the bundled Milky Way texture with an
+equirectangular PNG, JPEG, HDR or EXR image twice as wide as high. PNG and JPEG
+are read as sRGB, HDR and EXR as linear light.
 The session logs the actual catalogue count, brightness, seed and distance range.
 
 ## Finish a task

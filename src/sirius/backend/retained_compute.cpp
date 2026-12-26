@@ -550,6 +550,7 @@ base::Expected<void> RetainedCompute::Dispatch(Stage& stage, std::size_t active_
         submission_feedback_.maximum_one_row_ms = observed->submit_wait_ms;
         submission_feedback_.maximum_one_row_stage = stage.kind;
     }
+    ObserveSafety(*observed, active_rows, stage.kind);
     if (dispatch_target_ms_ > 0 && observed->submit_wait_ms > dispatch_target_ms_)
         ++stage.stats.target_overshoots;
     return ReadOutput(stage, active_rows);
@@ -578,6 +579,43 @@ void RetainedCompute::ObserveReadback(Stage& stage, std::size_t active_rows) {
     for (std::size_t row = 0; row < active_rows; ++row) {
         const auto flag = stage.output[row * stride + (camera ? 3 : 0)];
         ++stage.stats.completion_flag_counts[flag == 0 ? 0 : (flag == one ? 1 : 2)];
+    }
+}
+
+// A shared pair has no stage: it is reducible, so it is never a one-row maximum.
+void RetainedCompute::ObserveSafety(const DispatchTiming& timing, std::size_t rows,
+                                    std::optional<KernelStage> stage) {
+    auto& feedback = submission_feedback_;
+    const double governed = GovernedSubmissionMs(timing);
+    if (governed >= feedback.safety_peak_ms) {
+        feedback.safety_peak_ms = governed;
+        feedback.safety_peak_rows = rows;
+    }
+    if (stage && rows == 1 && governed >= feedback.safety_one_row_ms) {
+        feedback.safety_one_row_ms = governed;
+        feedback.safety_one_row_host_ms = timing.submit_wait_ms;
+        feedback.safety_one_row_stage = stage;
+    }
+}
+
+void RetainedCompute::SubmissionFeedback::Merge(const SubmissionFeedback& later) {
+    if (later.peak_ms >= peak_ms) {
+        peak_ms = later.peak_ms;
+        peak_rows = later.peak_rows;
+    }
+    maximum_rows = std::max(maximum_rows, later.maximum_rows);
+    if (later.maximum_one_row_stage && later.maximum_one_row_ms >= maximum_one_row_ms) {
+        maximum_one_row_ms = later.maximum_one_row_ms;
+        maximum_one_row_stage = later.maximum_one_row_stage;
+    }
+    if (later.safety_peak_ms >= safety_peak_ms) {
+        safety_peak_ms = later.safety_peak_ms;
+        safety_peak_rows = later.safety_peak_rows;
+    }
+    if (later.safety_one_row_stage && later.safety_one_row_ms >= safety_one_row_ms) {
+        safety_one_row_ms = later.safety_one_row_ms;
+        safety_one_row_host_ms = later.safety_one_row_host_ms;
+        safety_one_row_stage = later.safety_one_row_stage;
     }
 }
 
@@ -864,6 +902,7 @@ base::Expected<void> RetainedCompute::DispatchPair(Stage& first, std::size_t fir
         submission_feedback_.peak_rows = rows;
     }
     submission_feedback_.maximum_rows = std::max(submission_feedback_.maximum_rows, rows);
+    ObserveSafety(timing, rows);
     return {};
 }
 

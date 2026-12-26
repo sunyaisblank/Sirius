@@ -83,14 +83,14 @@ void BandController::UpdateSoftSizing(std::int64_t dispatched_pixels, double mea
 }
 
 Expected<void> ExecuteDispatchRegions(
-    const DispatchRegion& logical_region, int samples_per_pixel, BandController& bands,
-    std::uint32_t max_submissions_per_sample,
+    const DispatchRegion& logical_region, std::span<const CameraSample> samples,
+    BandController& bands, std::uint32_t max_submissions_per_sample,
     const std::function<Expected<DispatchContinuationResult>(
         const DispatchRegion&, const CameraSample&, int, std::uint32_t)>& submit,
     const std::function<Expected<void>(const DispatchRegion&)>& completed,
     const std::function<bool()>& should_cancel) {
     SIRIUS_PRE(logical_region.width > 0 && logical_region.height > 0);
-    SIRIUS_PRE(samples_per_pixel >= 1 && samples_per_pixel <= 4096);
+    SIRIUS_PRE(!samples.empty());
     if (max_submissions_per_sample == 0) {
         return Fail(ErrorDomain::kDevice, "govern Vulkan dispatch",
                     "per-sample submission bound must be positive");
@@ -113,8 +113,7 @@ Expected<void> ExecuteDispatchRegions(
         double peak_measured_ms = 0.0;
         bool retry_smaller = false;
         std::optional<base::Error> sample_error;
-        ForEachCameraSample(samples_per_pixel, [&](const CameraSample& sample) {
-            if (sample_error.has_value() || retry_smaller) return;
+        const auto run_sample = [&](const CameraSample& sample) {
             for (std::uint32_t ordinal = 0; ordinal < max_submissions_per_sample; ++ordinal) {
                 if (should_cancel && should_cancel()) {
                     sample_error =
@@ -155,7 +154,11 @@ Expected<void> ExecuteDispatchRegions(
                             "without completion",
                             sample_index, region.x, region.y, region.width, region.height,
                             max_submissions_per_sample)};
-        });
+        };
+        for (const auto& sample : samples) {
+            run_sample(sample);
+            if (sample_error.has_value() || retry_smaller) break;
+        }
         if (sample_error.has_value()) {
             return std::unexpected(std::move(*sample_error));
         }
@@ -172,6 +175,22 @@ Expected<void> ExecuteDispatchRegions(
         }
     }
     return {};
+}
+
+Expected<void> ExecuteDispatchRegions(
+    const DispatchRegion& logical_region, int samples_per_pixel, BandController& bands,
+    std::uint32_t max_submissions_per_sample,
+    const std::function<Expected<DispatchContinuationResult>(
+        const DispatchRegion&, const CameraSample&, int, std::uint32_t)>& submit,
+    const std::function<Expected<void>(const DispatchRegion&)>& completed,
+    const std::function<bool()>& should_cancel) {
+    SIRIUS_PRE(samples_per_pixel >= 1 && samples_per_pixel <= 4096);
+    std::vector<CameraSample> samples;
+    samples.reserve(static_cast<std::size_t>(samples_per_pixel));
+    ForEachCameraSample(samples_per_pixel,
+                        [&](const CameraSample& sample) { samples.push_back(sample); });
+    return ExecuteDispatchRegions(logical_region, samples, bands, max_submissions_per_sample,
+                                  submit, completed, should_cancel);
 }
 
 Expected<void> ExecuteDispatchRegions(

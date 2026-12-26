@@ -16,6 +16,7 @@
 #include <array>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -50,6 +51,25 @@ TEST(DispatchGovernor, FirstBandUsesTheMinimumFullWidthRowBeforeMeasurement) {
     BandController fp64_limited(64, 500.0, 1, 64);
     for (int i = 0; i < 8; ++i) fp64_limited.Record(64, 0.001);
     EXPECT_EQ(fp64_limited.NextRows(64, 64), 1);
+}
+
+TEST(DispatchGovernor, HostTimeDecidesWithoutAPossibleDeviceTime) {
+    using sirius::backend::DispatchTiming;
+    using sirius::backend::GovernedSubmissionMs;
+    const auto governed = [](double host, std::optional<double> device) {
+        DispatchTiming timing;
+        timing.submit_wait_ms = host;
+        timing.device_ms = device;
+        return GovernedSubmissionMs(timing);
+    };
+    EXPECT_EQ(governed(2500, 40), 40);
+    EXPECT_EQ(governed(2500, 2400), 2400);
+    EXPECT_EQ(governed(2500, 2500), 2500);
+    // The device span lies inside the host interval and work takes some time.
+    for (const double impossible : {0., -1., 2501., std::numeric_limits<double>::infinity(),
+                                    std::numeric_limits<double>::quiet_NaN()})
+        EXPECT_EQ(governed(2500, impossible), 2500) << impossible;
+    EXPECT_EQ(governed(2500, std::nullopt), 2500);
 }
 
 TEST(DispatchGovernor, ExpensivePrecisionAndBundleWorkloadsUseTheStrictPhysicalFootprint) {

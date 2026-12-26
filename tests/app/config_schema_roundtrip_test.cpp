@@ -11,6 +11,15 @@
 
 namespace sirius::app::test {
 
+TEST(ConfigSchema, SkyFileIsWrittenOnlyWhenChosen) {
+    SiriusConfig config;
+    EXPECT_FALSE(nlohmann::json(config).contains("skyFile"));
+    config.sky_file = "skies/chosen.exr";
+    const nlohmann::json json = config;
+    EXPECT_EQ(json.at("skyFile"), "skies/chosen.exr");
+    EXPECT_EQ(json.get<SiriusConfig>().sky_file, "skies/chosen.exr");
+}
+
 TEST(ConfigSchema, DefaultsRoundTripThroughJson) {
     SiriusConfig original = SiriusConfig::Defaults();
     original.metric.name = "Kerr";

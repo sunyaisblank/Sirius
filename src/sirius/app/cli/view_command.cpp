@@ -236,21 +236,13 @@ void FramebufferSizeCallback(GLFWwindow* /*window*/, int /*width*/, int /*height
     // Handled in the main loop via glfwGetFramebufferSize.
 }
 
-// Width times height from the PNG header of the sky image, for admission.
-// Zero when it cannot be read; the session then reports the missing file.
-std::uint64_t SkyTexels() {
+// Admission cost of the sky the view will load. Zero when it cannot be read; the
+// session then reports the missing file.
+std::uint64_t SkyTexels(const SiriusConfig& config) {
+    if (config.point_starfield) return 0;
+    if (!config.sky_file.empty()) return render::SkyAdmissionTexels(config.sky_file);
     const auto path = base::ResolveResource("assets/Starfield.png");
-    if (!path) return 0;
-    std::ifstream file(*path, std::ios::binary);
-    std::array<char, 24> header{};
-    if (!file.read(header.data(), header.size())) return 0;
-    const auto big_endian = [&header](std::size_t at) {
-        std::uint64_t value = 0;
-        for (std::size_t i = at; i < at + 4; ++i)
-            value = (value << 8) | static_cast<unsigned char>(header[i]);
-        return value;
-    };
-    return big_endian(16) * big_endian(20);
+    return path ? render::SkyAdmissionTexels(path->string()) : 0;
 }
 
 // F5: write the live view and say how to render it.
@@ -292,6 +284,7 @@ std::string ViewCommand::Usage() const {
        << "  --inclination <deg> Observer inclination (default: 90)\n"
        << "  --lens <name>       Pinhole, ThinLens, Fisheye or Equirectangular\n"
        << "  --fov <deg>         Field of view (default: 60)\n"
+       << "  --sky <file>        Sky image, twice as wide as high\n"
        << "  --no-disk           Disable accretion disk\n"
        << "  --jets              Decline: covariant jet transfer is not represented\n"
        << "  --cpu                Pin the CPU render path\n"
@@ -322,6 +315,8 @@ bool ViewCommand::ParseArgs(const std::vector<std::string>& args, const GlobalOp
                 ApplyCompatibleLensDefaults(config.observer);
             } else if (arg == "--fov") {
                 config.observer.fov = ParseDouble(RequireValue(args, i, arg));
+            } else if (arg == "--sky") {
+                config.sky_file = RequireValue(args, i, arg);
             } else if (arg == "--no-disk") {
                 config.disk_enabled = false;
             } else if (arg == "--jets") {
@@ -398,7 +393,7 @@ int ViewCommand::Execute(const std::vector<std::string>& args, const GlobalOptio
         resolved.thread_count = ViewerThreads(std::thread::hardware_concurrency());
     }
 #if defined(_WIN32)
-    if (const int refused = base::AdmitRender(ViewerRenderDemand(resolved, SkyTexels())))
+    if (const int refused = base::AdmitRender(ViewerRenderDemand(resolved, SkyTexels(config))))
         return refused;
 #endif
     if (!glfwInit()) {

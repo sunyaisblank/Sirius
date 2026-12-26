@@ -3,7 +3,6 @@
 // in render_session.cpp.
 
 #include "sirius/core/camera_launch.h"
-#include "sirius/core/constants.h"
 #include "sirius/core/ellis_sky.h"
 #include "sirius/core/kerr_image.h"
 #include "sirius/core/metrics/kerr_schild_family.h"
@@ -22,10 +21,13 @@
 #include <cmath>
 #include <cstdint>
 #include <format>
+#include <iostream>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace sirius::render {
@@ -34,7 +36,6 @@ using backend::GeodesicTracer;
 using backend::TraceResult;
 using core::CameraRay;
 using core::Vec4;
-namespace math = core::constants::math;
 
 // =============================================================================
 // Pixel shading helpers (unified for single- and multi-threaded paths).
@@ -184,38 +185,150 @@ std::optional<RenderSession::PixelResult> RenderSession::ShadeDiskEvent(
     return result;
 }
 
-bool RenderSession::StoreOrbitSky(OrbitCache::Sample& sample, const TraceResult& result) const {
-    if (result.terminal_chart != TraceResult::TerminalChart::MetricNative) return false;
-    const auto& d = result.final_direction;
-    if (orbit_key_->metric == core::MetricId::MorrisThorne) {
-        // The Ellis spatial metric is conformally Cartesian. The tracer
-        // already applied the opposite sheet's radial reflection, which
-        // commutes with rotating both its normal and the ray.
-        const bool opposite = result.asymptotic_sheet == TraceResult::AsymptoticSheet::Opposite;
-        if (opposite && orbit_key_->topology != WormholeTopology::TwoSheet) return false;
-        sample.scale =
-            opposite ? OrbitCache::Sample::kOppositeSheet : OrbitCache::Sample::kObserverSheet;
-        const double norm = std::hypot(d(1), d(2), d(3));
-        if (!(norm > 0) || !std::isfinite(norm)) return false;
-        std::construct_at(&sample.ellis, std::array{d(1) / norm, d(2) / norm, d(3) / norm});
-    } else if (orbit_key_->spherical) {
-        const auto* family = dynamic_cast<const core::KerrSchildFamily*>(metric_.get());
-        if (!family) return false;
-        const auto frame =
-            core::relativity::SphericalSkyFrame::FromEscape(result.final_position, d, *family);
-        if (!frame) return false;
-        sample.scale = frame->h;
-        std::construct_at(&sample.sphere, frame->axes);
+namespace detail {
+
+std::optional<double> SkyFrequencyRatio(core::IMetric& metric, const SessionConfig& config,
+                                        const Vec4& position, const Vec4& tangent) {
+    double source = 0;
+    if (config.metric_id == core::MetricId::Alcubierre || config.cosmological_constant != 0) {
+        if (!GeodesicTracer::ProjectTerminalSky(metric, position, tangent, &source))
+            return std::nullopt;
     } else {
-        core::Metric4d metric;
+        core::Metric4d g;
         core::Tensor<core::Dual<double>, 4, 4, 4> derivatives;
-        metric_->Evaluate(result.final_position, metric, derivatives);
-        const auto frame = core::relativity::AxialSkyFrame::FromMetric(metric);
-        if (!frame) return false;
-        sample.scale = frame->scale;
-        sample.sky = {{d(1), d(2), d(3)}, frame->shear};
+        metric.Evaluate(position, g, derivatives);
+        for (int mu = 0; mu < 4; ++mu) source += g(0, mu).real * tangent(mu);
     }
+    // The camera measures unit frequency along every launched ray.
+    const double ratio = 1 / source;
+    if (!(ratio > 0) || !std::isfinite(ratio)) return std::nullopt;
+    return ratio;
+}
+
+std::optional<SkyVector> UnitSkyDirection(const Vec4& direction) {
+    return UnitSkyVector({direction(1), direction(2), direction(3)});
+}
+
+std::optional<std::optional<SkyArrival>> ClosedFormSky(core::IMetric& metric,
+                                                       const SessionConfig& config,
+                                                       double escape_radius, const Vec4& position,
+                                                       const Vec4& tangent) {
+    using Fate = std::optional<SkyArrival>;
+    const auto arrive = [](const Vec4& direction, bool opposite = false) -> std::optional<Fate> {
+        const auto unit = UnitSkyDirection(direction);
+        if (!unit) return std::nullopt;
+        return Fate(SkyArrival{.direction = *unit, .opposite = opposite});
+    };
+    switch (config.metric_id) {
+        case core::MetricId::Minkowski:
+            return arrive(tangent);
+        case core::MetricId::Schwarzschild: {
+            const auto sky = core::relativity::SchwarzschildFiniteSky(
+                position, tangent, config.black_hole_mass, escape_radius);
+            if (!sky) return std::nullopt;
+            if (sky->captured) return std::optional<Fate>(std::in_place);
+            return arrive(sky->direction);
+        }
+        case core::MetricId::Kerr: {
+            const auto event = core::relativity::KerrFiniteImage(
+                position, tangent, config.black_hole_mass, config.black_hole_spin, escape_radius, 0,
+                0, nullptr, core::relativity::KerrDiskTime::Stationary);
+            if (!event) return std::nullopt;
+            if (event->kind != core::relativity::KerrImageEvent::Kind::Sky)
+                return std::optional<Fate>(std::in_place);
+            const auto direction =
+                GeodesicTracer::ProjectTerminalSky(metric, event->position, event->tangent);
+            if (!direction) return std::nullopt;
+            return arrive(*direction);
+        }
+        case core::MetricId::MorrisThorne: {
+            const auto sky = core::relativity::EllisFiniteSky(position, tangent,
+                                                              config.throat_radius, escape_radius);
+            if (!sky) return std::nullopt;
+            if (sky->opposite && config.wormhole_topology == WormholeTopology::OneSheetCapture)
+                return std::optional<Fate>(std::in_place);
+            return arrive(sky->direction, sky->opposite);
+        }
+        default:
+            return std::nullopt;
+    }
+}
+
+}  // namespace detail
+
+// A sample that never reached a surface or a sky must not enter the mean as
+// black. Leave it out, count it, and stop once more than a few are lost.
+bool RenderSession::TolerateFailedSample(int x, int y, int sample,
+                                         const std::string& reason) const {
+    const auto total = static_cast<std::uint64_t>(config_.width) * RenderHeight() *
+                       static_cast<std::uint64_t>(config_.samples_per_pixel);
+    const auto failed = failed_samples_.fetch_add(1, std::memory_order_relaxed) + 1;
+    if (failed > total / kSamplesPerToleratedFailure) return false;
+    if (failed == 1)
+        std::clog << std::format("[Session] Left out a failed ray at pixel ({}, {}), sample {}: {}",
+                                 x, y, sample, reason)
+                  << std::endl;
     return true;
+}
+
+std::optional<detail::SkyVector> RenderSession::ProbeSky(double film_x, double film_y,
+                                                         const CameraSample& pupil, bool opposite,
+                                                         GeodesicTracer* tracer) const {
+    const auto film =
+        camera_->ProjectFilmForObserver(film_x, film_y, pupil.pupil_u, pupil.pupil_v, film_roll_);
+    if (!film || !film->ray.active) return std::nullopt;
+    Vec4 position = fixed_launch_position_;
+    std::optional<Vec4> tangent;
+    if (fixed_launch_frame_) {
+        const auto& n = film->ray.direction;
+        tangent = core::relativity::PastDirectedCameraRay(*fixed_launch_frame_, {n(1), n(2), n(3)});
+    } else if (const auto launch = core::LaunchCameraRay(
+                   *metric_, config_.black_hole_spin * config_.black_hole_mass, film->ray)) {
+        position = launch->position;
+        tangent = launch->tangent;
+    }
+    if (!tangent || !((*tangent)(0) < 0)) return std::nullopt;
+    if (const auto end = detail::ClosedFormSky(*metric_, config_, tracer->GetConfig().escape_radius,
+                                               position, *tangent)) {
+        if (!*end || (*end)->opposite != opposite) return std::nullopt;
+        return (*end)->direction;
+    }
+    // Every spacetime on the retained device has a closed form, so a declined
+    // ray there only costs its half of the footprint.
+    if (external_step_executor_) return std::nullopt;
+    const auto traced = tracer->Trace(film->ray);
+    if (traced.cancelled || traced.numerical_failure ||
+        traced.outcome != TraceResult::Outcome::Escaped ||
+        (traced.asymptotic_sheet == TraceResult::AsymptoticSheet::Opposite) != opposite)
+        return std::nullopt;
+    return detail::UnitSkyDirection(traced.final_direction);
+}
+
+RenderSession::PixelResult RenderSession::ShadeSkyEvent(const OrbitCache::Sample& sample,
+                                                        const OrbitPose& pose,
+                                                        const OrbitCache::Foreground* layer) const {
+    SIRIUS_ASSERT(sky_image_);
+    const auto& event = sample.sky;
+    const bool opposite = detail::PackedSkyFootprint::Opposite(event.footprint);
+    auto footprint = detail::PackedSkyFootprint::Unpack(event.direction, event.footprint);
+    // A scene symmetry turns the terminal event and the camera together. The
+    // sky axes turn with every isometry of the metric, so the measured
+    // direction rotates as an ordinary vector and the frequency is unchanged.
+    const auto turn = [&](const detail::SkyVector& v) {
+        return core::relativity::SphericalSkyFrame::RotateVector(
+            v, pose.tilt_cosine, pose.tilt_sine, pose.cosine, pose.sine, pose.roll);
+    };
+    footprint.axis = turn(footprint.axis);
+    const auto rgb = detail::ShadeSky(*sky_image_, opposite ? pose.opposite_sky : pose.sky,
+                                      turn(event.direction), sample.scale, footprint);
+    PixelResult pixel{rgb[0], rgb[1], rgb[2]};
+    if (layer) {
+        const float transmission = std::exp(-layer->depth);
+        pixel.r = pixel.r * transmission + layer->rgb[0];
+        pixel.g = pixel.g * transmission + layer->rgb[1];
+        pixel.b = pixel.b * transmission + layer->rgb[2];
+    }
+    return pixel;
 }
 
 bool RenderSession::ResolveOrbitSample(const OrbitCache::Sample& sample, const OrbitPose& pose,
@@ -231,46 +344,9 @@ bool RenderSession::ResolveOrbitSample(const OrbitCache::Sample& sample, const O
         pixel = {sample.rgb[0], sample.rgb[1], sample.rgb[2]};
         return true;
     }
-    std::optional<Vec4> direction;
-    if (orbit_key_->metric == core::MetricId::MorrisThorne) {
-        const auto v = core::relativity::SphericalSkyFrame::RotateVector(
-            sample.ellis, pose.tilt_cosine, pose.tilt_sine, pose.cosine, pose.sine, pose.roll);
-        direction.emplace();
-        for (int i = 0; i < 3; ++i) (*direction)(i + 1) = v[i];
-    } else if (orbit_key_->spherical) {
-        const core::relativity::SphericalSkyFrame frame{sample.scale, sample.sphere};
-        direction =
-            frame.Rotate(pose.tilt_cosine, pose.tilt_sine, pose.cosine, pose.sine, pose.roll);
-    } else {
-        const core::relativity::AxialSkyFrame frame{sample.sky.shear, sample.scale};
-        direction = frame.Rotate(sample.sky.direction, pose.cosine, pose.sine);
-    }
-    if (!direction) return false;
-    const bool opposite = orbit_key_->metric == core::MetricId::MorrisThorne &&
-                          sample.scale == OrbitCache::Sample::kOppositeSheet;
-    const auto& sky = opposite ? pose.opposite_sky : pose.sky;
-    SampleStarfield(sky, *direction, pixel.r, pixel.g, pixel.b);
-    if (layer) {
-        const float transmission = std::exp(-layer->depth);
-        pixel.r = pixel.r * transmission + layer->rgb[0];
-        pixel.g = pixel.g * transmission + layer->rgb[1];
-        pixel.b = pixel.b * transmission + layer->rgb[2];
-    }
+    if (!(sample.scale > 0)) return false;
+    pixel = ShadeSkyEvent(sample, pose, layer);
     return true;
-}
-
-RenderSession::PixelResult RenderSession::ShadeEscaped(const TraceResult& result) const {
-    PixelResult px;
-    if (config_.point_starfield && star_index_ && star_index_->Size() > 0) {
-        SampleStarfieldPoints(result, px.r, px.g, px.b);
-    } else {
-        const auto& sky = result.asymptotic_sheet == TraceResult::AsymptoticSheet::Opposite
-                              ? opposite_sky_
-                              : sky_;
-        SampleStarfield(sky, result.final_direction, px.r, px.g, px.b);
-    }
-
-    return px;
 }
 
 namespace {
@@ -542,6 +618,23 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
     std::optional<base::Error> sample_error;
     int sample_index = 0;
     const bool physical_point_detector = UsesPhysicalPointDetector();
+    // Physical point stars integrate their own footprints in whole blocks. Every
+    // other scene shades one pixel, after all its rays show how the sky varies.
+    const bool deferred = !physical_point_detector;
+    const bool texture_sky = !config_.point_starfield;
+    SIRIUS_ASSERT(!deferred || (width == 1 && height == 1));
+    auto& pending = result.pending;
+    if (deferred) pending.assign(static_cast<std::size_t>(config_.samples_per_pixel), {});
+    using OrbitSlot = std::pair<OrbitCache::Sample*, OrbitCache::Foreground*>;
+    const auto orbit_slot = [&](int sample) -> OrbitSlot {
+        if (scratch)
+            return {&scratch->samples[sample],
+                    scratch->foreground ? &scratch->foreground[sample] : nullptr};
+        if (!orbit_) return {};
+        const auto pixel = static_cast<std::size_t>(y) * config_.width + x;
+        const auto offset = pixel * config_.samples_per_pixel + sample;
+        return {&orbit_samples_[offset], orbit_key_->volume ? &orbit_foreground_[offset] : nullptr};
+    };
     const bool certify_dark_capture =
         !config_.ray_bundles && !config_.point_starfield &&
         ((config_.backend == RenderBackend::Cpu &&
@@ -632,26 +725,24 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                                          std::format("pixel ({}, {}), sample {}: {}", px_coord,
                                                      py_coord, current_sample, reason));
                 };
+                // A lost ray costs one sample. Setup errors still stop the frame.
+                const auto lose_sample = [&](const std::string& reason) {
+                    // A refused ray also looks like a failed one. Never count it.
+                    if (external_step_executor_ && external_step_executor_->Aborted())
+                        return fail_sample("device work stopped before the ray finished");
+                    if (IsStopping()) return fail_sample("render cancelled");
+                    if (!deferred ||
+                        !TolerateFailedSample(px_coord, py_coord, current_sample, reason))
+                        return fail_sample(reason);
+                    pending[current_sample].failed = true;
+                };
                 if (IsStopping()) {
                     fail_sample("render cancelled");
                     return;
                 }
-                OrbitCache::Sample* slot = nullptr;
-                OrbitCache::Foreground* layer = nullptr;
-                if (scratch) {
-                    slot = &scratch->samples[current_sample];
-                    *slot = {};
-                    if (scratch->foreground) {
-                        layer = &scratch->foreground[current_sample];
-                        *layer = {};
-                    }
-                } else if (orbit_) {
-                    const auto pixel =
-                        static_cast<std::size_t>(py_coord) * config_.width + px_coord;
-                    const auto offset = pixel * config_.samples_per_pixel + current_sample;
-                    slot = &orbit_samples_[offset];
-                    if (orbit_key_->volume) layer = &orbit_foreground_[offset];
-                }
+                const auto [slot, layer] = deferred ? orbit_slot(current_sample) : OrbitSlot{};
+                if (slot) *slot = {};
+                if (layer) *layer = {};
                 const bool timed_disk =
                     config_.HasDiskClock() || (slot && config_.cache_disk_events);
                 const auto projection =
@@ -669,6 +760,9 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                 // infinity map. Their surface/volume contributions still finish before
                 // an outward vacuum handoff can succeed.
                 TraceResult trace_result;
+                // An event and tangent on the ray, for its frequency at the source.
+                Vec4 ray_position{};
+                std::optional<Vec4> ray_tangent;
                 if (probe_workers_) {
                     auto traced = probe_workers_->Execute(std::span(&camera_ray, 1));
                     if (!traced) {
@@ -704,6 +798,8 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                         fail_sample("invalid camera launch");
                         return;
                     }
+                    ray_position = position;
+                    ray_tangent = tangent;
                     if (separated_sky_ && config_.enable_volumetric_disk) {
                         auto volume = tracer->TraceKerrVolumeImage(position, *tangent);
                         trace_result = volume ? std::move(*volume) : tracer->Trace(camera_ray);
@@ -810,7 +906,7 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                         trace_result.coupled_failure == core::CoupledStepFailure::WorkLimit
                             ? "ray work limit exhausted"
                             : "numerical ray failure";
-                    fail_sample(std::format(
+                    lose_sample(std::format(
                         "{} (coupled failure: {}, integrator termination: {}, attempts: {}, "
                         "accepted affine distance: {})",
                         reason, core::CoupledStepFailureName(trace_result.coupled_failure),
@@ -821,13 +917,13 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                 if (trace_result.outcome == TraceResult::Outcome::Escaped) {
                     for (int component = 0; component < 4; ++component) {
                         if (!std::isfinite(trace_result.final_direction(component))) {
-                            fail_sample("non-finite escaped direction");
+                            lose_sample("non-finite escaped direction");
                             return;
                         }
                     }
                 }
                 if (trace_result.volumetric_hit && !std::isfinite(trace_result.optical_depth)) {
-                    fail_sample("non-finite optical depth");
+                    lose_sample("non-finite optical depth");
                     return;
                 }
 
@@ -877,26 +973,33 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                     }
 
                     case TraceResult::Outcome::Escaped: {
-                        if (!physical_point_detector) {
-                            PixelResult esc;
-                            if (slot) {
-                                if (!StoreOrbitSky(*slot, trace_result))
-                                    return fail_sample("invalid orbit sky frame");
-                                if (layer && trace_result.volumetric_hit) {
-                                    layer->depth = trace_result.optical_depth;
-                                    for (int i = 0; i < 3; ++i)
-                                        layer->rgb[i] = trace_result.volumetric_emission[i];
-                                }
-                                if (!ResolveOrbitSample(*slot, FirstOrbitPose(py_coord), esc,
-                                                        layer))
-                                    return fail_sample("invalid orbit sky projection");
-                            } else {
-                                esc = ShadeEscaped(trace_result);
+                        if (texture_sky) {
+                            if (!ray_tangent && trace_result.terminal_chart ==
+                                                    TraceResult::TerminalChart::MetricNative) {
+                                ray_position = trace_result.final_position;
+                                ray_tangent = trace_result.final_tangent;
                             }
-                            sr = esc.r;
-                            sg = esc.g;
-                            sb = esc.b;
+                            const auto direction =
+                                detail::UnitSkyDirection(trace_result.final_direction);
+                            const auto ratio =
+                                ray_tangent ? detail::SkyFrequencyRatio(*metric_, config_,
+                                                                        ray_position, *ray_tangent)
+                                            : std::nullopt;
+                            if (!direction || !ratio) return lose_sample("invalid sky event");
+                            auto& entry = pending[current_sample];
+                            entry.arrival = {*direction, *ratio,
+                                             trace_result.asymptotic_sheet ==
+                                                 TraceResult::AsymptoticSheet::Opposite};
+                            entry.sky = true;
+                            entry.film = sample;
+                            if (trace_result.volumetric_hit) {
+                                entry.layer.depth = std::max(trace_result.optical_depth, 0.0f);
+                                for (int i = 0; i < 3; ++i)
+                                    entry.layer.rgb[i] = trace_result.volumetric_emission[i];
+                            }
+                            return;
                         }
+                        if (deferred) SampleStarfieldPoints(trace_result, sr, sg, sb);
                         break;
                     }
 
@@ -904,7 +1007,7 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                         // An unfinished ray has no terminal background to compose
                         // with accumulated volume emission, even if its producer
                         // omitted the numerical-failure flag.
-                        fail_sample("ray work limit exhausted");
+                        lose_sample("ray work limit exhausted");
                         return;
                     default:
                         SIRIUS_ASSERT(false);
@@ -917,8 +1020,8 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                 // Volumetric transfer composes with the terminal surface/background;
                 // it is not a terminal ray outcome. Apply I = I_bg exp(-tau) + I_vol
                 // after shading the actual fate of the central ray.
-                // Cached escapes already composed the foreground during replay.
-                if (trace_result.volumetric_hit && !(slot && slot->scale > 0)) {
+                // Texture skies compose theirs when the whole pixel is shaded.
+                if (trace_result.volumetric_hit) {
                     PixelResult volume = ShadeDiskHit(trace_result);
                     const float transmission =
                         std::exp(-std::max(trace_result.optical_depth, 0.0f));
@@ -933,9 +1036,13 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
                     sb += static_cast<float>(shared->samples[pixel_index].rgb[2]);
                 }
 
-                if (slot && slot->scale == 0) slot->rgb = {sr, sg, sb};
                 if (!std::isfinite(sr) || !std::isfinite(sg) || !std::isfinite(sb)) {
-                    fail_sample("non-finite sample radiance");
+                    lose_sample("non-finite sample radiance");
+                    return;
+                }
+                if (slot && slot->scale == 0) slot->rgb = {sr, sg, sb};
+                if (deferred) {
+                    pending[current_sample].rgb = {sr, sg, sb};
                     return;
                 }
                 auto& accumulated = result.pixels[pixel_index];
@@ -952,6 +1059,68 @@ base::Expected<void> RenderSession::ShadeBlock(int x, int y, int width, int heig
         }
     });
     if (sample_error) return std::unexpected(std::move(*sample_error));
+    if (deferred) {
+        if (IsStopping())
+            return base::Fail(base::ErrorDomain::kPhysics, "shade pixel", "render cancelled");
+        const OrbitPose still{.azimuth = 0,
+                              .time = config_.observer_time_m,
+                              .cosine = 1,
+                              .sine = 0,
+                              .weight = 1,
+                              .sky = sky_,
+                              .opposite_sky = opposite_sky_,
+                              .temperature_scale = config_.disk_temperature_scale};
+        PixelResult sum{};
+        int valid = 0;
+        for (int j = 0; j < samples_taken; ++j) {
+            const auto& entry = pending[static_cast<std::size_t>(j)];
+            const auto [slot, layer] = orbit_slot(j);
+            if (entry.failed) {
+                if (slot) {
+                    *slot = {};
+                    slot->scale = OrbitCache::Sample::kFailed;
+                }
+                continue;
+            }
+            auto value = entry.rgb;
+            if (entry.sky) {
+                const auto& arrival = entry.arrival;
+                const auto find = [&](std::size_t k) -> const detail::SkyVector* {
+                    const auto& other = pending[k];
+                    const bool shared = other.sky && other.arrival.opposite == arrival.opposite;
+                    return shared ? &other.arrival.direction : nullptr;
+                };
+                const auto probe = [&](double du, double dv) {
+                    return ProbeSky(x + double(entry.film.image_u) + du,
+                                    y + double(entry.film.image_v) + dv, entry.film,
+                                    arrival.opposite, tracer);
+                };
+                const auto footprint = sky_stencil_->Footprint(static_cast<std::size_t>(j),
+                                                               arrival.direction, find, probe);
+                OrbitCache::Sample event;
+                event.scale = arrival.frequency_ratio;
+                std::construct_at(
+                    &event.sky, OrbitCache::Sky{arrival.direction, detail::PackedSkyFootprint::Pack(
+                                                                       arrival.direction, footprint,
+                                                                       arrival.opposite)});
+                if (slot) *slot = event;
+                if (layer) *layer = entry.layer;
+                value = ShadeSkyEvent(event, slot ? FirstOrbitPose(y) : still, &entry.layer);
+            }
+            sum.r += value.r;
+            sum.g += value.g;
+            sum.b += value.b;
+            ++valid;
+        }
+        if (!std::isfinite(sum.r) || !std::isfinite(sum.g) || !std::isfinite(sum.b))
+            return base::Fail(base::ErrorDomain::kPhysics, "shade pixel",
+                              std::format("pixel ({}, {}): non-finite accumulated radiance", x, y));
+        result.pixels[0] = MeanOfValidSamples(sum, valid);
+        if (valid == 0) lost_pixels_.fetch_add(1, std::memory_order_relaxed);
+        result.x = x;
+        result.y = y;
+        return {};
+    }
     const float inv_samples = 1.0f / static_cast<float>(samples_taken);
     for (int i = 0; i < width * height; ++i) {
         result.pixels[i].r *= inv_samples;
@@ -972,7 +1141,6 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
         // the remaining poses before advancing to the next pixel so no other
         // worker needs to wait on a partial map or read its neighbour's slots.
         const int spp = config_.samples_per_pixel;
-        const float inverse = 1.0f / static_cast<float>(spp);
         // Retained Vulkan work tiles can be single pixels. Keep scratch
         // with the worker so allocations do not scale with the tile count.
         DiskScratch* colours = nullptr;
@@ -1007,6 +1175,13 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
                 const auto* layers = config_.stream_orbit ? scratch.foreground.get()
                                      : orbit_key_->volume ? &orbit_foreground_[slot]
                                                           : nullptr;
+                if (reuse_orbit_) {
+                    // A replayed map repeats the losses of the render that made it.
+                    const auto failed = std::ranges::count(samples, OrbitCache::Sample::kFailed,
+                                                           &OrbitCache::Sample::scale);
+                    if (failed) failed_samples_.fetch_add(static_cast<std::uint64_t>(failed));
+                    if (failed == spp) lost_pixels_.fetch_add(1);
+                }
                 PixelResult mean{};
                 std::array<double, 3> exposure{};
                 for (std::size_t i = 0; i < poses.size(); ++i) {
@@ -1015,10 +1190,12 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
                         mean = cache.pixels[0];
                     } else {
                         PixelResult sum{};
+                        int valid = 0;
                         for (int j = 0; j < spp; ++j) {
                             if (IsStopping())
                                 return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
                                                   "render cancelled");
+                            if (samples[j].scale == OrbitCache::Sample::kFailed) continue;
                             PixelResult value;
                             if (!ResolveOrbitSample(samples[j], pose, value,
                                                     layers ? layers + j : nullptr,
@@ -1028,11 +1205,12 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
                             sum.r += value.r;
                             sum.g += value.g;
                             sum.b += value.b;
+                            ++valid;
                         }
                         if (!std::isfinite(sum.r) || !std::isfinite(sum.g) || !std::isfinite(sum.b))
                             return base::Fail(base::ErrorDomain::kPhysics, "resolve orbit",
                                               "non-finite accumulated radiance");
-                        mean = {sum.r * inverse, sum.g * inverse, sum.b * inverse};
+                        mean = MeanOfValidSamples(sum, valid);
                     }
                     if (!exposure_sum_.empty()) {
                         // The parent will normalize once after all groups.
@@ -1049,11 +1227,11 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
                         // A hold in sky orientation only needs repeated work
                         // for pixels containing evolving disk events.
                         if (std::ranges::none_of(samples, [&](const auto& event) {
-                                if (orbit_key_->metric == core::MetricId::MorrisThorne &&
-                                    event.scale == OrbitCache::Sample::kOppositeSheet)
-                                    return !stationary_opposite_sky_;
-                                return event.scale == OrbitCache::Sample::kDisk ||
-                                       (event.scale > 0 && !stationary_sky_);
+                                if (event.scale > 0)
+                                    return detail::PackedSkyFootprint::Opposite(event.sky.footprint)
+                                               ? !stationary_opposite_sky_
+                                               : !stationary_sky_;
+                                return event.scale == OrbitCache::Sample::kDisk;
                             }))
                             break;
                     }
@@ -1104,81 +1282,6 @@ base::Expected<std::vector<float>> RenderSession::ShadeTile(const Tile& tile,
         }
     }
     return pixels;
-}
-
-// =============================================================================
-// Starfield background sampling (equirectangular projection).
-// =============================================================================
-void RenderSession::SampleStarfield(const core::SkyOrientation& sky, const Vec4& ray, float& r,
-                                    float& g, float& b) const {
-    if (!starfield_ || !starfield_->pixels_) {
-        SIRIUS_ASSERT(starfield_ && starfield_->pixels_);
-        r = g = b = 0.0f;
-        return;
-    }
-
-    const float gain = sky.Gain();
-    if (gain == 0) {
-        r = g = b = 0;
-        return;
-    }
-    const auto direction = sky.TextureDirection(ray);
-    // Direction is Cartesian (x, y, z) from the geodesic tracer.
-    double dx = direction(1);
-    double dy = direction(2);
-    double dz = direction(3);
-
-    double len = std::sqrt(dx * dx + dy * dy + dz * dz);
-    if (len < 1e-10) {
-        SIRIUS_ASSERT(len >= 1e-10);
-        r = g = b = 0.0f;
-        return;
-    }
-
-    dx /= len;
-    dy /= len;
-    dz /= len;
-
-    // Spherical coordinates: theta 0 at +Z to pi at -Z; phi 0 at +X toward +Y.
-    double theta = std::acos(std::clamp(dz, -1.0, 1.0));
-    double phi = std::atan2(dy, dx);
-    if (phi < 0) phi += math::kTwoPi;
-
-    double u = phi / math::kTwoPi;
-    double v = theta / math::kPi;
-
-    double px = u * (starfield_->width_ - 1);
-    double py = v * (starfield_->height_ - 1);
-
-    // Both coordinates are nonnegative, so truncation is floor.
-    int x0 = static_cast<int>(px);
-    int y0 = static_cast<int>(py);
-    int x1 = std::min(x0 + 1, starfield_->width_ - 1);
-    int y1 = std::min(y0 + 1, starfield_->height_ - 1);
-
-    double fx = px - x0;
-    double fy = py - y0;
-
-    // Filter RGBA together so a packed load and arithmetic can cover
-    // all colour channels. Alpha is discarded after interpolation.
-    const auto* pixels = starfield_->pixels_.get();
-    const auto fetch = [&](int x, int y) {
-        const auto* texel = pixels + (static_cast<std::size_t>(y) * starfield_->width_ + x) * 4;
-        return detail::DecodeSkyTexel(std::span<const unsigned char, 4>(texel, 4));
-    };
-    const auto c00 = fetch(x0, y0), c10 = fetch(x1, y0);
-    const auto c01 = fetch(x0, y1), c11 = fetch(x1, y1);
-    float w00 = static_cast<float>((1.0 - fx) * (1.0 - fy));
-    float w10 = static_cast<float>(fx * (1.0 - fy));
-    float w01 = static_cast<float>((1.0 - fx) * fy);
-    float w11 = static_cast<float>(fx * fy);
-
-    std::array<float, 4> rgba;
-    for (int i = 0; i < 4; ++i)
-        rgba[i] = (c00[i] * w00 + c10[i] * w10 + c01[i] * w01 + c11[i] * w11) * gain;
-    r = rgba[0];
-    g = rgba[1];
-    b = rgba[2];
 }
 
 // =============================================================================

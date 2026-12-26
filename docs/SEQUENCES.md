@@ -460,7 +460,8 @@ Disk-free Schwarzschild CPU texture shots without beams now use a
 finite-boundary elliptic integral for eligible rays outside the photon
 sphere. Rebuild saved CPU Schwarzschild sky maps with the new `spherical-v2`
 tag. Zero-spin CPU Kerr uses `kerr-image-v2`. Other spherical Kerr-Schild metrics retain `spherical-v1`.
-Rebuild every saved Kerr-Schild map that lacks the `symmetric-sky-v1` tag.
+Rebuild every saved map that lacks the `sky-footprint-v1` tag, wormhole maps
+included.
 Stationary disk and volume maps hold finished colour, so TrueColor shots also
 need the `visible-band-v1` tag. Maps of moving sources and reusable temperature
 events are coloured on replay and stay valid.
@@ -517,7 +518,7 @@ reuse inclination and azimuth changes on CPU. Changing the throat radius
 or topology requires a new map. Disk-free true-colour CPU renders without
 beams solve the sky direction directly at the finite escape boundary,
 with Cartesian tracing near critical impact. Rebuild older `ellis-v1`
-maps before replay. The new solver uses `ellis-v2`. Vulkan renders the
+and `ellis-v2` maps that lack `sky-footprint-v1` before replay. Vulkan renders the
 wormhole directly without this cache.
 
 ```bash

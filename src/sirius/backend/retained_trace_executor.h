@@ -34,6 +34,7 @@ class RetainedTraceExecutor final : public TraceStepExecutor {
     void BeginTrace() override;
     void EndTrace() override;
     void RejectLastInterval() override;
+    bool Aborted() const override;
     std::optional<core::CameraLaunch> Launch(core::IMetric& metric, double absolute_spin,
                                              const core::CameraRay& camera) override;
     bool Step(core::Lightray& ray, core::IMetric& metric, const core::IntegratorConfig& config,
@@ -54,8 +55,8 @@ class RetainedTraceExecutor final : public TraceStepExecutor {
                                  const std::function<bool()>& should_cancel) override;
     std::optional<DetectorLaunchFrame> EncloseDetectorLaunchFrame(
         core::IMetric& metric, double absolute_spin, const core::CameraRay& camera) override;
-    // A submission safety error includes its observed one-row stage and host
-    // submit/wait duration; it does not attribute the driver's compilation work.
+    // A submission safety error names its one-row stage and host submit/wait
+    // duration, and the device time when that was the measure that failed.
     // Sticky errors complete queued calls without further device work.
     [[nodiscard]] std::optional<base::Error> Error() const;
     struct Stats {
@@ -64,6 +65,10 @@ class RetainedTraceExecutor final : public TraceStepExecutor {
         std::uint64_t sample_batches = 0;
         std::uint64_t batch_subdivisions = 0;
         std::uint64_t safety_fallbacks = 0;
+        // Batches whose host wait passed the safety limit while every device
+        // time stayed within it: the host or the queue stalled, not the work.
+        std::uint64_t host_stalls = 0;
+        double maximum_host_stall_ms = 0;
         // A private singleton repeated with serialized projection/trial rows
         // before publication; discarded stage work remains charged.
         std::uint64_t paired_projection_retries = 0;
